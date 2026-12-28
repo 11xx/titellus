@@ -35,6 +35,12 @@ bool tit_heap_is_stopped(tit_heap *heap);
 tit_heap_worker *tit_heap_enter(tit_heap *heap, uint32_t worker);
 void tit_heap_leave(tit_heap_worker *former);
 
+/*
+ * Asks a function of the caller whether to stop. While it runs, this thread has no heap, so that what the function does
+ * with this library neither takes memory from here nor leaves any.
+ */
+bool tit_ask_caller(bool (*cancelled)(void *context), void *context);
+
 /* As malloc, calloc, realloc and free, for memory that comes from here and that any thread may give back. */
 void *tit_new(size_t size);
 void *tit_new_zeroed(size_t count, size_t size);

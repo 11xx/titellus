@@ -17,15 +17,16 @@ typedef struct tit_pool tit_pool;
 typedef void (*tit_task)(void *context, uint32_t worker, uint32_t index);
 
 /*
- * Only so many threads at first, or all when that is more. Null when memory runs out; a thread that does not start is
- * done without. The threads take the memory of memory.h from the heap, which has as many workers and outlives the pool.
- * Without one the pool has its own, for the calling thread too, and what was taken from it goes with the pool.
+ * Starts one helper at once, which starts others while the caller goes on: up to at_first threads with the calling one,
+ * or up to threads when that is fewer. Null when memory runs out; a thread that does not start is done without. The
+ * threads take the memory of memory.h from the heap, which has as many workers and outlives the pool. Without one the
+ * pool has its own, for the calling thread too, and what was taken from it goes with the pool.
  */
 tit_pool *tit_pool_open(uint32_t threads, uint32_t at_first, tit_heap *heap);
 
 /*
  * Asks this function, or none when it is null, before each piece of work whether to stop. Once it has said so, there is
- * no more memory, and all that is under way fails.
+ * no more memory, and whatever needs some fails; pieces that need none still run. The function may use this library.
  */
 void tit_pool_watch(tit_pool *pool, bool (*cancelled)(void *context), void *context);
 bool tit_pool_is_stopped(const tit_pool *pool);

@@ -107,6 +107,13 @@ void tit_heap_leave(tit_heap_worker *former) {
     own_heap = former;
 }
 
+bool tit_ask_caller(bool (*cancelled)(void *context), void *context) {
+    tit_heap_worker *former = tit_heap_enter(NULL, 0U);
+    const bool stops = cancelled(context);
+    tit_heap_leave(former);
+    return stops;
+}
+
 /* The class of blocks that hold this much, and how much they hold. */
 static uint32_t class_of(size_t *size) {
     size_t units = (*size + UNIT - 1U) / UNIT;

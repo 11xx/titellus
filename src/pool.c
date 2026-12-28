@@ -40,22 +40,30 @@ struct tit_pool {
     helper helpers[TIT_MAX_THREADS];
 };
 
-static _Thread_local uint32_t own_worker; /* 0 in every thread that is not a helper */
+/* What this thread is in the pool that started it, if one has. */
+static _Thread_local const helper *own_helper;
+
+/* Any other pool, such as one that a function of the caller opens on a helper, takes the thread for its first one. */
+static uint32_t worker_in(const tit_pool *pool) {
+    return (own_helper != NULL && own_helper->pool == pool) ? own_helper->worker : 0U;
+}
 
 static void look_for_cancel(tit_pool *pool) {
-    if (pool->cancelled != NULL && !tit_heap_is_stopped(pool->heap) && pool->cancelled(pool->cancel_context)) {
+    if (pool->cancelled != NULL && !tit_heap_is_stopped(pool->heap) &&
+        tit_ask_caller(pool->cancelled, pool->cancel_context)) {
         tit_heap_stop(pool->heap);
     }
 }
 
 static void work(tit_pool *pool, run *r) {
+    const uint32_t worker = worker_in(pool);
     for (;;) {
         const uint32_t index = atomic_fetch_add_explicit(&r->next, 1U, memory_order_relaxed);
         if (index >= r->count) {
             return;
         }
         look_for_cancel(pool);
-        r->task(r->context, own_worker, index);
+        r->task(r->context, worker, index);
     }
 }
 
@@ -81,9 +89,9 @@ static bool start_helper(tit_pool *pool, uint32_t worker) {
 static void *help(void *arg) {
     const helper *self = arg;
     tit_pool *pool = self->pool;
-    own_worker = self->worker;
-    (void)tit_heap_enter(pool->heap, own_worker);
-    if (own_worker == 2U || pool->threads == 2U) { /* the first one starts others meanwhile */
+    own_helper = self;
+    (void)tit_heap_enter(pool->heap, self->worker);
+    if (self->worker == 2U || pool->threads == 2U) { /* the first one starts others meanwhile */
         tit_heap_prepare(pool->heap);
     }
     pthread_mutex_lock(&pool->lock);
@@ -192,7 +200,7 @@ void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context) 
     if (count <= 1U || pool->threads == 1U) {
         for (uint32_t i = 0; i < count; ++i) {
             look_for_cancel(pool);
-            task(context, own_worker, i);
+            task(context, worker_in(pool), i);
         }
         return;
     }

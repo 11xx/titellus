@@ -114,7 +114,7 @@ bool tit_guard_spend(tit_guard *guard, uint64_t samples) {
         tit_guard_fail(guard, TITELLUS_TOO_LARGE);
         return false;
     }
-    if (guard->cancelled != NULL && guard->cancelled(guard->cancel_context)) {
+    if (guard->cancelled != NULL && tit_ask_caller(guard->cancelled, guard->cancel_context)) {
         tit_guard_fail(guard, TITELLUS_CANCELLED);
         return false;
     }
