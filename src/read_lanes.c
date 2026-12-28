@@ -346,32 +346,41 @@ TIT_LANE_INLINE __m256i weights_of(__m256i errors, __m256i sizes) {
     return _mm256_add_epi32(_mm256_srlv_epi32(_mm256_slli_epi32(quotient, 3), shift), _mm256_set1_epi32(4));
 }
 
-/* The mean of pairs of guesses with weights that follow from the sums of errors. */
-TIT_LANE_INLINE __m256i weigh_lanes(const __m256i guesses[PARTS], const __m256i errors[PARTS]) {
+/* Weights of the four guesses in pairs of 16 bits, their sum, and a number to multiply by instead of dividing. */
+typedef struct guess_weights {
+    __m256i pairs[PARTS];
+    __m256i sum;
+    __m256i quotient;
+} guess_weights;
+
+TIT_LANE_INLINE guess_weights find_weights(const __m256i errors[PARTS]) {
     const __m256i low = _mm256_set1_epi32(0xFFFF);
     const __m256i one = _mm256_set1_epi16(1);
     const __m256i least = _mm256_set1_epi16(32);
     const __m256i sizes0 = _mm256_or_si256(_mm256_add_epi16(errors[0], one), least);
     const __m256i sizes1 = _mm256_or_si256(_mm256_add_epi16(errors[1], one), least);
-    __m256i w0 = weights_of(_mm256_and_si256(errors[0], low), _mm256_and_si256(sizes0, low));
-    __m256i w1 = weights_of(_mm256_srli_epi32(errors[0], 16), _mm256_srli_epi32(sizes0, 16));
-    __m256i w2 = weights_of(_mm256_and_si256(errors[1], low), _mm256_and_si256(sizes1, low));
-    __m256i w3 = weights_of(_mm256_srli_epi32(errors[1], 16), _mm256_srli_epi32(sizes1, 16));
-    __m256i sum = _mm256_add_epi32(_mm256_add_epi32(w0, w1), _mm256_add_epi32(w2, w3));
+    const __m256i w0 = weights_of(_mm256_and_si256(errors[0], low), _mm256_and_si256(sizes0, low));
+    const __m256i w1 = weights_of(_mm256_srli_epi32(errors[0], 16), _mm256_srli_epi32(sizes0, 16));
+    const __m256i w2 = weights_of(_mm256_and_si256(errors[1], low), _mm256_and_si256(sizes1, low));
+    const __m256i w3 = weights_of(_mm256_srli_epi32(errors[1], 16), _mm256_srli_epi32(sizes1, 16));
+    const __m256i sum = _mm256_add_epi32(_mm256_add_epi32(w0, w1), _mm256_add_epi32(w2, w3));
     /* Without the second highest bit, a conversion cannot round up to the next power of two. */
     const __m256i shift = logarithm_above(_mm256_andnot_si256(_mm256_srli_epi32(sum, 1), sum), 4);
-    w0 = _mm256_srlv_epi32(w0, shift);
-    w1 = _mm256_srlv_epi32(w1, shift);
-    w2 = _mm256_srlv_epi32(w2, shift);
-    w3 = _mm256_srlv_epi32(w3, shift);
-    const __m256i pair0 = _mm256_or_si256(w0, _mm256_slli_epi32(w1, 16));
-    const __m256i pair1 = _mm256_or_si256(w2, _mm256_slli_epi32(w3, 16));
-    sum = _mm256_madd_epi16(_mm256_add_epi16(pair0, pair1), one);
-    __m256i total = _mm256_add_epi32(_mm256_madd_epi16(guesses[0], pair0), _mm256_madd_epi16(guesses[1], pair1));
-    total = _mm256_add_epi32(total, _mm256_sub_epi32(_mm256_srli_epi32(sum, 1), _mm256_set1_epi32(1)));
-    const __m256i quotient = divide(sum);
-    const __m256i even = _mm256_mul_epi32(total, quotient);
-    const __m256i odd = _mm256_mul_epi32(_mm256_srli_epi64(total, 32), _mm256_srli_epi64(quotient, 32));
+    guess_weights w;
+    w.pairs[0] = _mm256_or_si256(_mm256_srlv_epi32(w0, shift), _mm256_slli_epi32(_mm256_srlv_epi32(w1, shift), 16));
+    w.pairs[1] = _mm256_or_si256(_mm256_srlv_epi32(w2, shift), _mm256_slli_epi32(_mm256_srlv_epi32(w3, shift), 16));
+    w.sum = _mm256_madd_epi16(_mm256_add_epi16(w.pairs[0], w.pairs[1]), one);
+    w.quotient = divide(w.sum);
+    return w;
+}
+
+/* The mean of pairs of guesses. */
+TIT_LANE_INLINE __m256i weigh_lanes(const __m256i guesses[PARTS], const guess_weights *w) {
+    __m256i total =
+        _mm256_add_epi32(_mm256_madd_epi16(guesses[0], w->pairs[0]), _mm256_madd_epi16(guesses[1], w->pairs[1]));
+    total = _mm256_add_epi32(total, _mm256_sub_epi32(_mm256_srli_epi32(w->sum, 1), _mm256_set1_epi32(1)));
+    const __m256i even = _mm256_mul_epi32(total, w->quotient);
+    const __m256i odd = _mm256_mul_epi32(_mm256_srli_epi64(total, 32), _mm256_srli_epi64(w->quotient, 32));
     return _mm256_blend_epi32(_mm256_srli_epi64(even, 24), _mm256_slli_epi64(odd, 8), 0xAA);
 }
 
@@ -424,18 +433,44 @@ TIT_LANE_INLINE void note_parts(near_lanes *n, const __m256i guesses[PARTS], __m
     }
 }
 
-/* One sample of every lane, in column x. is_last tells which lanes are in their last column, if any can be. */
-TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
-                          row_kind kind, bool is_first, bool may_end, __m256i is_last) {
+/* What the parts of a step hand on to each other. */
+typedef struct step_work {
     __m256i up_right;
     __m256i above;
-    if (kind.is_top) {
-        n->up = n->corner = up_right = above = n->left;
-    } else {
-        up_right = _mm256_slli_epi32(tit_load_lanes(rows.up + (size_t)(x + 1U) * kind.lanes), 3);
-        above = _mm256_slli_epi32(tit_load_lanes(rows.above + (size_t)x * kind.lanes), 3);
+    __m256i error_right;
+    __m256i size_right;
+    __m256i next_up;
+    __m256i next_error;
+    guess_weights weights;
+    __m256i sums[PARTS];
+    __m256i leaves;
+    __m256i numbers;
+} step_work;
+
+/*
+ * A step reads one sample of every lane, in column x. The processor looks ahead by less than a step, so its parts are
+ * laid out to have weights and codes, which both take long and do not need each other, worked out at the same time.
+ * is_last tells which lanes are in their last column, if any can be.
+ */
+TIT_LANE_INLINE void start_step(reader *r, near_lanes *n, step_rows rows, uint32_t x, row_kind kind, bool is_first,
+                                bool may_end, __m256i is_last, step_work *w) {
+    const __m256i *parts = (const __m256i *)(const void *)(r->parts + (size_t)x * LANES * 4U);
+    __m256i sums[PARTS];
+    for (uint32_t i = 0; i < PARTS; ++i) {
+        const __m256i next = _mm256_loadu_si256(parts + PARTS + i);
+        const __m256i here = _mm256_add_epi16(n->parts_up[i], n->parts_left[i]);
+        const __m256i right = may_end ? _mm256_blendv_epi8(next, here, is_last) : next;
+        sums[i] = _mm256_add_epi16(_mm256_add_epi16(here, is_first ? here : n->parts_before[i]), right);
+        n->parts_before[i] = here;
+        n->parts_up[i] = next;
     }
-    __m256i error_right = tit_load_lanes(r->errors + (size_t)(x + 1U) * LANES);
+    if (kind.is_top) {
+        n->up = n->corner = w->up_right = w->above = n->left;
+    } else {
+        w->up_right = _mm256_slli_epi32(tit_load_lanes(rows.up + (size_t)(x + 1U) * kind.lanes), 3);
+        w->above = _mm256_slli_epi32(tit_load_lanes(rows.above + (size_t)x * kind.lanes), 3);
+    }
+    w->error_right = tit_load_lanes(r->errors + (size_t)(x + 1U) * LANES);
     if (is_first) {
         n->error_corner = n->error_up;
         n->size_corner = n->size_up;
@@ -443,60 +478,59 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
             n->left = n->corner = n->up;
         }
     }
-    __m256i next_up = up_right;
-    __m256i next_error = error_right;
+    w->next_up = w->up_right;
+    w->next_error = w->error_right;
     if (may_end) {
-        up_right = _mm256_blendv_epi8(up_right, n->up, is_last);
-        error_right = _mm256_blendv_epi8(error_right, n->error_up, is_last);
+        w->up_right = _mm256_blendv_epi8(w->up_right, n->up, is_last);
+        w->error_right = _mm256_blendv_epi8(w->error_right, n->error_up, is_last);
     }
-    const __m256i size_right = _mm256_abs_epi32(error_right);
+    w->size_right = _mm256_abs_epi32(w->error_right);
+    w->sums[0] = sums[0];
+    w->sums[1] = sums[1];
+}
 
+TIT_LANE_INLINE void find_step_leaves(const reader *r, const tit_lane_channel *c, const near_lanes *n, uint32_t x,
+                                      row_kind kind, step_work *w) {
     const __m256i left_slope = _mm256_sub_epi32(n->left, n->corner);
     const __m256i up_slope = _mm256_sub_epi32(n->corner, n->up);
     const __m256i slope =
         _mm256_srli_epi32(_mm256_max_epi32(_mm256_abs_epi32(left_slope), _mm256_abs_epi32(up_slope)), 3);
     const __m256i error_size =
-        _mm256_max_epi32(_mm256_max_epi32(n->size_up, size_right), _mm256_max_epi32(n->size_corner, n->size_left));
-    const __m256i leaves = find_leaves(c, error_size, slope, r->before + (size_t)x * kind.lanes, kind.has_before);
-    const __m256i codes = _mm256_and_si256(leaves, _mm256_set1_epi32(GRADIENT - 1));
-    const __m256i numbers = tit_next_numbers(&r->source, &r->at, codes, 0U);
-    const __m256i sign = _mm256_sub_epi32(_mm256_setzero_si256(), _mm256_and_si256(numbers, _mm256_set1_epi32(1)));
-    const __m256i rest = _mm256_xor_si256(_mm256_srli_epi32(numbers, 1), sign);
+        _mm256_max_epi32(_mm256_max_epi32(n->size_up, w->size_right), _mm256_max_epi32(n->size_corner, n->size_left));
+    w->leaves = find_leaves(c, error_size, slope, r->before + (size_t)x * kind.lanes, kind.has_before);
+}
+
+TIT_LANE_INLINE void read_step(reader *r, step_work *w) {
+    const __m256i codes = _mm256_and_si256(w->leaves, _mm256_set1_epi32(GRADIENT - 1));
+    w->numbers = tit_next_numbers(&r->source, &r->at, codes, 0U);
+}
+
+TIT_LANE_INLINE void end_step(reader *r, near_lanes *n, step_rows rows, uint32_t x, row_kind kind, bool may_end,
+                              const step_work *w) {
+    const __m256i sign = _mm256_sub_epi32(_mm256_setzero_si256(), _mm256_and_si256(w->numbers, _mm256_set1_epi32(1)));
+    const __m256i rest = _mm256_xor_si256(_mm256_srli_epi32(w->numbers, 1), sign);
 
     const __m256i both = _mm256_add_epi32(n->error_up, n->error_left);
     const __m256i corners = _mm256_add_epi32(n->error_up, n->error_corner);
-    const __m256i guess0 = _mm256_sub_epi32(_mm256_add_epi32(n->left, up_right), n->up);
-    const __m256i guess1 = _mm256_sub_epi32(n->up, _mm256_srai_epi32(_mm256_add_epi32(both, error_right), 3));
+    const __m256i guess0 = _mm256_sub_epi32(_mm256_add_epi32(n->left, w->up_right), n->up);
+    const __m256i guess1 = _mm256_sub_epi32(n->up, _mm256_srai_epi32(_mm256_add_epi32(both, w->error_right), 3));
     const __m256i guess2 = _mm256_sub_epi32(n->left, _mm256_srai_epi32(_mm256_add_epi32(n->error_left, corners), 3));
-    const __m256i down = _mm256_sub_epi32(above, n->up);
+    const __m256i down = _mm256_sub_epi32(w->above, n->up);
     const __m256i across = _mm256_sub_epi32(n->corner, n->left);
     const __m256i slopes =
         _mm256_add_epi32(_mm256_add_epi32(down, down), _mm256_add_epi32(across, _mm256_slli_epi32(across, 2)));
-    const __m256i third = _mm256_add_epi32(_mm256_add_epi32(corners, error_right), slopes);
+    const __m256i third = _mm256_add_epi32(_mm256_add_epi32(corners, w->error_right), slopes);
     const __m256i guess3 = _mm256_sub_epi32(n->up, _mm256_srai_epi32(third, 3));
     const __m256i guesses[PARTS] = {tit_pair(guess0, guess1), tit_pair(guess2, guess3)};
 
-    __m256i sums[PARTS];
-    __m256i *parts = (__m256i *)(void *)(r->parts + (size_t)x * LANES * 4U);
-    for (uint32_t i = 0; i < PARTS; ++i) {
-        const __m256i next = _mm256_loadu_si256(parts + PARTS + i);
-        const __m256i here = _mm256_add_epi16(n->parts_up[i], n->parts_left[i]);
-        __m256i right = next;
-        if (may_end) {
-            right = _mm256_blendv_epi8(right, here, is_last);
-        }
-        sums[i] = _mm256_add_epi16(_mm256_add_epi16(here, is_first ? here : n->parts_before[i]), right);
-        n->parts_before[i] = here;
-        n->parts_up[i] = next;
-    }
-    __m256i guess = weigh_lanes(guesses, sums);
+    __m256i guess = weigh_lanes(guesses, &w->weights);
     const __m256i signs =
         _mm256_or_si256(_mm256_xor_si256(n->error_up, n->error_left), _mm256_xor_si256(n->error_up, n->error_corner));
     const __m256i alike = _mm256_cmpgt_epi32(signs, _mm256_setzero_si256());
     const __m256i low = _mm256_min_epi32(n->left, n->up);
     const __m256i high = _mm256_max_epi32(n->left, n->up);
-    const __m256i kept =
-        _mm256_max_epi32(_mm256_min_epi32(guess, _mm256_max_epi32(high, up_right)), _mm256_min_epi32(low, up_right));
+    const __m256i kept = _mm256_max_epi32(_mm256_min_epi32(guess, _mm256_max_epi32(high, w->up_right)),
+                                          _mm256_min_epi32(low, w->up_right));
     guess = _mm256_blendv_epi8(kept, guess, alike);
 
     /* The highest bit of a leaf's 16 chooses between the weighted guess and the gradient. */
@@ -504,7 +538,7 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
     const __m256i gradient = _mm256_max_epi32(_mm256_min_epi32(sloped, high), low);
     const __m256i chosen = _mm256_castps_si256(
         _mm256_blendv_ps(_mm256_castsi256_ps(_mm256_add_epi32(guess, _mm256_set1_epi32(3))),
-                         _mm256_castsi256_ps(gradient), _mm256_castsi256_ps(_mm256_slli_epi32(leaves, 16))));
+                         _mm256_castsi256_ps(gradient), _mm256_castsi256_ps(_mm256_slli_epi32(w->leaves, 16))));
     const __m256i sample = _mm256_add_epi32(_mm256_srai_epi32(chosen, 3), rest);
     r->at.outside =
         _mm256_or_si256(r->at.outside, _mm256_cmpgt_epi32(_mm256_abs_epi32(sample), _mm256_set1_epi32(LARGEST)));
@@ -513,14 +547,14 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
     const __m256i eighths = _mm256_slli_epi32(sample, 3);
     const __m256i error = _mm256_sub_epi32(guess, eighths);
     tit_store_lanes(r->errors + (size_t)x * LANES, error);
-    note_parts(n, guesses, eighths, parts);
+    note_parts(n, guesses, eighths, (__m256i *)(void *)(r->parts + (size_t)x * LANES * 4U));
     n->corner = n->up;
-    n->up = next_up;
+    n->up = w->next_up;
     n->left = eighths;
     n->error_corner = n->error_up;
     n->size_corner = n->size_up;
-    n->error_up = next_error;
-    n->size_up = may_end ? _mm256_abs_epi32(next_error) : size_right;
+    n->error_up = w->next_error;
+    n->size_up = may_end ? _mm256_abs_epi32(w->next_error) : w->size_right;
     n->error_left = error;
     n->size_left = _mm256_abs_epi32(error);
 }
@@ -552,11 +586,32 @@ TIT_LANE_INLINE void begin_half(half_row *h, const reader *all, step_rows rows, 
     }
 }
 
-/* A step in a column that may be the last one of some lanes. */
-TIT_LANE_INLINE void step_to_end(half_row *h, const tit_lane_channel *c, uint32_t x, row_kind kind) {
-    const __m256i is_last = _mm256_cmpeq_epi32(h->widths, _mm256_set1_epi32((int32_t)x + 1));
-    step(&h->r, c, &h->near, h->rows, x, kind, x == 0U, true, is_last);
-    tit_keep_lanes(&h->kept, &h->r.at, is_last);
+/* A step of all halves, in the first column or in one that may be the last of some lanes, or in between. */
+TIT_LANE_INLINE void step(half_row h[], uint32_t halves, const tit_lane_channel *c, uint32_t x, row_kind kind,
+                          bool is_first, bool may_end) {
+    step_work w[TIT_MOST_LANES / LANES];
+    __m256i is_last[TIT_MOST_LANES / LANES];
+#pragma GCC unroll 2
+    for (uint32_t i = 0; i < halves; ++i) {
+        is_last[i] = _mm256_cmpeq_epi32(h[i].widths, _mm256_set1_epi32((int32_t)x + 1));
+        start_step(&h[i].r, &h[i].near, h[i].rows, x, kind, is_first, may_end, is_last[i], &w[i]);
+    }
+#pragma GCC unroll 2
+    for (uint32_t i = 0; i < halves; ++i) {
+        find_step_leaves(&h[i].r, c, &h[i].near, x, kind, &w[i]);
+        w[i].weights = find_weights(w[i].sums);
+    }
+#pragma GCC unroll 2
+    for (uint32_t i = 0; i < halves; ++i) {
+        read_step(&h[i].r, &w[i]);
+    }
+#pragma GCC unroll 2
+    for (uint32_t i = 0; i < halves; ++i) {
+        end_step(&h[i].r, &h[i].near, h[i].rows, x, kind, may_end, &w[i]);
+        if (may_end) {
+            tit_keep_lanes(&h[i].kept, &h[i].r.at, is_last[i]);
+        }
+    }
 }
 
 /*
@@ -569,19 +624,14 @@ TIT_LANE_INLINE void read_row(reader *all, const tit_lane_channel *c, step_rows 
     half_row h[TIT_MOST_LANES / LANES];
     for (uint32_t i = 0; i < halves; ++i) {
         begin_half(&h[i], &all[i], rows, i, kind);
-        step_to_end(&h[i], c, 0U, kind);
     }
+    step(h, halves, c, 0U, kind, true, true);
     uint32_t x = 1;
     for (; x + 1U < narrowest; ++x) {
-#pragma GCC unroll 2
-        for (uint32_t i = 0; i < halves; ++i) {
-            step(&h[i].r, c, &h[i].near, h[i].rows, x, kind, false, false, h[i].widths);
-        }
+        step(h, halves, c, x, kind, false, false);
     }
     for (; x < widest; ++x) {
-        for (uint32_t i = 0; i < halves; ++i) {
-            step_to_end(&h[i], c, x, kind);
-        }
+        step(h, halves, c, x, kind, false, true);
     }
     for (uint32_t i = 0; i < halves; ++i) {
         all[i].at = h[i].kept;
