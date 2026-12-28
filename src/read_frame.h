@@ -37,7 +37,7 @@ typedef enum tit_mix_state {
 typedef struct tit_read_frame {
     tit_frame_header header;
     int32_t slots[TIT_SLOTS]; /* the frame that each slot holds when this one is drawn, or TIT_NO_FRAME */
-    bool opened;
+    bool opened; /* the first of those that change while other threads may read what stands above */
     tit_coding *coding; /* that groups may share, or null */
     tit_patches patches;
     tit_modular shared; /* the planes as they are coded; the first ones hold samples */
@@ -74,7 +74,7 @@ static inline bool tit_area_is_empty(tit_area a) {
 
 /* Reads the part of a frame that all groups share. slots holds the headers of the frames in the slots, or null. */
 titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_header *const *slots, tit_read_frame *frame);
-/* Goes back to what the header says. */
+/* Goes back to what the header says, which stays untouched for threads that read it. */
 void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes);
 
 /* Drops the finished planes that were kept. */

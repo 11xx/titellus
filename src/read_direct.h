@@ -21,7 +21,6 @@ typedef struct tit_direct {
     int32_t planes[4]; /* what stands in each byte of a pixel, or TIT_NO_ALPHA */
     bool has_avx2;
     bool is_added; /* to pixels that are there */
-    bool is_seen; /* false when all its colours are zero, and it is added */
 } tit_direct;
 
 /* Whether the frame can go this way is told by usable. */

@@ -51,7 +51,6 @@ static bool fill_colours(tit_direct *d) {
                 return false;
             }
             pixel[k] = (uint8_t)v;
-            d->is_seen = d->is_seen || v != 0;
         }
         memcpy(&d->colours[i], pixel, sizeof pixel);
     }
@@ -73,7 +72,6 @@ titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame
         .frame = &frames[index],
         .output = output,
         .is_added = is_added,
-        .is_seen = !is_added,
     };
     const tit_plane_kinds *k = &context->kinds;
     order_planes(k, output, d.planes);

@@ -118,11 +118,12 @@ static titellus_status read_patch_blends(patch_reader *r, tit_patches *p, tit_pa
     return TITELLUS_OK;
 }
 
-/* Whether all patches of a list are blended in the same way, which then costs no bits. */
+/* Whether all patches of a list are blended in the same way without a bit that says so: the token is the mode. */
 static bool has_lone_blend(const patch_reader *r) {
     const tit_codes *c = r->symbols.codes;
-    const int32_t mode = c->lone[c->map[IN_MODE]];
-    return !c->copies && r->extras == 0U && mode >= 0 && mode < MODES_ALONE;
+    const uint32_t code = c->map[IN_MODE];
+    const int32_t mode = c->lone[code];
+    return !c->copies && r->extras == 0U && mode >= 0 && mode < MODES_ALONE && mode < 1 << c->configs[code].split;
 }
 
 /* Reads the places of patches that follow another one of the same source and blend as it does. */

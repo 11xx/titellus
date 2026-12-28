@@ -1,5 +1,8 @@
 #include "read_frame.h"
 
+#include <stddef.h>
+#include <string.h>
+
 #include "read_lanes.h"
 #include "read_transform.h"
 
@@ -176,9 +179,8 @@ void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {
         tit_coding_close(guard, frame->coding);
         tit_guard_free(guard, frame->coding);
     }
-    tit_read_frame fresh = {.header = frame->header};
-    memcpy(fresh.slots, frame->slots, sizeof fresh.slots);
-    *frame = fresh;
+    const size_t kept = offsetof(tit_read_frame, opened);
+    memset((uint8_t *)frame + kept, 0, sizeof *frame - kept);
 }
 
 void tit_frame_close(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {

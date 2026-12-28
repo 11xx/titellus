@@ -19,6 +19,7 @@ enum {
     LOW_SHIFT = 3,
     QUANT_STREAMS = 17,
     BLOCK = 8,
+    MOST_MULTIPLIED = 1 << 20,
 };
 
 /* Samples of a frame, or of the picture. */
@@ -163,6 +164,11 @@ static int32_t divide(file_maker *f, int64_t a, int64_t b) {
     return (int32_t)(a / b);
 }
 
+/* Products of samples this large are refused by the reader, since not all readers agree on them. */
+static void note_size(file_maker *f, int32_t v) {
+    f->is_exact = f->is_exact && v >= -MOST_MULTIPLIED && v <= MOST_MULTIPLIED;
+}
+
 static int64_t limit(int64_t v, int64_t full, bool clamps) {
     return !clamps ? v : (v < 0) ? 0 : (v > full) ? full : v;
 }
@@ -182,6 +188,14 @@ static int32_t mix(file_maker *f, tit_blend b, uint32_t plane, const int32_t *ne
         mode = (mode == TIT_BLEND_OVER) ? TIT_BLEND_REPLACE : TIT_BLEND_ADD;
         above = new;
         below = old;
+    }
+    if (mode == TIT_BLEND_MULTIPLY || mode == TIT_BLEND_OVER || mode == TIT_BLEND_ADD_OVER) {
+        note_size(f, new[plane]);
+        note_size(f, old[plane]);
+    }
+    if (mode == TIT_BLEND_OVER || mode == TIT_BLEND_ADD_OVER) {
+        note_size(f, new[alpha]);
+        note_size(f, old[alpha]);
     }
     switch (mode) {
     case TIT_BLEND_REPLACE:
@@ -245,15 +259,15 @@ static tit_blend pick_blend(file_maker *f, uint32_t modes) {
     return b;
 }
 
-/* Writes the blends of one patch, and gives them back. */
-static void add_patch_blends(file_maker *f, make_numbers *list, tit_blend *blends) {
+/* Writes the blends of one patch, and gives them back. They stay as they are when they are to be repeated. */
+static void add_patch_blends(file_maker *f, make_numbers *list, bool repeats, tit_blend *blends) {
     static const uint8_t numbers[8] = {[TIT_BLEND_KEEP] = 0,     [TIT_BLEND_REPLACE] = 1,  [TIT_BLEND_ADD] = 2,
                                        [TIT_BLEND_MULTIPLY] = 3, [TIT_BLEND_OVER] = 4,     [TIT_BLEND_UNDER] = 5,
                                        [TIT_BLEND_ADD_OVER] = 6, [TIT_BLEND_ADD_UNDER] = 7};
     maker *m = &f->m;
     for (uint32_t i = 0; i <= f->extras; ++i) {
-        blends[i] = pick_blend(f, 8U);
-        if (f->is_page) {
+        blends[i] = repeats ? blends[i] : pick_blend(f, 8U);
+        if (f->is_page && !repeats) {
             blends[i] = (tit_blend){.mode = make_chance(m, 8U) ? TIT_BLEND_REPLACE : TIT_BLEND_ADD};
         }
         if (f->extras == 0U && numbers[blends[i].mode] >= 4U) {
@@ -288,6 +302,8 @@ static void make_patches(file_maker *f, frame_plan *plan, canvas *onto) {
     make_numbers list = {0};
     const uint32_t sources = make_pick(m, MOST_SOURCES);
     make_add(m, &list, 0U, sources);
+    const bool are_alike = make_chance(m, 3U); /* then a code may have a single token for all modes */
+    tit_blend blends[1 + MOST_EXTRAS];
     for (uint32_t i = 0; i < sources; ++i) {
         const uint32_t slot = slots[make_pick(m, usable)];
         const canvas *from = &f->slots[slot];
@@ -311,8 +327,7 @@ static void make_patches(file_maker *f, frame_plan *plan, canvas *onto) {
             make_add(m, &list, (k == 0U) ? 4U : 6U, (k == 0U) ? to_y : tit_pack_signed((int32_t)(to_y - y)));
             x = to_x;
             y = to_y;
-            tit_blend blends[1 + MOST_EXTRAS];
-            add_patch_blends(f, &list, blends);
+            add_patch_blends(f, &list, are_alike && i + k > 0U, blends);
             put_on(f, from, left, top, width, height, onto, (int32_t)x, (int32_t)y, blends);
         }
     }

@@ -417,6 +417,29 @@ static void check_odd_files(void) {
     CHECK(read_whole(early_source, sizeof early_source) == TITELLUS_OK);
 }
 
+/* Sound files that a reader which takes them for pages of the usual kind gets wrong, and the red of a pixel there. */
+static void check_odd_pages(void) {
+    enum { ACROSS = 32, DOWN = 16 };
+    static const struct {
+        const uint8_t *data;
+        size_t size;
+        uint32_t x;
+        uint32_t y;
+        uint8_t red;
+    } cases[] = {
+        {long_mode, sizeof long_mode, 16U, 12U, 29U},
+        {long_mode, sizeof long_mode, 29U, 8U, 20U},
+        {built_in_colours, sizeof built_in_colours, 0U, 0U, 42U},
+        {built_in_colours, sizeof built_in_colours, 31U, 15U, 42U},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        uint8_t pixels[DOWN][ACROSS][4];
+        CHECK(titellus_read(cases[i].data, cases[i].size, NULL, TITELLUS_RGBA, pixels[0][0], sizeof pixels[0]) ==
+              TITELLUS_OK);
+        CHECK(pixels[cases[i].y][cases[i].x][0] == cases[i].red);
+    }
+}
+
 /* Rows of 512 pixels in four groups, whose numbers go to the limits of what vectors hold. */
 static void check_row(const uint8_t *data, size_t size, uint32_t want) {
     enum { LENGTH = 512 };
@@ -481,6 +504,7 @@ int main(void) {
     check_depths();
     check_sizes();
     check_odd_files();
+    check_odd_pages();
     check_row(crossing_copy, sizeof crossing_copy, 0xE816731DU);
     check_row(large_repeat, sizeof large_repeat, 0xBDFA7B45U);
     check_row(steep_up, sizeof steep_up, 0xF7855DC5U);

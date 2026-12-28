@@ -568,7 +568,7 @@ typedef struct direct_job {
     const need *needs;
     const tit_direct *direct;
     const tit_direct *below; /* what is added to each group, or null */
-    int32_t base; /* the frame of that, even if none of it is seen, or TIT_NO_FRAME */
+    int32_t base; /* the frame of that, or TIT_NO_FRAME */
     batch *batches;
     uint32_t count;
     tit_direct_group *groups; /* those of the last frame that are drawn before their patches, or null */
@@ -661,6 +661,13 @@ static titellus_status share_batches(direct_job *job) {
     return status;
 }
 
+/* Sets the flag and never clears it, whatever other threads find at the same time. */
+static void note_fit(direct_job *job, bool fits) {
+    if (!fits) {
+        job->failed = true;
+    }
+}
+
 /* Adds what the frame below a page holds. */
 static titellus_status add_below(direct_job *job, uint32_t group, tit_area part) {
     tit_direct_group g;
@@ -668,7 +675,7 @@ static titellus_status add_below(direct_job *job, uint32_t group, tit_area part)
     titellus_status status = tit_direct_open_group(job->below, group, part, &g);
     if (status == TITELLUS_OK) {
         status = tit_direct_draw(&g, false, &done);
-        job->failed = job->failed || !done;
+        note_fit(job, done);
     }
     tit_direct_close_group(&g);
     return status;
@@ -681,7 +688,7 @@ static titellus_status draw_page_group(direct_job *job, uint32_t group, tit_area
         titellus_status status = tit_direct_open_group(job->direct, group, part, g);
         if (status == TITELLUS_OK) {
             status = tit_direct_draw(g, false, &done);
-            job->failed = job->failed || !done;
+            note_fit(job, done);
         }
         return status;
     }
@@ -689,7 +696,7 @@ static titellus_status draw_page_group(direct_job *job, uint32_t group, tit_area
     titellus_status status = tit_direct_open_group(job->direct, group, part, &g);
     if (status == TITELLUS_OK) {
         status = tit_direct_draw(&g, true, &done);
-        job->failed = job->failed || !done;
+        note_fit(job, done);
     }
     tit_direct_close_group(&g);
     return status;
@@ -728,9 +735,7 @@ static void put_piece(void *context, uint32_t worker, uint32_t index) {
     const band_piece *p = &job->pieces[index];
     (void)worker;
     for (uint32_t band = p->first; band < p->last && !job->failed; ++band) {
-        if (!tit_direct_put_patches(p->group, band)) {
-            job->failed = true;
-        }
+        note_fit(job, tit_direct_put_patches(p->group, band));
     }
 }
 
@@ -879,7 +884,7 @@ static titellus_status draw_shortly(tit_drawing *d, const need *needs, const tit
             .needs = needs,
             .direct = &direct,
             .base = base,
-            .below = below.is_seen ? &below : NULL,
+            .below = (base != TIT_NO_FRAME) ? &below : NULL,
         };
         status = draw_batches(&job);
         tit_guard_free(d->context.guard, job.batches);
