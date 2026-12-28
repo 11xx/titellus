@@ -51,7 +51,7 @@ static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "words are compared and
 /* Makes room for this many more bytes of output; false when memory runs out, which leaves the output as it was. */
 bool tit_bits_reserve(tit_bits *w, size_t bytes);
 
-/* Moves whole bytes out. At most 7 bits stay behind, so up to 57 may be added before the next flush. */
+/* Moves whole bytes out. At most 7 bits stay behind, so up to 56 may be added before the next flush. */
 static inline void tit_flush(tit_bits *w) {
     memcpy(w->data + w->len, &w->bits, sizeof w->bits);
     w->len += w->count >> 3U;
@@ -70,6 +70,9 @@ static inline void tit_put(tit_bits *w, uint64_t value, uint32_t count) {
 }
 
 void tit_align(tit_bits *w);
+
+/* Appends all bits of another output, those that make no whole byte too. */
+bool tit_put_bits(tit_bits *w, const tit_bits *more);
 
 /* The format's four-way integer field: a selector of two bits, then the value less an offset in a chosen width. */
 typedef struct tit_u32 {
@@ -97,8 +100,15 @@ static inline tit_token tit_tokenize(tit_uint_config c, uint32_t value) {
     };
 }
 
-/* Lengths and bits of an optimal code of at most 15 bits. A lone used symbol gets a code of no bits. */
+/*
+ * Lengths and bits of a short code of at most 15 bits, the shortest there is where that limit does not matter. A lone
+ * used symbol gets a code of no bits.
+ */
 void tit_build_code(const uint32_t *freq, uint32_t symbols, tit_prefix_code *codes, tit_code_scratch *scratch);
+
+/* The same with another limit, which must leave room for all symbols that are used. */
+void tit_build_short_code(const uint32_t *freq, uint32_t symbols, uint32_t max_bits, tit_prefix_code *codes,
+                          tit_code_scratch *scratch);
 
 /* The number of symbols a code must announce: one more than the last used one, and at least one. */
 uint32_t tit_alphabet_size(const uint32_t *freq, uint32_t symbols);

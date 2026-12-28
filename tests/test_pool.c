@@ -22,7 +22,7 @@ static void count_piece(void *context, uint32_t worker, uint32_t index) {
 
 int main(void) {
     for (uint32_t threads = 1; threads <= 8U; ++threads) {
-        tit_pool *pool = tit_pool_open(threads);
+        tit_pool *pool = tit_pool_open(threads, 2U, NULL);
         CHECK(pool != NULL);
         static tally t;
         t.threads = tit_pool_threads(pool);

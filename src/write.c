@@ -1,0 +1,322 @@
+#include <float.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+
+#include "drawing.h"
+#include "ground.h"
+#include "layer.h"
+#include "memory.h"
+#include "sheet.h"
+#include "titellus.h"
+#include "whole.h"
+
+enum {
+    BAND_ROWS = 128,
+    MAX_DIM = 1 << 30,
+    PIXELS_OF_A_CUT = 16, /* at least; so say readers */
+    PLACES_OF_A_CUT = 4, /* at most, as an average over the pixels */
+    MAX_PLACES = 1 << 24,
+    MOST_BYTES = 64, /* for each pixel, that any one array may take; so sizes fit where addresses have 32 bits */
+    SMALL_PIXELS = 1 << 16, /* below which one thread is as fast as many */
+    DEFAULT_THREADS = 8,
+    FIRST_THREADS = 4, /* waking more is not worth it for a page with little on it */
+    LARGE_PIXELS = 1 << 23, /* enough for all threads whatever is on them */
+    FULL_MARKS = 1 << 15, /* on a page that gives all threads something to do */
+};
+
+/* Everything about a picture that the parts of the writer hand to each other. */
+typedef struct writer {
+    tit_pool *pool;
+    tit_view view;
+    tit_maps maps;
+    tit_regions regions;
+    tit_band *bands;
+    uint32_t band_count;
+    tit_words words;
+    tit_matches matches;
+    tit_bits front; /* the header of the file */
+    _Atomic bool failed;
+} writer;
+
+static void scan_band(void *context, uint32_t worker, uint32_t index) {
+    writer *w = context;
+    (void)worker;
+    const tit_band *band = &w->bands[index];
+    for (uint32_t y = band->first; y < band->first + band->rows; ++y) {
+        tit_scan_row(&w->view, y, w->maps.like_left + y * w->maps.words, w->maps.like_up + y * w->maps.words);
+    }
+}
+
+static void ground_band(void *context, uint32_t worker, uint32_t index) {
+    writer *w = context;
+    (void)worker;
+    const tit_band *band = &w->bands[index];
+    uint64_t *scratch = tit_new(tit_ground_scratch(&w->maps, band->rows) * sizeof *scratch);
+    if (scratch == NULL) {
+        atomic_store(&w->failed, true);
+        return;
+    }
+    tit_find_ground(&w->maps, band->first, band->first + band->rows, scratch);
+    tit_drop(scratch);
+}
+
+static void read_band(void *context, uint32_t worker, uint32_t index) {
+    writer *w = context;
+    (void)worker;
+    if (!tit_read_band(&w->bands[index], &w->view, &w->maps, &w->regions)) {
+        atomic_store(&w->failed, true);
+    }
+}
+
+static bool prepare(writer *w) {
+    const uint32_t height = w->view.height;
+    w->maps = (tit_maps){.words = tit_row_words(w->view.width), .height = height};
+    const size_t size = w->maps.words * height * sizeof(uint64_t);
+    w->maps.like_left = tit_new(size);
+    w->maps.like_up = tit_new(size);
+    w->maps.ground = tit_new(size);
+    w->band_count = (height + BAND_ROWS - 1U) / BAND_ROWS;
+    w->bands = tit_new_zeroed(w->band_count, sizeof *w->bands);
+    if (w->maps.like_left == NULL || w->maps.like_up == NULL || w->maps.ground == NULL || w->bands == NULL) {
+        return false;
+    }
+    for (uint32_t i = 0; i < w->band_count; ++i) {
+        w->bands[i].first = i * BAND_ROWS;
+        w->bands[i].rows = (height - i * BAND_ROWS < BAND_ROWS) ? height - i * BAND_ROWS : BAND_ROWS;
+    }
+    tit_pool_run(w->pool, w->band_count, scan_band, w);
+    tit_pool_run(w->pool, w->band_count, ground_band, w);
+    const bool ok = !atomic_load(&w->failed) && tit_find_regions(&w->regions, w->pool, &w->maps, w->view.width) &&
+                    tit_sort_regions(&w->regions, w->pool, &w->view);
+    if (w->regions.count > 0U) {
+        tit_pool_widen(w->pool);
+    }
+    return ok;
+}
+
+static void free_bands(writer *w) {
+    for (uint32_t i = 0; w->bands != NULL && i < w->band_count; ++i) {
+        tit_free_band(&w->bands[i]);
+        w->bands[i] = (tit_band){.first = w->bands[i].first, .rows = w->bands[i].rows};
+    }
+}
+
+/* Reads the rows and finds the words in them, once more where drawings turn up. */
+static bool find_words(writer *w) {
+    tit_regions drawings = {0};
+    tit_pool_run(w->pool, w->band_count, read_band, w);
+    size_t marks = 0;
+    for (uint32_t i = 0; !atomic_load(&w->failed) && i < w->band_count; ++i) {
+        marks += tit_band_marks(&w->bands[i], w->bands[i].rows);
+    }
+    if (marks > FULL_MARKS) {
+        tit_pool_widen(w->pool);
+    }
+    bool ok =
+        !atomic_load(&w->failed) && tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &drawings);
+    if (ok && drawings.count > 0U) {
+        for (uint32_t i = 0; ok && i < drawings.count; ++i) {
+            tit_region *r = &drawings.items[i];
+            ok = tit_sort_region(r, &w->view) && (!r->is_map || tit_add_region(&w->regions, &w->maps, *r));
+        }
+        tit_free_words(&w->words);
+        free_bands(w);
+        ok = ok && tit_sort_regions(&w->regions, w->pool, &w->view); /* some have grown */
+        if (ok) {
+            tit_pool_run(w->pool, w->band_count, read_band, w);
+        }
+        ok = ok && !atomic_load(&w->failed) &&
+             tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, NULL);
+    }
+    tit_drop(drawings.items);
+    return ok;
+}
+
+/* What a picture with words is put together from. */
+typedef struct picture_work {
+    writer *w;
+    tit_file sheets;
+    tit_bits patches;
+    tit_indexed_code layer;
+    bool has_alpha;
+} picture_work;
+
+static void do_job(void *context, uint32_t worker, uint32_t index) {
+    picture_work *p = context;
+    writer *w = p->w;
+    (void)worker;
+    bool ok = true;
+    if (index == 0U) {
+        tit_matcher *m = tit_find_pieces(&w->matches, w->pool, &w->words, &w->regions);
+        ok = m != NULL;
+        if (ok && w->matches.piece_count > 0U) {
+            ok = tit_add_sheets(&p->sheets, &p->patches, w->pool, &w->words, &w->matches, m, p->has_alpha);
+        }
+        tit_free_matcher(m);
+    } else {
+        ok = tit_code_layer(&p->layer, w->pool, &w->view, w->bands, w->band_count, &w->words, p->has_alpha);
+    }
+    if (!ok) {
+        atomic_store(&w->failed, true);
+    }
+}
+
+/* Whether readers take as many patches, which they allow by the pixels of the frame. */
+static bool has_few_patches(const writer *w) {
+    const uint64_t cuts = (uint64_t)w->view.width * w->view.height / PIXELS_OF_A_CUT;
+    return w->matches.cut_count <= cuts && w->matches.place_count <= cuts * PLACES_OF_A_CUT &&
+           w->matches.place_count <= MAX_PLACES;
+}
+
+static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
+    picture_work p = {.w = w, .has_alpha = has_alpha};
+    bool ok = find_words(w);
+    if (ok && !w->words.is_tangled) {
+        tit_pool_run(w->pool, 2U, do_job, &p);
+        ok = !atomic_load(&w->failed);
+    }
+    if (ok && (w->words.is_tangled || !p.layer.fits || p.sheets.is_refused || !has_few_patches(w))) {
+        tit_region all = {.width = w->view.width, .height = w->view.height};
+        return tit_sort_region(&all, &w->view) && tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
+    }
+    p.sheets.is_wide = p.sheets.is_wide || p.layer.is_wide;
+    tit_count_frame(&p.sheets, w->view.width, w->view.height);
+    ok = ok && tit_put_file_header(&w->front, w->view.width, w->view.height, has_alpha, &p.sheets) &&
+         tit_add_bits(file, &w->front) && tit_add_parts(file, p.sheets.parts, p.sheets.count) &&
+         tit_add_indexed(file, &p.layer, (w->matches.place_count > 0U) ? &p.patches : NULL);
+    return ok;
+}
+
+static uint32_t bytes_of(titellus_layout layout) {
+    return (layout == TITELLUS_RGB) ? 3U : 4U;
+}
+
+static titellus_status check_size(uint32_t width, uint32_t height, titellus_layout layout) {
+    if (width == 0U || height == 0U || layout > TITELLUS_BGRX) {
+        return TITELLUS_BAD_ARGUMENT;
+    }
+    /* A frame as large as the picture has no smaller groups than these. */
+    const bool fits = width <= MAX_DIM && height <= MAX_DIM &&
+                      tit_section_count(width, height, TIT_DRAWING_GROUP) <= TIT_MAX_SECTIONS;
+    const bool can_count = (uint64_t)width * height <= SIZE_MAX / MOST_BYTES;
+    return (fits && can_count) ? TITELLUS_OK : TITELLUS_TOO_LARGE;
+}
+
+static bool put_all(writer *w, bool has_alpha, tit_file *file) {
+    const tit_view *v = &w->view;
+    if ((uint64_t)v->width * v->height > LARGE_PIXELS) {
+        tit_pool_widen(w->pool);
+    }
+    const bool translucent = has_alpha && !tit_is_opaque(w->pool, v);
+    w->view.ignored = translucent ? 0U : 0xFF000000U;
+    tit_region all = {.width = v->width, .height = v->height};
+    bool is_photo = false;
+    if (translucent ? !tit_sort_region(&all, v) : !tit_is_all_photo(v, &is_photo)) {
+        return false;
+    }
+    if (translucent || is_photo) {
+        all.map_cost = is_photo ? FLT_MAX : all.map_cost;
+        tit_pool_widen(w->pool);
+        return tit_add_whole(file, w->pool, v, &all, translucent);
+    }
+    if (!prepare(w)) {
+        return false;
+    }
+    const tit_region *r = w->regions.items;
+    if (w->regions.count == 1U && r->width == v->width && r->height == v->height) {
+        return tit_add_whole(file, w->pool, v, r, false);
+    }
+    return put_picture(w, file, false);
+}
+
+titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
+                               size_t *size) {
+    const titellus_status status = check_size(picture->width, picture->height, picture->layout);
+    const uint32_t bytes = bytes_of(picture->layout);
+    if (status != TITELLUS_OK || picture->stride / bytes < picture->width) {
+        return (status != TITELLUS_OK) ? status : TITELLUS_BAD_ARGUMENT;
+    }
+    writer w = {
+        .view = {.pixels = picture->pixels,
+                 .stride = picture->stride,
+                 .width = picture->width,
+                 .height = picture->height,
+                 .bytes = bytes,
+                 .is_swapped = picture->layout == TITELLUS_BGRA || picture->layout == TITELLUS_BGRX},
+    };
+    uint32_t threads = (options != NULL) ? options->threads : 0U;
+    if (threads == 0U) {
+        threads = ((uint64_t)picture->width * picture->height < SMALL_PIXELS) ? 1U : DEFAULT_THREADS;
+    }
+    w.pool = tit_pool_open(threads, FIRST_THREADS, NULL);
+    if (w.pool == NULL) {
+        return TITELLUS_NO_MEMORY;
+    }
+    if (options != NULL) {
+        tit_pool_watch(w.pool, options->cancelled, options->cancel_context);
+    }
+    tit_file parts = {0};
+    const bool has_alpha = picture->layout == TITELLUS_RGBA || picture->layout == TITELLUS_BGRA;
+    const bool ok = put_all(&w, has_alpha, &parts);
+    size_t joined_size = 0;
+    uint8_t *joined = ok ? tit_join_file(w.pool, &parts, &joined_size) : NULL;
+    const bool stopped = tit_pool_is_stopped(w.pool);
+    tit_pool_close(w.pool); /* and with it all other memory */
+    if (joined == NULL || stopped) {
+        free(joined);
+        return stopped ? TITELLUS_CANCELLED : TITELLUS_NO_MEMORY;
+    }
+    *file = joined;
+    *size = joined_size;
+    return TITELLUS_OK;
+}
+
+static titellus_status read_rows(const titellus_rows *rows, const titellus_options *options, uint8_t *pixels,
+                                 size_t stride) {
+    for (uint32_t y = 0; y < rows->height; y += BAND_ROWS) {
+        if (options != NULL && options->cancelled != NULL && options->cancelled(options->cancel_context)) {
+            return TITELLUS_CANCELLED;
+        }
+        const uint32_t count = (rows->height - y < BAND_ROWS) ? rows->height - y : BAND_ROWS;
+        if (!rows->read(rows->context, y, count, pixels + y * stride, stride)) {
+            return TITELLUS_SOURCE_FAILED;
+        }
+    }
+    return TITELLUS_OK;
+}
+
+titellus_status titellus_write_rows(const titellus_rows *rows, const titellus_options *options,
+                                    const titellus_sink *sink) {
+    titellus_status status = check_size(rows->width, rows->height, rows->layout);
+    if (status != TITELLUS_OK) {
+        return status;
+    }
+    const size_t stride = (size_t)rows->width * bytes_of(rows->layout);
+    uint8_t *pixels = malloc(stride * rows->height);
+    uint8_t *file = NULL;
+    size_t size = 0;
+    if (pixels == NULL) {
+        return TITELLUS_NO_MEMORY;
+    }
+    status = read_rows(rows, options, pixels, stride);
+    if (status == TITELLUS_OK) {
+        const titellus_picture picture = {
+            .pixels = pixels,
+            .stride = stride,
+            .width = rows->width,
+            .height = rows->height,
+            .layout = rows->layout,
+        };
+        status = titellus_write(&picture, options, &file, &size);
+    }
+    free(pixels);
+    if (status == TITELLUS_OK && !sink->write(sink->context, file, size)) {
+        status = TITELLUS_SINK_FAILED;
+    }
+    titellus_free(file);
+    return status;
+}
+
+void titellus_free(void *memory) {
+    free(memory);
+}

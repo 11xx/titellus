@@ -1,0 +1,118 @@
+#include "colours.h"
+
+#include <string.h>
+
+#include "memory.h"
+#include "sort.h"
+
+enum {
+    FIRST_BITS = 8,
+    ALWAYS_BY_USE = 32, /* places at the front that are never sorted by value */
+    MOST_BY_VALUE = 1 << 24, /* whose numbers fit beside a colour in a key; no palette is as large */
+};
+
+bool tit_colours_open(tit_colours *c) {
+    *c = (tit_colours){.bits = FIRST_BITS};
+    c->slots = tit_new_zeroed((size_t)1 << c->bits, sizeof *c->slots);
+    c->values = tit_new(((size_t)1 << (c->bits - 1U)) * sizeof *c->values);
+    c->uses = tit_new(((size_t)1 << (c->bits - 1U)) * sizeof *c->uses);
+    return c->slots != NULL && c->values != NULL && c->uses != NULL;
+}
+
+void tit_colours_close(tit_colours *c) {
+    tit_drop(c->slots);
+    tit_drop(c->values);
+    tit_drop(c->uses);
+    *c = (tit_colours){0};
+}
+
+/* At most half of the slots are in use. When memory runs out, the set stays as it is. */
+static bool enlarge(tit_colours *c) {
+    const size_t half = (size_t)1 << c->bits;
+    uint32_t *values = tit_resize(c->values, half * sizeof *values);
+    c->values = (values != NULL) ? values : c->values;
+    uint32_t *uses = tit_resize(c->uses, half * sizeof *uses);
+    c->uses = (uses != NULL) ? uses : c->uses;
+    uint64_t *slots = tit_new_zeroed(half * 2U, sizeof *slots);
+    if (values == NULL || uses == NULL || slots == NULL) {
+        tit_drop(slots);
+        return false;
+    }
+    tit_drop(c->slots);
+    c->slots = slots;
+    c->bits += 1U;
+    const uint32_t mask = (uint32_t)(half * 2U) - 1U;
+    for (uint32_t i = 0; i < c->count; ++i) {
+        uint32_t at = tit_colours_slot(c, values[i]);
+        while (slots[at] != 0U) {
+            at = (at + 1U) & mask;
+        }
+        slots[at] = (uint64_t)values[i] << 32U | (i + 1U);
+    }
+    return true;
+}
+
+uint32_t tit_colours_search(tit_colours *c, uint32_t value, uint32_t uses) {
+    const uint32_t mask = (uint32_t)(((size_t)1 << c->bits) - 1U);
+    uint32_t at = tit_colours_slot(c, value);
+    for (uint64_t slot = c->slots[at]; slot != 0U; slot = c->slots[at]) {
+        if ((uint32_t)(slot >> 32U) == value) {
+            const uint32_t i = (uint32_t)slot - 1U;
+            c->uses[i] += uses;
+            return i;
+        }
+        at = (at + 1U) & mask;
+    }
+    if (c->count == (uint32_t)1 << (c->bits - 1U)) {
+        return enlarge(c) ? tit_colours_search(c, value, uses) : UINT32_MAX;
+    }
+    c->slots[at] = (uint64_t)value << 32U | (c->count + 1U);
+    c->values[c->count] = value;
+    c->uses[c->count] = uses;
+    return c->count++;
+}
+
+/* Numbers of uses that are told apart: one or two, and then each power of two. */
+static uint32_t use_class(uint32_t uses) {
+    return (uses <= 2U) ? 0U : 32U - (uint32_t)__builtin_clz(uses);
+}
+
+/* Red before green before blue, whether a value holds 8 bits a channel or a word's 9. */
+static uint64_t colour_key(uint32_t value, uint32_t bits) {
+    const uint32_t mask = (1U << bits) - 1U;
+    const uint32_t green = value >> bits & mask;
+    const uint32_t blue = value >> (2U * bits) & mask;
+    const uint32_t rest = (uint32_t)((uint64_t)value >> (3U * bits));
+    return (uint64_t)rest << 27U | (value & mask) << 18U | green << 9U | blue;
+}
+
+bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t count, uint32_t bits, uint32_t *rank) {
+    uint64_t *keys = tit_new((2U * (size_t)count + 1U) * sizeof *keys);
+    if (keys == NULL) {
+        return false;
+    }
+    uint64_t *scratch = keys + count;
+    for (uint32_t i = 0; i < count; ++i) {
+        keys[i] = (uint64_t)~uses[i] << 32U | i;
+    }
+    tit_sort_keys(keys, scratch, count, 32U, 64U);
+    uint32_t first = (count < ALWAYS_BY_USE || count > MOST_BY_VALUE) ? count : ALWAYS_BY_USE;
+    while (first < count) {
+        const uint32_t class = use_class(uses[(uint32_t)keys[first]]);
+        uint32_t end = first;
+        for (; end < count && use_class(uses[(uint32_t)keys[end]]) == class; ++end) {
+            const uint32_t i = (uint32_t)keys[end];
+            keys[end] = colour_key(values[i], bits) << 24U | i;
+        }
+        tit_sort_keys(keys + first, scratch, end - first, 24U, 60U);
+        for (uint32_t k = first; k < end; ++k) {
+            keys[k] &= 0xFFFFFFU;
+        }
+        first = end;
+    }
+    for (uint32_t k = 0; k < count; ++k) {
+        rank[(uint32_t)keys[k]] = k;
+    }
+    tit_drop(keys);
+    return true;
+}

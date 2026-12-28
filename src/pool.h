@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "memory.h"
+
 enum {
     TIT_MAX_THREADS = 64,
 };
@@ -11,16 +13,33 @@ enum {
 /* Threads that share out numbered pieces of work. The thread that opens a pool is one of its workers. */
 typedef struct tit_pool tit_pool;
 
-/* One piece of work. worker is below the number of threads and belongs to one thread at a time. */
+/* One piece of work. worker is below the number of threads and belongs to one thread. */
 typedef void (*tit_task)(void *context, uint32_t worker, uint32_t index);
 
-/* Null when memory runs out. A thread that cannot be started is done without. */
-tit_pool *tit_pool_open(uint32_t threads);
+/*
+ * Only so many threads at first, or all when that is more. Null when memory runs out; a thread that does not start is
+ * done without. The threads take the memory of memory.h from the heap, which has as many workers and outlives the pool.
+ * Without one the pool has its own, for the calling thread too, and what was taken from it goes with the pool.
+ */
+tit_pool *tit_pool_open(uint32_t threads, uint32_t at_first, tit_heap *heap);
+
+/*
+ * Asks this function, or none when it is null, before each piece of work whether to stop. Once it has said so, there is
+ * no more memory, and all that is under way fails.
+ */
+void tit_pool_watch(tit_pool *pool, bool (*cancelled)(void *context), void *context);
+bool tit_pool_is_stopped(const tit_pool *pool);
+
+/* Lets all threads take part. */
+void tit_pool_widen(tit_pool *pool);
 void tit_pool_close(tit_pool *pool);
 
 uint32_t tit_pool_threads(const tit_pool *pool);
 
-/* Returns when task has been called once for each index below count, in no fixed order. */
+/*
+ * Returns when task has been called once for each index below count, in no fixed order. A task can call it too: threads
+ * without work help wherever pieces are left.
+ */
 void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context);
 
 #endif

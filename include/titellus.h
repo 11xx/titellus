@@ -9,9 +9,9 @@
  * titellus writes and reads lossless JPEG XL pictures of 8 bits a channel.
  *
  * Pointers are never null unless a comment says so, and are used only during the call that they are passed to. A
- * function that fails leaves its results as they were. There is no global state: any number of threads may use the
- * library at once, each with its own arguments. Pixels are sRGB, their alpha is not multiplied in, and rows go from top
- * to bottom, each one stride bytes behind the one before.
+ * function that fails leaves its results as they were, all but the pixels of a picture that it was reading. There is no
+ * global state: any number of threads may use the library at once, each with its own arguments. Pixels are written as
+ * sRGB, their alpha is not multiplied in, and rows go from top to bottom, each one stride bytes behind the one before.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -21,7 +21,7 @@ typedef enum titellus_status {
     TITELLUS_OK = 0,
     TITELLUS_NO_MEMORY,
     TITELLUS_BAD_ARGUMENT,
-    TITELLUS_TOO_LARGE, /* a side or an area beyond what the format, or a limit of the caller, allows */
+    TITELLUS_TOO_LARGE, /* more than the format, the usual readers of it, or a limit of the caller allow */
     TITELLUS_SOURCE_FAILED, /* a function that gives rows returned false */
     TITELLUS_SINK_FAILED, /* a function that takes bytes returned false */
     TITELLUS_CANCELLED,
@@ -70,15 +70,71 @@ typedef struct titellus_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses by the size of the picture */
     bool (*cancelled)(void *context); /* or null; asked now and then, by any thread */
     void *cancel_context;
+    size_t memory; /* most bytes that reading may take beside file and pixels; 0 chooses by the size of the picture */
 } titellus_options;
 
 /* Writes a complete file to memory that titellus_free releases. options may be null. */
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
                                size_t *size);
 
-/* The same from rows that need not be in memory together, to a sink. */
+/* The same from rows that a function gives, which are kept until the file is made, and to a sink. */
 titellus_status titellus_write_rows(const titellus_rows *rows, const titellus_options *options,
                                     const titellus_sink *sink);
+
+typedef struct titellus_info {
+    uint32_t width;
+    uint32_t height;
+    bool has_alpha;
+    bool has_other_colours; /* the file names a colour space beside sRGB, or carries a profile, whatever that holds */
+    bool can_read; /* false when a header is wrong, or uses what this library does not read */
+} titellus_info;
+
+/* Pixels of a picture, counted from its upper left corner. */
+typedef struct titellus_rectangle {
+    uint32_t left;
+    uint32_t top;
+    uint32_t width;
+    uint32_t height;
+} titellus_rectangle;
+
+/*
+ * Looks at the headers of a file, of which the first part may do. Files that were not written losslessly with pixels
+ * of 1, 2, 4 or 8 bits a channel can be left to another library; can_read tells most of them. Pixels are read as they
+ * are stored: a caller that has_other_colours matters to has to convert them, or to leave such files to others as well.
+ */
+titellus_status titellus_read_info(const uint8_t *file, size_t size, titellus_info *info);
+
+/*
+ * Reads a whole picture into the caller's memory, with the size that titellus_read_info gives. Grey becomes RGB, and
+ * alpha is left out of layouts without it. The pixels are exact, or undefined when reading fails. What no pixel needs,
+ * such as a layer that later ones cover whole, may be broken without notice. options may be null.
+ */
+titellus_status titellus_read(const uint8_t *file, size_t size, const titellus_options *options, titellus_layout layout,
+                              uint8_t *pixels, size_t stride);
+
+/*
+ * The same into new memory that titellus_free releases, whose rows follow each other without gaps. For large pictures
+ * it is faster than memory from malloc, since it takes large pages where the system has them. info may be null.
+ */
+titellus_status titellus_read_new(const uint8_t *file, size_t size, const titellus_options *options,
+                                  titellus_layout layout, uint8_t **pixels, titellus_info *info);
+
+/* Reads parts of a picture, and keeps what several of them need. One thread at a time may use it. */
+typedef struct titellus_reader titellus_reader;
+
+/* The file has to stay as it is until the reader is closed, and so has the context for cancelling. */
+titellus_status titellus_reader_open(const uint8_t *file, size_t size, const titellus_options *options,
+                                     titellus_reader **reader);
+
+/*
+ * Reads a rectangle inside the picture, for about the cost of the groups of pixels that it touches. As above, its
+ * pixels are undefined when reading fails.
+ */
+titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle rectangle, titellus_layout layout,
+                                     uint8_t *pixels, size_t stride);
+
+/* Null is allowed. */
+void titellus_reader_close(titellus_reader *reader);
 
 /* Releases memory that this library returned; null is allowed. */
 void titellus_free(void *memory);

@@ -1,0 +1,525 @@
+#include "sheet.h"
+
+#include <stdatomic.h>
+#include <string.h>
+
+#include "drawing.h"
+#include "inks.h"
+#include "letters.h"
+#include "logarithm.h"
+#include "memory.h"
+#include "packing.h"
+#include "photo.h"
+#include "sort.h"
+
+enum {
+    ROWS_AT_ONCE = 64,
+    TALL = 1 << 16, /* rows of a sheet, about, from where on it becomes wider instead */
+    MOST_PACKED = 4096, /* pieces for which a place is looked for with care */
+    MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
+};
+
+typedef struct sheet {
+    const tit_words *words;
+    const tit_matches *matches;
+    tit_sheet_kind kind;
+    tit_spot *corners; /* of each piece, whatever its sheet */
+    uint32_t width;
+    uint32_t height;
+    tit_stretch stretches[TIT_MAX_CLASSES];
+    uint32_t classes;
+} sheet;
+
+/* Fills shelves with the pieces that the keys name, one class behind the other. */
+static void fill_shelves(sheet *s, const uint64_t *keys, uint32_t count, uint32_t limit) {
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t shelf = 0;
+    uint32_t last = 0;
+    for (uint32_t k = 0; k < count; ++k) {
+        const uint32_t i = (uint32_t)keys[k];
+        const tit_piece *p = &s->matches->pieces[i];
+        const bool new_class = k > 0U && p->pixel_class != last;
+        if (x + p->width > limit || new_class) {
+            x = 0;
+            y += shelf;
+            shelf = 0;
+        }
+        if (new_class) {
+            s->stretches[s->classes] = (tit_stretch){.end = y, .pixel_class = s->classes};
+            s->classes += 1U;
+        }
+        last = p->pixel_class;
+        s->corners[i] = (tit_spot){.x = x, .y = y};
+        x += p->width;
+        s->width = (x > s->width) ? x : s->width;
+        shelf = (p->height > shelf) ? p->height : shelf;
+    }
+    s->height = y + shelf;
+}
+
+/* Fills the sheet more densely, which takes longer: what is left empty costs time to write and to read. */
+static bool fill_densely(sheet *s, const uint64_t *keys, uint32_t count, uint32_t limit) {
+    tit_box *boxes = tit_new((size_t)count * sizeof *boxes);
+    if (boxes == NULL) {
+        return false;
+    }
+    for (uint32_t k = 0; k < count; ++k) {
+        const tit_piece *p = &s->matches->pieces[(uint32_t)keys[k]];
+        boxes[k] = (tit_box){.width = p->width, .height = p->height};
+    }
+    const bool ok = tit_pack_boxes(boxes, count, limit);
+    for (uint32_t k = 0; ok && k < count; ++k) {
+        const tit_box *b = &boxes[k];
+        s->corners[(uint32_t)keys[k]] = (tit_spot){.x = b->x, .y = b->y};
+        s->width = (b->x + b->width > s->width) ? b->x + b->width : s->width;
+        s->height = (b->y + b->height > s->height) ? b->y + b->height : s->height;
+    }
+    tit_drop(boxes);
+    return ok;
+}
+
+/* Gives the pieces of the sheet's kind their places, tall ones first. More than 65,535 rows count as that many. */
+static bool arrange(sheet *s) {
+    const uint32_t count = s->matches->piece_count;
+    uint64_t *keys = tit_new((2U * (size_t)count + 1U) * sizeof *keys);
+    if (keys == NULL) {
+        return false;
+    }
+    uint32_t own = 0;
+    uint32_t limit = (s->kind == TIT_LETTERS) ? TIT_LETTER_WIDTH : TIT_PHOTO_WIDTH;
+    uint64_t area = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const tit_piece *p = &s->matches->pieces[i];
+        if (p->sheet == s->kind) {
+            const uint64_t depth = UINT16_MAX - ((p->height < UINT16_MAX) ? p->height : UINT16_MAX);
+            keys[own++] = ((uint64_t)p->pixel_class << 16U | depth) << 32U | i;
+            limit = (p->width > limit) ? p->width : limit;
+            area += (uint64_t)p->width * p->height;
+        }
+    }
+    limit = (area / TALL > limit) ? (uint32_t)(area / TALL) : limit;
+    tit_sort_keys(keys, keys + count, own, 32U, 52U);
+    bool ok = true;
+    if (s->kind == TIT_PHOTOS && own > 0U && own <= MOST_PACKED) {
+        ok = fill_densely(s, keys, own, limit);
+    } else {
+        fill_shelves(s, keys, own, limit);
+    }
+    s->stretches[s->classes] = (tit_stretch){.end = s->height, .pixel_class = s->classes};
+    s->classes += 1U;
+    tit_drop(keys);
+    return ok;
+}
+
+/* Copies pieces to their places as they are, some rows of the sheet at a time. */
+typedef struct cell_placer {
+    const sheet *s;
+    uint32_t *cells;
+} cell_placer;
+
+/* A row of a piece, whose colours are those of the picture where it is a region. */
+static void place_row(const tit_words *words, const tit_piece *p, uint32_t y, uint32_t *to) {
+    const tit_word *w = &words->words[p->word];
+    if (w->region != 0U) {
+        tit_load_pixels(words->view, w->x + p->x, w->y + p->y + y, p->width, to);
+        for (uint32_t x = 0; x < p->width; ++x) {
+            to[x] = tit_spread_pixel(to[x]);
+        }
+        return;
+    }
+    const uint32_t *from = tit_piece_cells(words, p, y);
+    for (uint32_t x = 0; x < p->width; ++x) {
+        to[x] = words->view->is_swapped ? tit_swap_cell(from[x]) : from[x];
+    }
+}
+
+static void place_rows(void *context, uint32_t worker, uint32_t index) {
+    cell_placer *w = context;
+    (void)worker;
+    const sheet *s = w->s;
+    const uint32_t first = index * ROWS_AT_ONCE;
+    const uint32_t end = first + ROWS_AT_ONCE;
+    for (uint32_t i = 0; i < s->matches->piece_count; ++i) {
+        const tit_piece *p = &s->matches->pieces[i];
+        const uint32_t top = s->corners[i].y;
+        if (p->sheet != s->kind || top >= end || top + p->height <= first) {
+            continue;
+        }
+        const uint32_t last = (top + p->height < end) ? top + p->height : end;
+        for (uint32_t y = (top > first) ? top : first; y < last; ++y) {
+            place_row(s->words, p, y - top, w->cells + (size_t)y * s->width + s->corners[i].x);
+        }
+    }
+}
+
+static uint32_t *place_cells(const sheet *s, tit_pool *pool) {
+    cell_placer w = {.s = s, .cells = tit_new_zeroed((size_t)s->width * s->height, sizeof *w.cells)};
+    if (w.cells != NULL) {
+        tit_pool_run(pool, (s->height + ROWS_AT_ONCE - 1U) / ROWS_AT_ONCE, place_rows, &w);
+    }
+    return w.cells;
+}
+
+/* The same with places in the palette, chunk by chunk. */
+typedef struct ink_placer {
+    const sheet *s;
+    const tit_pieces *pieces;
+    const tit_ink_palette *palette;
+    uint16_t *places;
+    _Atomic bool failed;
+} ink_placer;
+
+static void place_chunk(void *context, uint32_t worker, uint32_t index) {
+    ink_placer *w = context;
+    (void)worker;
+    const sheet *s = w->s;
+    const tit_chunk *chunk = &w->pieces->chunks[index];
+    uint16_t *place_of = tit_new((size_t)chunk->colours.count * s->classes * sizeof *place_of);
+    if (place_of == NULL) {
+        atomic_store(&w->failed, true);
+        return;
+    }
+    for (uint32_t c = 0; c < s->classes; ++c) {
+        const uint32_t *all = w->palette->places + (size_t)c * w->pieces->colours.count;
+        for (uint32_t i = 0; i < chunk->colours.count; ++i) {
+            place_of[(size_t)c * chunk->colours.count + i] = (uint16_t)all[chunk->numbers[i]];
+        }
+    }
+    for (uint32_t i = chunk->first; i < chunk->end; ++i) {
+        const tit_span *span = &w->pieces->spans[i];
+        const tit_piece *p = &s->matches->pieces[span->piece];
+        if (p->sheet != s->kind) {
+            continue;
+        }
+        const uint16_t *own = place_of + (size_t)p->pixel_class * chunk->colours.count;
+        const uint32_t *pixel = w->pieces->pixels + span->pixels;
+        const tit_spot corner = s->corners[span->piece];
+        for (uint32_t row = 0; row < span->rows; ++row, pixel += p->width) {
+            uint16_t *to = w->places + (size_t)(corner.y + span->y + row) * s->width + corner.x;
+            for (uint32_t x = 0; x < p->width; ++x) {
+                to[x] = own[pixel[x]];
+            }
+        }
+    }
+    tit_drop(place_of);
+}
+
+static uint16_t *place_inks(const sheet *s, tit_pool *pool, const tit_pieces *pieces, const tit_ink_palette *palette) {
+    ink_placer w = {.s = s, .pieces = pieces, .palette = palette};
+    w.places = tit_new((size_t)s->width * s->height * sizeof *w.places);
+    if (w.places == NULL) {
+        return NULL;
+    }
+    uint32_t y = 0;
+    for (uint32_t i = 0; i < s->classes; ++i) {
+        const uint16_t start = (uint16_t)palette->starts[s->stretches[i].pixel_class];
+        for (size_t at = (size_t)y * s->width; at < (size_t)s->stretches[i].end * s->width; ++at) {
+            w.places[at] = start;
+        }
+        y = s->stretches[i].end;
+    }
+    tit_pool_run(pool, pieces->chunk_count, place_chunk, &w);
+    if (atomic_load(&w.failed)) {
+        tit_drop(w.places);
+        return NULL;
+    }
+    return w.places;
+}
+
+/* What the pixels of a piece take, in sixteenths of a bit: as places in a palette, or as changes. */
+typedef struct piece_costs {
+    uint64_t as_places;
+    uint64_t as_changes;
+    uint32_t next; /* the span behind the last one of the piece */
+} piece_costs;
+
+static piece_costs cost_of_piece(const tit_pieces *pieces, const uint16_t *cost_of_number, uint32_t first) {
+    piece_costs costs = {.next = first};
+    for (; costs.next < pieces->span_count && pieces->spans[costs.next].piece == pieces->spans[first].piece;
+         ++costs.next) {
+        const tit_span *s = &pieces->spans[costs.next];
+        costs.as_changes += s->changes;
+        for (uint32_t t = 0; t < s->tally_count; ++t) {
+            const tit_tally tally = pieces->tallies[s->tallies + t];
+            costs.as_places += (uint64_t)cost_of_number[tally.number] * tally.uses;
+        }
+    }
+    return costs;
+}
+
+/*
+ * Moves pieces that are more like photographs to the sheet for them: those whose colours would make the palette grow by
+ * more bits than the changes between their pixels cost there. weight says how costly changes are taken to be, in
+ * tenths; with 0 all pieces are moved, as for a palette with too many colours.
+ */
+static bool sort_pieces(const tit_pieces *pieces, tit_matches *matches, uint32_t weight) {
+    enum {
+        COLOUR_BITS = 18, /* of a colour in the palette */
+        SHEET_BITS = 4000, /* of a sheet that would be there for these pieces alone */
+        MIN_PIXELS = 64,
+    };
+    const uint32_t colours = pieces->colours.count;
+    uint16_t *cost_of_number = tit_new(colours * sizeof *cost_of_number);
+    uint32_t *moves = tit_new((pieces->span_count + 1U) * sizeof *moves);
+    if (cost_of_number == NULL || moves == NULL) {
+        tit_drop(cost_of_number);
+        tit_drop(moves);
+        return false;
+    }
+    uint32_t total = 1;
+    for (uint32_t i = 1; i < colours; ++i) {
+        total += pieces->colours.uses[i];
+    }
+    const float log_total = tit_log2(total);
+    cost_of_number[0] = 0;
+    for (uint32_t i = 1; i < colours; ++i) {
+        /* A share of the colour's own bits, and more than half of what a number takes that nothing helps to guess. */
+        const uint32_t uses = pieces->colours.uses[i];
+        const float bits = 1.5F + 0.5F * (log_total - tit_log2(uses)) + (float)COLOUR_BITS / (float)uses;
+        cost_of_number[i] = (uint16_t)(16.0F * bits);
+    }
+    bool has_photos = false;
+    for (uint32_t i = 0; i < matches->piece_count; ++i) {
+        has_photos = has_photos || matches->pieces[i].sheet == TIT_PHOTOS;
+    }
+    uint64_t sum = 0;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < pieces->span_count;) {
+        const uint32_t index = pieces->spans[i].piece;
+        const tit_piece *piece = &matches->pieces[index];
+        const piece_costs costs = cost_of_piece(pieces, cost_of_number, i);
+        const uint64_t as_changes = costs.as_changes * weight / 10U;
+        i = costs.next;
+        if (piece->sheet == TIT_LETTERS && (weight == 0U || (size_t)piece->width * piece->height >= MIN_PIXELS) &&
+            as_changes < costs.as_places) {
+            moves[count++] = index;
+            sum += costs.as_places - as_changes;
+        }
+    }
+    for (uint32_t i = 0; i < count && (has_photos || sum > SHEET_BITS * 16U); ++i) {
+        matches->pieces[moves[i]].sheet = TIT_PHOTOS;
+    }
+    tit_drop(cost_of_number);
+    tit_drop(moves);
+    return true;
+}
+
+/* Lists the cuts with the places of each from top to bottom and left to right. */
+static bool list_patches(const tit_matches *m, const tit_spot *corners, tit_patch *list, tit_spot *spots) {
+    uint64_t *keys = tit_new((2U * (size_t)m->place_count + 1U) * sizeof *keys);
+    if (keys == NULL) {
+        return false;
+    }
+    uint32_t first = 0;
+    for (uint32_t i = 0; i < m->cut_count; ++i) {
+        const tit_cut *cut = &m->cuts[i];
+        list[i] = (tit_patch){
+            .slot = m->pieces[cut->piece].sheet,
+            .x = corners[cut->piece].x + cut->x,
+            .y = corners[cut->piece].y + cut->y,
+            .width = cut->width,
+            .height = cut->height,
+            .first = first,
+        };
+        first += cut->uses;
+    }
+    for (uint32_t i = 0; i < m->place_count; ++i) { /* twice, because a place and its number do not fit in one key */
+        keys[i] = (uint64_t)m->places[i].x << 32U | i;
+    }
+    tit_sort_keys(keys, keys + m->place_count, m->place_count, 32U, 64U);
+    for (uint32_t i = 0; i < m->place_count; ++i) {
+        const uint32_t place = (uint32_t)keys[i];
+        keys[i] = (uint64_t)m->places[place].y << 32U | place;
+    }
+    tit_sort_keys(keys, keys + m->place_count, m->place_count, 32U, 64U);
+    for (uint32_t i = 0; i < m->place_count; ++i) {
+        const tit_place *place = &m->places[(uint32_t)keys[i]];
+        tit_patch *p = &list[place->cut];
+        spots[p->first + p->count++] = (tit_spot){.x = place->x, .y = place->y};
+    }
+    tit_drop(keys);
+    return true;
+}
+
+static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, const uint32_t *cells) {
+    const uint32_t **rows = tit_new(frame->height * sizeof *rows);
+    if (rows == NULL) {
+        return false;
+    }
+    for (uint32_t y = 0; y < frame->height; ++y) {
+        rows[y] = cells + (size_t)y * frame->width;
+    }
+    const tit_pixels pixels = {
+        .cells = rows,
+        .width = frame->width,
+        .height = frame->height,
+        .has_alpha = frame->has_alpha,
+    };
+    tit_photo photo = {0};
+    tit_frame whole = *frame;
+    whole.group_dim = tit_photo_group_dim(&pixels);
+    bool ok = tit_photo_code(&photo, pool, &pixels, whole.group_dim);
+    tit_drop(rows);
+    if (ok) {
+        whole.shared = photo.shared;
+        whole.groups = photo.groups;
+        ok = tit_add_frame(file, &whole);
+    }
+    return ok;
+}
+
+/* Adds the sheet of letters from pieces that are numbered. */
+static bool add_letters(tit_file *file, tit_pool *pool, const sheet *s, const tit_frame *frame,
+                        const tit_pieces *pieces, const tit_ink_palette *palette) {
+    uint16_t *places = place_inks(s, pool, pieces, palette);
+    const tit_letters letters = {
+        .frame = *frame,
+        .places = places,
+        .palette = palette->values,
+        .colours = palette->count,
+        .starts = palette->starts,
+        .stretches = (s->classes > 1U) ? s->stretches : NULL,
+        .classes = s->classes,
+    };
+    const bool ok = places != NULL && tit_add_letters(file, pool, &letters);
+    tit_drop(places);
+    return ok;
+}
+
+/* Decides which pieces are letters and lays out their palette, which readers want to be small enough. */
+static bool choose_letters(tit_pool *pool, const tit_words *words, tit_matches *matches, tit_pieces *pieces,
+                           tit_ink_palette *palette, uint32_t channels) {
+    bool ok = tit_read_pieces(pieces, pool, words, matches);
+    for (uint32_t weight = 15; ok; weight /= 2U) {
+        tit_inks inks = {0};
+        ok = sort_pieces(pieces, matches, weight);
+        ok = ok && tit_class_inks(&inks, pieces, matches, TIT_LETTERS, TIT_MAX_CLASSES);
+        ok = ok && tit_lay_out_inks(palette, pool, &inks, pieces, channels);
+        tit_free_inks(&inks);
+        if (!ok || palette->count < MAX_COLOURS || weight == 0U) {
+            break;
+        }
+        tit_free_ink_palette(palette);
+        *palette = (tit_ink_palette){0};
+    }
+    return ok;
+}
+
+/* The sheets with what they are made of, and the jobs that can be done side by side once all have their places. */
+typedef struct sheet_work {
+    tit_pool *pool;
+    const tit_words *words;
+    tit_matches *matches;
+    tit_matcher *matcher;
+    tit_pieces pieces; /* of the sheet of letters */
+    tit_ink_palette palette;
+    sheet sheets[TIT_SHEETS];
+    tit_file frames[TIT_SHEETS];
+    tit_bits *patches;
+    bool has_alpha;
+    _Atomic bool failed;
+} sheet_work;
+
+static bool put_sheet(sheet_work *w, uint32_t kind) {
+    const sheet *s = &w->sheets[kind];
+    if (s->width == 0U) {
+        return true;
+    }
+    const tit_frame frame = {
+        .kind = TIT_FRAME_SHEET,
+        .width = s->width,
+        .height = s->height,
+        .group_dim = (kind == TIT_LETTERS) ? TIT_LETTER_GROUP : TIT_SHEET_GROUP,
+        .slot = kind,
+        .has_alpha = w->has_alpha,
+    };
+    if (kind == TIT_LETTERS) {
+        return add_letters(&w->frames[kind], w->pool, s, &frame, &w->pieces, &w->palette);
+    }
+    uint32_t *cells = place_cells(s, w->pool);
+    bool ok = cells != NULL;
+    bool fits = false;
+    if (ok && kind == TIT_MAPS) {
+        const tit_drawing drawing = {
+            .frame = frame,
+            .cells = cells,
+        };
+        ok = tit_add_drawing(&w->frames[kind], w->pool, &drawing, &fits);
+    }
+    ok = ok && (fits || add_photos(&w->frames[kind], w->pool, &frame, cells));
+    tit_drop(cells);
+    return ok;
+}
+
+static bool put_patches(sheet_work *w) {
+    const tit_matches *m = w->matches;
+    tit_patch *list = tit_new((m->cut_count + 1U) * sizeof *list);
+    tit_spot *spots = tit_new((m->place_count + 1U) * sizeof *spots);
+    const bool ok = list != NULL && spots != NULL && list_patches(m, w->sheets[0].corners, list, spots) &&
+                    tit_put_patches(w->patches, w->pool, list, m->cut_count, spots, w->has_alpha);
+    tit_drop(list);
+    tit_drop(spots);
+    return ok;
+}
+
+static void do_job(void *context, uint32_t worker, uint32_t index) {
+    sheet_work *w = context;
+    (void)worker;
+    if (!((index < TIT_SHEETS) ? put_sheet(w, index) : put_patches(w))) {
+        atomic_store(&w->failed, true);
+    }
+}
+
+/* What has to be known before the sheets can be written, and what the patches need besides. */
+static void do_first_job(void *context, uint32_t worker, uint32_t index) {
+    sheet_work *w = context;
+    (void)worker;
+    bool ok = true;
+    if (index == 0U) {
+        ok = choose_letters(w->pool, w->words, w->matches, &w->pieces, &w->palette, w->has_alpha ? 4U : 3U);
+        for (uint32_t kind = 0; ok && kind < TIT_SHEETS; ++kind) {
+            ok = arrange(&w->sheets[kind]);
+        }
+    } else {
+        ok = tit_place_words(w->matcher, w->pool);
+    }
+    if (!ok) {
+        atomic_store(&w->failed, true);
+    }
+}
+
+bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit_words *words, tit_matches *matches,
+                    tit_matcher *matcher, bool has_alpha) {
+    tit_spot *corners = tit_new((matches->piece_count + 1U) * sizeof *corners);
+    sheet_work w = {.pool = pool,
+                    .words = words,
+                    .matches = matches,
+                    .matcher = matcher,
+                    .patches = patches,
+                    .has_alpha = has_alpha};
+    for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
+        w.sheets[kind] = (sheet){.words = words, .matches = matches, .kind = (tit_sheet_kind)kind, .corners = corners};
+    }
+    bool ok = corners != NULL;
+    if (ok) {
+        tit_pool_run(pool, 2U, do_first_job, &w);
+        ok = !atomic_load(&w.failed);
+    }
+    if (ok) {
+        tit_pool_run(pool, TIT_SHEETS + 1U, do_job, &w);
+        ok = !atomic_load(&w.failed);
+    }
+    for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
+        const tit_file *frame = &w.frames[kind];
+        file->is_wide = file->is_wide || frame->is_wide;
+        file->is_refused = file->is_refused || frame->is_refused;
+        file->longest_side = (frame->longest_side > file->longest_side) ? frame->longest_side : file->longest_side;
+        file->pixels += frame->pixels;
+        ok = ok && tit_add_parts(file, frame->parts, frame->count);
+    }
+    tit_free_pieces(&w.pieces);
+    tit_free_ink_palette(&w.palette);
+    tit_drop(corners);
+    return ok;
+}

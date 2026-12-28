@@ -59,16 +59,13 @@ static inline void tit_tail_flush(tit_tail *t) {
 /* Puts a symbol and the raw bits that follow it, 16 bits more than those at most. */
 static inline void tit_tail_add_symbol(tit_tail *t, const tit_ans_code *code, uint32_t symbol, uint32_t extra,
                                        uint32_t extra_bits) {
-    const tit_ans_symbol s = code->symbols[symbol];
-    uint32_t state = t->state;
-    if (state >> (32 - TIT_ANS_LOG_SCALE) >= s.freq) {
-        tit_tail_add(t, (uint64_t)extra << 16U | (state & 0xFFFFU), extra_bits + 16U);
-        state >>= 16U;
-    } else {
-        tit_tail_add(t, extra, extra_bits);
-    }
-    const uint32_t turns = (uint32_t)((state * s.reciprocal) >> (32 + TIT_ANS_LOG_SCALE));
-    t->state = (turns << TIT_ANS_LOG_SCALE) + code->places[s.first + state - turns * s.freq];
+    const tit_ans_symbol *s = &code->symbols[symbol];
+    const uint32_t is_full = (uint32_t)(t->state >> (32 - TIT_ANS_LOG_SCALE) >= s->freq);
+    const uint32_t shift = is_full << 4U; /* no branch, because nobody could foresee it */
+    tit_tail_add(t, (uint64_t)extra << shift | (t->state & (0U - is_full) & 0xFFFFU), extra_bits + shift);
+    const uint32_t state = t->state >> shift;
+    const uint32_t turns = (uint32_t)((state * s->reciprocal) >> (32 + TIT_ANS_LOG_SCALE));
+    t->state = (turns << TIT_ANS_LOG_SCALE) + code->places[s->first + state - turns * s->freq];
 }
 
 /* Puts the state that a reader of this code begins with. */

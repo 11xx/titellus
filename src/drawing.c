@@ -1,0 +1,763 @@
+#include "drawing.h"
+
+#include <stdatomic.h>
+
+#include "cells.h"
+#include "colours.h"
+#include "copies.h"
+#include "cpu.h"
+#include "logarithm.h"
+#include "memory.h"
+#include "neighbours.h"
+#include "numbers.h"
+#include "palette.h"
+#include "shared_palette.h"
+#include "sort.h"
+
+enum {
+    MAX_COLOURS = 32000, /* in a group; with more, places in a palette take more than changes between neighbours */
+    KINDS = 8, /* which of the neighbours are alike, a bit for each question */
+    KIND_BITS = 3,
+    LEVELS = 8, /* of a place in the palette: 0, 1, 2 to 3, 4 to 7 and so on */
+    BOXES = KINDS * LEVELS * LEVELS, /* a kind, the level of the pixel to the left and that of the one above */
+    GUESSES = 3,
+    TOKENS = 64, /* that are told apart when the tree is grown; the rest count as the last */
+    MAX_LEAVES = 160,
+    LEAF_BITS = 24, /* what a split has to save, in counted numbers */
+    DENSE_BITS = 3, /* a pixel, above which hardly any copies pay */
+    FIRST_LEAF = TIT_PALETTE_CONTEXTS + TIT_PLACE_CONTEXTS, /* the context of the first of the pixels' leaves */
+    COLOUR_BITS = 20, /* that a colour takes in a shared palette, with some for the work, */
+    SAVED_BITS = 10, /* and that each group saves on a colour from there, about */
+    WIDE_COLOURS = 1 << 16,
+    COUNTED = 1 << 18, /* pixels that are enough to grow the tree from, about */
+};
+
+/* What a pixel can be written as: its place, or its change from the one to the left or the one above. */
+static const uint8_t guess_predictors[GUESSES] = {TIT_PREDICT_ZERO, TIT_PREDICT_LEFT, TIT_PREDICT_UP};
+
+typedef struct token_counts {
+    uint32_t of[GUESSES][TOKENS];
+} token_counts;
+
+typedef struct box_counts {
+    token_counts boxes[BOXES];
+} box_counts;
+
+typedef struct group {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint16_t *places;
+    uint64_t *keys; /* of its colours, in the order of its palette */
+    uint32_t colours;
+    box_counts *counts;
+    tit_symbols symbols; /* the palette's numbers and then the pixels' */
+    tit_counts *symbol_counts;
+    tit_bits out;
+} group;
+
+/* A box of boxes: known kinds with bits that are open, and ranges of the two levels. */
+typedef struct branch {
+    uint32_t known;
+    uint32_t open_bits;
+    uint32_t left[2]; /* from the first level to before the second */
+    uint32_t up[2];
+} branch;
+
+typedef struct coder {
+    const tit_drawing *drawing;
+    tit_pool *pool;
+    uint32_t channels;
+    uint32_t step; /* one in this many rows is counted */
+    uint32_t count;
+    uint32_t columns;
+    group *groups;
+    box_counts *counts; /* of all groups */
+    tit_shared_palette shared; /* of all groups too, or empty */
+    tit_tree tree;
+    uint32_t leaves;
+    float bits; /* of all counted numbers */
+    uint32_t counted;
+    uint8_t leaf_of[BOXES];
+    uint8_t predictors[MAX_LEAVES];
+    tit_token_costs costs[MAX_LEAVES];
+    tit_counts *symbol_counts;
+    tit_codes codes;
+    _Atomic bool failed;
+    _Atomic bool fits;
+} coder;
+
+static uint32_t extra_bits(uint32_t token) {
+    const uint32_t whole = 1U << tit_indexed_config.split;
+    const uint32_t kept = (uint32_t)tit_indexed_config.msb + tit_indexed_config.lsb;
+    return (token < whole) ? 0U : tit_indexed_config.split - kept + ((token - whole) >> kept);
+}
+
+static int32_t channel_of(const tit_drawing *d, uint32_t pixel, uint32_t channel) {
+    if (d->cells != NULL) {
+        return (channel < 3U) ? tit_cell_channel(pixel, channel) : 0;
+    }
+    return (int32_t)(pixel >> (8U * channel) & 0xFFU);
+}
+
+static uint64_t key_of(const tit_drawing *d, uint32_t pixel) {
+    return tit_colour_key(channel_of(d, pixel, 0U), channel_of(d, pixel, 1U), channel_of(d, pixel, 2U),
+                          channel_of(d, pixel, 3U));
+}
+
+/*
+ * Puts the most used colours first. Behind them come classes, each seven times as large as all before it, that are
+ * sorted by colour: this makes the palette small and hardly costs the pixels anything.
+ */
+static bool make_palette(const coder *c, group *g, const tit_colours *colours, uint16_t *place_of) {
+    enum {
+        FIRST = 2,
+        GROWTH = 8, /* from the end of one class to that of the next */
+        LOW_BITS = 16, /* of a key, for the number of a colour */
+    };
+    const uint32_t count = colours->count;
+    uint64_t *keys = tit_new(2U * (size_t)count * sizeof *keys);
+    g->keys = tit_new((size_t)count * sizeof *g->keys);
+    if (keys == NULL || g->keys == NULL) {
+        tit_drop(keys);
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        keys[i] = (uint64_t)~colours->uses[i] << 32U | i;
+    }
+    tit_sort_keys(keys, keys + count, count, 32U, 32U + 17U);
+    for (uint32_t first = FIRST; first < count; first *= GROWTH) {
+        const uint32_t end = (count / GROWTH < first) ? count : first * GROWTH;
+        for (uint32_t k = first; k < end; ++k) {
+            const uint32_t i = (uint32_t)keys[k];
+            keys[k] = key_of(c->drawing, colours->values[i]) << LOW_BITS | i;
+        }
+        tit_sort_keys(keys + first, keys + count, end - first, LOW_BITS, LOW_BITS + TIT_KEY_BITS);
+        for (uint32_t k = first; k < end; ++k) {
+            keys[k] &= (1U << LOW_BITS) - 1U;
+        }
+        if (end == count) {
+            break;
+        }
+    }
+    for (uint32_t k = 0; k < count; ++k) {
+        const uint32_t i = (uint32_t)keys[k];
+        place_of[i] = (uint16_t)k;
+        g->keys[k] = key_of(c->drawing, colours->values[i]);
+    }
+    g->colours = count;
+    tit_drop(keys);
+    return true;
+}
+
+/* Numbers the colours of a group and turns its pixels into places in its palette. */
+static bool find_places(coder *c, group *g) {
+    const tit_drawing *d = c->drawing;
+    tit_colours colours;
+    uint32_t loaded[2][TIT_DRAWING_GROUP];
+    const uint32_t *above = NULL;
+    const size_t area = (size_t)g->width * g->height;
+    g->places = tit_new(area * sizeof *g->places);
+    uint16_t *place_of = tit_new(MAX_COLOURS * sizeof *place_of);
+    bool ok = tit_colours_open(&colours) && g->places != NULL && place_of != NULL;
+    for (uint32_t y = 0; ok && y < g->height; ++y) {
+        const uint32_t *row = loaded[y % 2U];
+        if (d->cells != NULL) {
+            row = d->cells + (size_t)(g->y + y) * d->frame.width + g->x;
+        } else {
+            tit_load_pixels(d->view, g->x, g->y + y, g->width, loaded[y % 2U]);
+        }
+        uint16_t *to = g->places + (size_t)y * g->width;
+        for (uint32_t x = 0; x < g->width;) {
+            const uint32_t pixel = row[x];
+            uint32_t end = x + 1U;
+            while (end < g->width && row[end] == pixel) {
+                end += 1U;
+            }
+            uint32_t number = UINT32_MAX;
+            if (above != NULL && above[x] == pixel) { /* which is known without a search */
+                number = to[(ptrdiff_t)x - (ptrdiff_t)g->width];
+                colours.uses[number] += end - x;
+            } else {
+                number = tit_colours_add(&colours, pixel, end - x);
+                ok = ok && number != UINT32_MAX;
+            }
+            for (; x < end; ++x) {
+                to[x] = (uint16_t)number;
+            }
+        }
+        above = row;
+        if (colours.count > MAX_COLOURS) {
+            atomic_store(&c->fits, false);
+            break;
+        }
+    }
+    if (ok && atomic_load(&c->fits)) {
+        ok = make_palette(c, g, &colours, place_of);
+        for (size_t i = 0; ok && i < area; ++i) {
+            g->places[i] = place_of[g->places[i]];
+        }
+    }
+    tit_drop(place_of);
+    tit_colours_close(&colours);
+    return ok;
+}
+
+static inline uint32_t level_of(uint32_t place) {
+    return (uint32_t)(place > 0U) + (uint32_t)(place > 1U) + (uint32_t)(place > 3U) + (uint32_t)(place > 7U) +
+           (uint32_t)(place > 15U) + (uint32_t)(place > 31U) + (uint32_t)(place > 63U);
+}
+
+static inline uint32_t box_of(uint32_t left, uint32_t up, uint32_t up_left, uint32_t up_right) {
+    return (uint32_t)(left == up_left) | (uint32_t)(up_left == up) << 1U | (uint32_t)(up == up_right) << 2U |
+           (level_of(left) + level_of(up) * LEVELS) << KIND_BITS;
+}
+
+static inline uint16_t same(uint16_t a, uint16_t b) {
+    return (uint16_t)(a == b);
+}
+
+static inline uint16_t over(uint16_t a, uint16_t b) {
+    return (uint16_t)(a > b);
+}
+
+/* The same as box_of in numbers of 16 bits, for all pixels between the first and the last one. */
+static inline __attribute__((always_inline)) void find_inner_boxes(const tit_pixel_row *r, uint16_t *restrict boxes) {
+    const uint16_t *restrict lefts = r->here;
+    const uint16_t *restrict ups = r->above + 1;
+    const uint16_t *restrict up_lefts = r->above;
+    const uint16_t *restrict up_rights = r->above + 2;
+    for (uint32_t i = 0; i + 2U < r->width; ++i) {
+        const uint16_t left = lefts[i];
+        const uint16_t up = ups[i];
+        const uint16_t kind =
+            (uint16_t)(same(left, up_lefts[i]) + 2U * same(up_lefts[i], up) + 4U * same(up, up_rights[i]));
+        const uint16_t left_level = (uint16_t)(over(left, 0U) + over(left, 1U) + over(left, 3U) + over(left, 7U) +
+                                               over(left, 15U) + over(left, 31U) + over(left, 63U));
+        const uint16_t up_level = (uint16_t)(over(up, 0U) + over(up, 1U) + over(up, 3U) + over(up, 7U) + over(up, 15U) +
+                                             over(up, 31U) + over(up, 63U));
+        boxes[i + 1U] = (uint16_t)(kind + left_level * KINDS + up_level * (KINDS * LEVELS));
+    }
+}
+
+#if TIT_X86
+TIT_AVX2 static void find_inner_boxes_avx2(const tit_pixel_row *r, uint16_t *boxes) {
+    find_inner_boxes(r, boxes);
+}
+#endif
+
+static void find_boxes(const tit_pixel_row *r, uint16_t *boxes) {
+    if (r->above == NULL || r->width < 3U) {
+        for (uint32_t x = 0; x < r->width; ++x) {
+            const tit_neighbours n = tit_look_around(r, x);
+            boxes[x] = (uint16_t)box_of(n.left, n.up, n.up_left, n.up_right);
+        }
+        return;
+    }
+    for (uint32_t x = 0; x < r->width; x += r->width - 1U) {
+        const tit_neighbours n = tit_look_around(r, x);
+        boxes[x] = (uint16_t)box_of(n.left, n.up, n.up_left, n.up_right);
+    }
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        find_inner_boxes_avx2(r, boxes);
+        return;
+    }
+#endif
+    find_inner_boxes(r, boxes);
+}
+
+static tit_pixel_row row_of(const group *g, uint32_t y) {
+    const uint16_t *here = g->places + (size_t)y * g->width;
+    return (tit_pixel_row){.here = here, .above = (y > 0U) ? here - g->width : NULL, .width = g->width};
+}
+
+static void read_group(void *context, uint32_t worker, uint32_t index) {
+    coder *c = context;
+    (void)worker;
+    group *g = &c->groups[index];
+    const tit_frame *f = &c->drawing->frame;
+    g->x = index % c->columns * f->group_dim;
+    g->y = index / c->columns * f->group_dim;
+    g->width = (f->width - g->x < f->group_dim) ? f->width - g->x : f->group_dim;
+    g->height = (f->height - g->y < f->group_dim) ? f->height - g->y : f->group_dim;
+    uint16_t boxes[TIT_DRAWING_GROUP];
+    if (!atomic_load(&c->fits) || !find_places(c, g)) {
+        atomic_store(&c->failed, atomic_load(&c->fits));
+        return;
+    }
+    g->counts = tit_new_zeroed(1, sizeof *g->counts);
+    if (g->counts == NULL) {
+        atomic_store(&c->failed, true);
+        return;
+    }
+    for (uint32_t y = (1U + index) % c->step; atomic_load(&c->fits) && y < g->height; y += c->step) {
+        const tit_pixel_row row = row_of(g, y);
+        find_boxes(&row, boxes);
+        for (uint32_t x = 0; x < g->width; ++x) {
+            const tit_neighbours n = tit_look_around(&row, x);
+            token_counts *box = &g->counts->boxes[boxes[x]];
+            const uint32_t from[GUESSES] = {0U, n.left, n.up};
+            for (uint32_t i = 0; i < GUESSES; ++i) {
+                const uint32_t value = tit_pack_signed((int32_t)row.here[x] - (int32_t)from[i]);
+                const uint32_t token = tit_tokenize(tit_indexed_config, value).token;
+                box->of[i][(token < TOKENS) ? token : TOKENS - 1U] += 1U;
+            }
+        }
+    }
+}
+
+static void add_counts(token_counts *sum, const token_counts *more) {
+    for (uint32_t i = 0; i < GUESSES; ++i) {
+        for (uint32_t t = 0; t < TOKENS; ++t) {
+            sum->of[i][t] += more->of[i][t];
+        }
+    }
+}
+
+/* What the numbers of a leaf take with the best of the guesses. */
+static float leaf_cost(const token_counts *counts, uint32_t *guess) {
+    float least = 0.0F;
+    for (uint32_t i = 0; i < GUESSES; ++i) {
+        uint32_t raw = 0;
+        for (uint32_t t = 1U << tit_indexed_config.split; t < TOKENS; ++t) {
+            raw += counts->of[i][t] * extra_bits(t);
+        }
+        const float bits = tit_counts_cost(counts->of[i], TOKENS) + (float)raw;
+        if (i == 0U || bits < least) {
+            least = bits;
+            *guess = i;
+        }
+    }
+    return least;
+}
+
+/* The counts of a branch, by each answer that could split it. */
+typedef struct branch_counts {
+    token_counts all;
+    token_counts kinds[KIND_BITS][2];
+    token_counts left[LEVELS];
+    token_counts up[LEVELS];
+} branch_counts;
+
+static void sum_branch(const coder *c, const branch *b, branch_counts *sums) {
+    memset(sums, 0, sizeof *sums);
+    for (uint32_t up = b->up[0]; up < b->up[1]; ++up) {
+        for (uint32_t left = b->left[0]; left < b->left[1]; ++left) {
+            for (uint32_t more = b->open_bits;; more = (more - 1U) & b->open_bits) {
+                const uint32_t kind = b->known | more;
+                const token_counts *box = &c->counts->boxes[(up * LEVELS + left) << KIND_BITS | kind];
+                add_counts(&sums->all, box);
+                add_counts(&sums->left[left], box);
+                add_counts(&sums->up[up], box);
+                for (uint32_t q = 0; q < KIND_BITS; ++q) {
+                    if ((b->open_bits >> q & 1U) != 0U) {
+                        add_counts(&sums->kinds[q][kind >> q & 1U], box);
+                    }
+                }
+                if (more == 0U) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/* The question that saves the most, as the number of a kind's bit, or KIND_BITS for left and one more for up. */
+typedef struct split {
+    float cost;
+    uint32_t question;
+    uint32_t level; /* the first one above the threshold */
+} split;
+
+static void try_levels(const token_counts *levels, const uint32_t range[2], const token_counts *all, uint32_t question,
+                       split *best) {
+    token_counts below = {0};
+    for (uint32_t level = range[0] + 1U; level < range[1]; ++level) {
+        add_counts(&below, &levels[level - 1U]);
+        token_counts above = *all;
+        for (uint32_t i = 0; i < GUESSES; ++i) {
+            for (uint32_t t = 0; t < TOKENS; ++t) {
+                above.of[i][t] -= below.of[i][t];
+            }
+        }
+        uint32_t guess = 0;
+        const float cost = leaf_cost(&below, &guess) + leaf_cost(&above, &guess);
+        if (cost < best->cost) {
+            *best = (split){.cost = cost, .question = question, .level = level};
+        }
+    }
+}
+
+static uint16_t add_leaf(coder *c, const branch *b, const token_counts *counts, uint32_t guess) {
+    const uint8_t leaf = (uint8_t)c->leaves++;
+    for (uint32_t box = 0; box < BOXES; ++box) {
+        const uint32_t left = box >> KIND_BITS & (LEVELS - 1U);
+        const uint32_t up = box >> KIND_BITS >> 3U;
+        if ((box & (KINDS - 1U) & ~b->open_bits) == b->known && left >= b->left[0] && left < b->left[1] &&
+            up >= b->up[0] && up < b->up[1]) {
+            c->leaf_of[box] = leaf;
+        }
+    }
+    uint32_t total = 0;
+    for (uint32_t t = 0; t < TOKENS; ++t) {
+        total += counts->of[guess][t];
+    }
+    c->counted += total;
+    const float log_total = tit_log2(total + 1U);
+    for (uint32_t t = 0; t < TIT_FIRST_LENGTH; ++t) {
+        const uint32_t uses = counts->of[guess][(t < TOKENS) ? t : TOKENS - 1U];
+        const float bits = log_total - ((uses > 0U) ? tit_log2(uses) : 0.0F) + (float)extra_bits(t);
+        c->costs[leaf][t] = (uint16_t)(bits * (float)TIT_COST_BIT);
+    }
+    c->predictors[leaf] = guess_predictors[guess];
+    return (uint16_t)tit_add_leaf(&c->tree, guess_predictors[guess], 0, (uint8_t)(FIRST_LEAF + leaf));
+}
+
+/* Grows the tree for a branch and returns its root. */
+static uint16_t grow(coder *c, const branch *b, uint32_t room) {
+    static const tit_property properties[KIND_BITS] = {TIT_LEFT_SLOPE, TIT_UP_SLOPE, TIT_RIGHT_SLOPE};
+    branch_counts *sums = tit_new(sizeof *sums);
+    if (sums == NULL) {
+        atomic_store(&c->failed, true);
+        return 0;
+    }
+    sum_branch(c, b, sums);
+    uint32_t guess = 0;
+    const float whole = leaf_cost(&sums->all, &guess);
+    split best = {.cost = whole - (float)LEAF_BITS};
+    bool splits = false;
+    if (room > 1U && whole > (float)LEAF_BITS) {
+        const float limit = best.cost;
+        for (uint32_t q = 0; q < KIND_BITS; ++q) {
+            uint32_t unused = 0;
+            if ((b->open_bits >> q & 1U) != 0U) {
+                const float cost = leaf_cost(&sums->kinds[q][0], &unused) + leaf_cost(&sums->kinds[q][1], &unused);
+                best = (cost < best.cost) ? (split){.cost = cost, .question = q} : best;
+            }
+        }
+        try_levels(sums->left, b->left, &sums->all, KIND_BITS, &best);
+        try_levels(sums->up, b->up, &sums->all, KIND_BITS + 1U, &best);
+        splits = best.cost < limit;
+    }
+    if (!splits) {
+        c->bits += whole;
+        const uint16_t leaf = add_leaf(c, b, &sums->all, guess);
+        tit_drop(sums);
+        return leaf;
+    }
+    tit_drop(sums);
+    branch low = *b;
+    branch high = *b;
+    if (best.question < KIND_BITS) { /* unlike neighbours differ upwards or downwards */
+        const uint32_t bit = 1U << best.question;
+        const uint32_t more = tit_add_question(&c->tree, properties[best.question], 0);
+        const uint32_t less = tit_add_question(&c->tree, properties[best.question], -1);
+        low.open_bits &= ~bit;
+        high.open_bits &= ~bit;
+        high.known |= bit;
+        const uint16_t unlike = grow(c, &low, room / 2U);
+        const uint16_t alike = grow(c, &high, room - room / 2U);
+        c->tree.nodes[more].data.question.above = unlike;
+        c->tree.nodes[more].data.question.below = (uint16_t)less;
+        c->tree.nodes[less].data.question.above = alike;
+        c->tree.nodes[less].data.question.below = unlike;
+        return (uint16_t)more;
+    }
+    const bool asks_left = best.question == KIND_BITS;
+    (asks_left ? low.left : low.up)[1] = best.level;
+    (asks_left ? high.left : high.up)[0] = best.level;
+    const int32_t threshold = (int32_t)(1U << (best.level - 1U)) - 1;
+    const uint32_t root = tit_add_question(&c->tree, asks_left ? TIT_LEFT : TIT_UP, threshold);
+    const uint16_t above = grow(c, &high, room / 2U);
+    const uint16_t below = grow(c, &low, room - room / 2U);
+    c->tree.nodes[root].data.question.above = above;
+    c->tree.nodes[root].data.question.below = below;
+    return (uint16_t)root;
+}
+
+/* Turns the pixels into symbols behind the palette's, and prices them where copies are looked for. */
+static void number_pixels(const coder *c, const group *g, uint32_t *numbers, uint32_t *spent) {
+    uint16_t ways[BOXES];
+    uint16_t row_ways[TIT_DRAWING_GROUP];
+    for (uint32_t box = 0; box < BOXES; ++box) {
+        const uint8_t leaf = c->leaf_of[box];
+        ways[box] = tit_way_of(FIRST_LEAF + (uint32_t)leaf, c->predictors[leaf]);
+    }
+    uint32_t sum = 0;
+    for (uint32_t y = 0; y < g->height; ++y) {
+        const size_t at = (size_t)y * g->width;
+        const tit_pixel_row row = row_of(g, y);
+        tit_symbol *symbols = g->symbols.items + g->symbols.count + at;
+        find_boxes(&row, row_ways);
+        for (uint32_t x = 0; x < g->width; ++x) {
+            row_ways[x] = ways[row_ways[x]];
+        }
+        tit_number_row(&row, row_ways, 0U, numbers + at, symbols);
+        if (spent != NULL) {
+            sum = tit_sum_costs(symbols, g->width, c->costs, FIRST_LEAF, sum, spent + at);
+            spent[at + g->width] = sum;
+        }
+    }
+}
+
+static bool push_keys(tit_symbols *s, const uint64_t *keys, uint32_t count, uint32_t channels) {
+    int16_t *palette = tit_new((size_t)count * channels * sizeof *palette);
+    if (palette == NULL) {
+        return false;
+    }
+    for (uint32_t channel = 0; channel < channels; ++channel) {
+        for (uint32_t i = 0; i < count; ++i) {
+            palette[(size_t)channel * count + i] = tit_key_channel(keys[i], channel);
+        }
+    }
+    const bool ok = tit_push_palette(s, palette, count, channels);
+    tit_drop(palette);
+    return ok;
+}
+
+/* Writes the palette of a group, as colours or as places in the shared one. */
+static bool push_colours(const coder *c, group *g) {
+    if (c->shared.count == 0U) {
+        return push_keys(&g->symbols, g->keys, g->colours, c->channels);
+    }
+    uint32_t *places = tit_new(g->colours * sizeof *places);
+    if (places == NULL) {
+        return false;
+    }
+    tit_find_places(&c->shared, g->keys, g->colours, places);
+    const bool ok = tit_push_places(&g->symbols, places, g->colours, TIT_PALETTE_CONTEXTS);
+    tit_drop(places);
+    return ok;
+}
+
+static void number_group(void *context, uint32_t worker, uint32_t index) {
+    coder *c = context;
+    (void)worker;
+    group *g = &c->groups[index];
+    const uint32_t count = g->width * g->height;
+    uint32_t *numbers = tit_new((2U * (size_t)count + 1U) * sizeof *numbers);
+    tit_copy_finder *finder = tit_new_zeroed(1, sizeof *finder);
+    g->symbol_counts = tit_new_zeroed(1, sizeof *g->symbol_counts);
+    g->symbols.counts = g->symbol_counts;
+    bool ok = numbers != NULL && finder != NULL && g->symbol_counts != NULL && push_colours(c, g) &&
+              tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
+    if (ok) {
+        const bool is_dense = c->bits > (float)(DENSE_BITS * c->counted);
+        uint32_t *spent = numbers + count;
+        number_pixels(c, g, numbers, is_dense ? NULL : spent);
+        ok = is_dense || tit_find_copies(finder, numbers, spent, count);
+    }
+    if (ok) {
+        const uint32_t width = (g->colours > g->width) ? g->colours : g->width; /* of the widest channel */
+        tit_keep_symbols(&g->symbols, count, finder, FIRST_LEAF + c->leaves, width, NULL);
+    } else {
+        atomic_store(&c->failed, true);
+    }
+    if (finder != NULL) {
+        tit_drop(finder->chain);
+        tit_drop(finder->copies);
+    }
+    tit_drop(finder);
+    tit_drop(numbers);
+}
+
+/* Writes some groups at once. */
+static void put_groups(void *context, uint32_t worker, uint32_t index) {
+    coder *c = context;
+    (void)worker;
+    const uint32_t first = index * TIT_STREAMS_AT_ONCE;
+    const uint32_t count = (c->count - first < TIT_STREAMS_AT_ONCE) ? c->count - first : TIT_STREAMS_AT_ONCE;
+    tit_bits *out[TIT_STREAMS_AT_ONCE] = {NULL};
+    const tit_symbols *symbols[TIT_STREAMS_AT_ONCE] = {NULL};
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < count; ++i) {
+        group *g = &c->groups[first + i];
+        out[i] = &g->out;
+        symbols[i] = &g->symbols;
+        ok = tit_bits_reserve(&g->out, 16U);
+        if (ok) {
+            tit_put_palette_header(&g->out, g->colours, (c->shared.count > 0U) ? 1U : c->channels);
+        }
+    }
+    if (!ok || !tit_put_streams(out, &c->codes, symbols, count)) {
+        atomic_store(&c->failed, true);
+        return;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        tit_align(out[i]);
+    }
+}
+
+/* The stream before those of the groups, which holds the shared palette or nothing. */
+static bool put_first_stream(const coder *c, tit_bits *out, const tit_symbols *palette) {
+    if (c->shared.count > 0U) {
+        tit_put_palette_header(out, c->shared.count, c->channels);
+        if (!tit_put_symbols(out, &c->codes, palette)) {
+            return false;
+        }
+    } else {
+        tit_put(out, 3U, 4U); /* the shared tree, default weights, no transforms */
+        tit_put(out, TIT_ANS_INITIAL, 32U); /* some readers want the state even of a stream without numbers */
+    }
+    tit_align(out);
+    return true;
+}
+
+/* The tree and the codes, and in a picture of several groups the first stream behind them. */
+static bool put_shared(coder *c, tit_bits *out) {
+    const uint32_t contexts = FIRST_LEAF + c->leaves + 1U;
+    tit_code_scratch *scratch = tit_new(sizeof *scratch);
+    uint8_t *map = tit_new(TIT_TREE_LEAVES + 1U);
+    uint32_t leaves = 0;
+    tit_symbols palette = {.counts = c->symbol_counts};
+    bool ok = scratch != NULL && map != NULL && tit_bits_reserve(out, 64U) &&
+              push_keys(&palette, c->shared.keys, c->shared.count, c->channels) &&
+              tit_group_contexts(&c->codes, c->symbol_counts, contexts, true);
+    if (ok) {
+        tit_put(out, 1U | 1U << 1U, 2U); /* default scales, a tree for all */
+        ok = tit_put_tree(out, &c->tree, map, &leaves, scratch);
+    }
+    if (ok) {
+        for (uint32_t i = 0; i < leaves; ++i) {
+            map[i] = c->codes.map[map[i]];
+        }
+        map[leaves] = c->codes.map[contexts - 1U];
+        const tit_stream_kind kind = {
+            .map = map,
+            .contexts = leaves + 1U,
+            .has_copies = true,
+            .config = tit_indexed_config,
+        };
+        ok = tit_put_codes(out, c->pool, &c->codes, c->symbol_counts, contexts, &kind, scratch) &&
+             tit_bits_reserve(out, 64U);
+    }
+    ok = ok && (c->count == 1U || put_first_stream(c, out, &palette));
+    tit_drop(palette.items);
+    tit_drop(map);
+    tit_drop(scratch);
+    return ok;
+}
+
+static bool grow_tree(coder *c) {
+    c->counts = c->groups[0].counts;
+    for (uint32_t i = 1; i < c->count; ++i) {
+        for (uint32_t box = 0; box < BOXES; ++box) {
+            add_counts(&c->counts->boxes[box], &c->groups[i].counts->boxes[box]);
+        }
+    }
+    const uint32_t root = tit_add_question(&c->tree, TIT_CHANNEL, 0);
+    const branch all = {.open_bits = KINDS - 1U, .left = {0U, LEVELS}, .up = {0U, LEVELS}};
+    const uint16_t pixels = grow(c, &all, MAX_LEAVES);
+    c->tree.nodes[root].data.question.above = pixels;
+    if (c->shared.count > 0U) {
+        const uint32_t stream = tit_add_question(&c->tree, TIT_STREAM, 0);
+        c->tree.nodes[root].data.question.below = (uint16_t)stream;
+        c->tree.nodes[stream].data.question.above = tit_add_place_leaves(&c->tree, TIT_PALETTE_CONTEXTS);
+        c->tree.nodes[stream].data.question.below = tit_add_palette_leaves(&c->tree);
+    } else {
+        c->tree.nodes[root].data.question.below = tit_add_palette_leaves(&c->tree);
+    }
+    return !atomic_load(&c->failed);
+}
+
+static bool add_frame(coder *c, tit_file *file) {
+    tit_bits shared = {0};
+    tit_section *sections = tit_new(c->count * sizeof *sections);
+    bool ok = sections != NULL && put_shared(c, &shared);
+    if (ok) {
+        tit_pool_run(c->pool, (c->count + TIT_STREAMS_AT_ONCE - 1U) / TIT_STREAMS_AT_ONCE, put_groups, c);
+        ok = !atomic_load(&c->failed);
+    }
+    if (ok && c->count == 1U) {
+        ok = tit_put_bits(&shared, &c->groups[0].out);
+        tit_align(&shared);
+    }
+    if (!ok) {
+        return false;
+    }
+    for (uint32_t i = 0; i < c->count; ++i) {
+        sections[i] = (tit_section){c->groups[i].out.data, c->groups[i].out.len};
+    }
+    if (c->count == 1U) {
+        sections[0] = (tit_section){shared.data, shared.len};
+    }
+    tit_frame frame = c->drawing->frame;
+    frame.shared = (tit_section){shared.data, shared.len};
+    frame.groups = sections;
+    return tit_add_frame(file, &frame);
+}
+
+static void free_coder(coder *c) {
+    for (uint32_t i = 0; c->groups != NULL && i < c->count; ++i) {
+        group *g = &c->groups[i];
+        tit_drop(g->places);
+        tit_drop(g->keys);
+        tit_drop(g->counts);
+        tit_drop(g->symbols.items);
+        tit_drop(g->symbol_counts);
+    }
+    tit_drop(c->groups);
+    tit_drop(c->shared.keys);
+    tit_free_codes(&c->codes);
+    tit_drop(c);
+}
+
+/* Makes a shared palette where the groups have so many colours in common that it pays. */
+static bool share_colours(coder *c) {
+    uint64_t sum = 0;
+    tit_key_list *lists = tit_new(c->count * sizeof *lists);
+    if (lists == NULL) {
+        return false;
+    }
+    for (uint32_t i = 0; i < c->count; ++i) {
+        lists[i] = (tit_key_list){.keys = c->groups[i].keys, .count = c->groups[i].colours};
+        sum += c->groups[i].colours;
+    }
+    const bool ok = c->count == 1U || tit_join_palettes(&c->shared, c->pool, lists, c->count);
+    tit_drop(lists);
+    const uint64_t cost = (uint64_t)c->shared.count * COLOUR_BITS;
+    if (c->shared.count > WIDE_COLOURS || cost > sum * SAVED_BITS) {
+        c->shared.count = 0;
+    }
+    return ok;
+}
+
+bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing, bool *fits) {
+    const tit_frame *f = &drawing->frame;
+    coder *c = tit_new_zeroed(1, sizeof *c);
+    if (c == NULL) {
+        return false;
+    }
+    c->drawing = drawing;
+    c->pool = pool;
+    c->channels = f->has_alpha ? 4U : 3U;
+    c->count = tit_frame_group_count(f);
+    c->columns = (f->width + f->group_dim - 1U) / f->group_dim;
+    c->step = 1U + (uint32_t)((uint64_t)f->width * f->height / COUNTED);
+    c->step = (c->step > 16U) ? 16U : c->step;
+    c->groups = tit_new_zeroed(c->count, sizeof *c->groups);
+    atomic_store(&c->fits, true);
+    bool ok = c->groups != NULL;
+    if (ok) {
+        tit_pool_run(pool, c->count, read_group, c);
+        ok = !atomic_load(&c->failed);
+    }
+    *fits = atomic_load(&c->fits);
+    if (ok && *fits) {
+        ok = share_colours(c) && grow_tree(c);
+        file->is_wide = file->is_wide || c->shared.count > TIT_NARROW_PALETTE;
+        if (ok) {
+            tit_pool_run(pool, c->count, number_group, c);
+            ok = !atomic_load(&c->failed);
+        }
+        c->symbol_counts = c->groups[0].symbol_counts;
+        for (uint32_t i = 1; ok && i < c->count; ++i) {
+            tit_add_counts(c->symbol_counts, c->groups[i].symbol_counts, FIRST_LEAF + c->leaves + 1U);
+        }
+        ok = ok && add_frame(c, file);
+    }
+    free_coder(c);
+    return ok;
+}

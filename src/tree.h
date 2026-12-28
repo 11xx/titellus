@@ -8,7 +8,10 @@
  * leaf that says how the next one is predicted and which code it is written in.
  */
 enum {
-    TIT_TREE_NODES = 2048,
+    TIT_TREE_NODES = 8192,
+    TIT_TREE_LEAVES = 8192, /* of a tree as it is written, where a subtree that several questions lead to is repeated */
+    TIT_TREE_FREE_NODES = 1024, /* a reader allows a frame as many, and one more for so many samples: */
+    TIT_TREE_NODE_SAMPLES = 16,
 };
 
 /* The format's numbers for what a question may ask. up, left and so on are pixels around the one to be coded. */
@@ -73,6 +76,9 @@ typedef struct tit_tree {
 
 uint32_t tit_add_question(tit_tree *tree, tit_property property, int32_t threshold);
 uint32_t tit_add_leaf(tit_tree *tree, tit_predictor predictor, int32_t offset, uint8_t code);
+
+/* Adds a question that leads to one of two parts, unless both say the same. Returns where to begin. */
+uint32_t tit_ask(tit_tree *tree, tit_property property, int32_t threshold, uint32_t below, uint32_t above);
 
 /* Appends the tree, and fills map with the code of each leaf in the order in which the format numbers them. */
 bool tit_put_tree(tit_bits *w, const tit_tree *tree, uint8_t *map, uint32_t *leaves, tit_code_scratch *scratch);

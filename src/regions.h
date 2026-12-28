@@ -1,0 +1,45 @@
+#ifndef TIT_REGIONS_H
+#define TIT_REGIONS_H
+
+#include "ground.h"
+#include "pool.h"
+
+/*
+ * Photographs, and whatever else fills a large box with ever new colours. Their pixels are best told apart from the
+ * letters early: nothing in them comes twice, and even spots in them are no ground.
+ */
+enum {
+    TIT_REGION_TILE = 16,
+};
+
+typedef struct tit_region {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+    bool is_map; /* few colours for its size */
+    float map_cost; /* what it takes as a map, as a share of what it takes as a photograph, about */
+} tit_region;
+
+typedef struct tit_regions {
+    tit_region *items; /* no two overlap, once each was put there by tit_add_region */
+    uint32_t count;
+    size_t capacity;
+} tit_regions;
+
+/* Finds them from complete maps, and takes their pixels off the ground. False when memory runs out. */
+bool tit_find_regions(tit_regions *found, tit_pool *pool, tit_maps *maps, uint32_t width);
+
+/* Adds one that was found in another way, together with those that it overlaps, and takes its pixels off the ground. */
+bool tit_add_region(tit_regions *found, tit_maps *maps, tit_region box);
+
+/* Finds out from a sample of its pixels whether a region is a map. False when memory runs out. */
+bool tit_sort_region(tit_region *r, const tit_view *view);
+
+/* The same for all that were found, once none is added any more. */
+bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view);
+
+/* Finds out from a few rows whether a photograph fills the picture beyond doubt. False when memory runs out. */
+bool tit_is_all_photo(const tit_view *view, bool *is_photo);
+
+#endif

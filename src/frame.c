@@ -1,12 +1,17 @@
 #include "frame.h"
 
+#include <stdlib.h>
+
+#include "memory.h"
+
 enum {
-    LEVEL5_MAX_DIM = 262144,
-    LEVEL5_MAX_PIXELS = 268435456,
+    LEVEL5_MAX_DIM = 262144, /* of a frame, shown or not */
+    LEVEL5_MAX_PIXELS = 268435456, /* of all frames */
     FRONT_BYTES = 160,
     SECTION_BYTES = 4, /* at most, of an entry in the table */
     LF_GROUP_GROUPS = 8, /* groups along the side of a group of the lowest frequencies, which are empty here */
     QUANT_TABLES = 17,
+    JOIN_BYTES = 1 << 19,
 };
 
 static const tit_u32 size_field = {.offset = {1U, 1U, 1U, 1U}, .bits = {9U, 13U, 18U, 30U}};
@@ -26,15 +31,22 @@ static uint32_t lf_group_count(const tit_frame *frame) {
     return divide_up(frame->width, dim) * divide_up(frame->height, dim);
 }
 
+uint64_t tit_section_count(uint32_t width, uint32_t height, uint32_t group_dim) {
+    const uint32_t lf_dim = group_dim * LF_GROUP_GROUPS;
+    const uint64_t groups = (uint64_t)divide_up(width, group_dim) * divide_up(height, group_dim);
+    const uint64_t lf_groups = (uint64_t)divide_up(width, lf_dim) * divide_up(height, lf_dim);
+    return (groups == 1U) ? 1U : groups + lf_groups + 2U; /* the shared one, and an empty one */
+}
+
 uint32_t tit_frame_stream(const tit_frame *frame, uint32_t group) {
     return 1U + 3U * lf_group_count(frame) + QUANT_TABLES + group;
 }
 
-bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool has_alpha) {
+bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool has_alpha, const tit_file *frames) {
     if (!tit_bits_reserve(out, FRONT_BYTES)) {
         return false;
     }
-    if (width > LEVEL5_MAX_DIM || height > LEVEL5_MAX_DIM || (uint64_t)width * height > LEVEL5_MAX_PIXELS) {
+    if (frames->longest_side > LEVEL5_MAX_DIM || frames->pixels > LEVEL5_MAX_PIXELS || frames->is_wide) {
         /* Level 10 has to be announced, and only a container can. Its last box runs to the end of the file. */
         static const uint8_t container[] = {
             0U,  0U,  0U,  12U, 'J', 'X', 'L', ' ', 13U, 10U, 0x87U, 10U, 0U,  0U,  0U,  20U, 'f',
@@ -52,7 +64,7 @@ bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool ha
 
     tit_put(out, 0U, 2U); /* not all defaults, no orientation or animation */
     tit_put(out, 0U, 3U); /* 8-bit integers */
-    tit_put(out, 1U, 1U); /* 16-bit buffers suffice */
+    tit_put(out, frames->is_wide ? 0U : 1U, 1U); /* whether buffers of 16 bits suffice */
     tit_put(out, has_alpha ? 1U : 0U, 2U);
     if (has_alpha) {
         tit_put(out, 1U, 1U); /* 8-bit alpha that is not multiplied in */
@@ -116,4 +128,75 @@ bool tit_put_frame_header(tit_bits *out, const tit_frame *frame) {
     }
     tit_align(out);
     return true;
+}
+
+bool tit_add_parts(tit_file *file, const tit_section *parts, uint32_t count) {
+    tit_section *grown = tit_grow(file->parts, &file->capacity, (size_t)file->count + count, sizeof *grown);
+    if (grown == NULL) {
+        return false;
+    }
+    file->parts = grown;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (parts[i].size > 0U) {
+            grown[file->count++] = parts[i];
+        }
+    }
+    return true;
+}
+
+bool tit_add_bits(tit_file *file, const tit_bits *bits) {
+    return tit_add_parts(file, &(tit_section){bits->data, bits->len}, 1U);
+}
+
+void tit_count_frame(tit_file *file, uint32_t width, uint32_t height) {
+    const uint32_t longer = (width > height) ? width : height;
+    file->longest_side = (longer > file->longest_side) ? longer : file->longest_side;
+    file->pixels += (uint64_t)width * height;
+}
+
+bool tit_add_frame(tit_file *file, const tit_frame *frame) {
+    const uint32_t groups = tit_frame_group_count(frame);
+    tit_bits front = {0};
+    tit_count_frame(file, frame->width, frame->height);
+    file->is_refused =
+        file->is_refused || tit_section_count(frame->width, frame->height, frame->group_dim) > TIT_MAX_SECTIONS;
+    return tit_put_frame_header(&front, frame) && tit_add_bits(file, &front) &&
+           (groups == 1U || tit_add_parts(file, &frame->shared, 1U)) && tit_add_parts(file, frame->groups, groups);
+}
+
+/* A stretch of the file that is copied at once, whatever parts it comes from. */
+typedef struct join_work {
+    const tit_file *file;
+    uint8_t *joined;
+    size_t size;
+} join_work;
+
+static void copy_stretch(void *context, uint32_t worker, uint32_t index) {
+    const join_work *w = context;
+    (void)worker;
+    const size_t first = (size_t)index * JOIN_BYTES;
+    const size_t end = (w->size - first > JOIN_BYTES) ? first + JOIN_BYTES : w->size;
+    size_t at = 0; /* where the part begins */
+    for (uint32_t i = 0; i < w->file->count && at < end; ++i) {
+        const tit_section *part = &w->file->parts[i];
+        const size_t from = (first > at) ? first : at;
+        const size_t to = (end < at + part->size) ? end : at + part->size;
+        if (from < to) {
+            memcpy(w->joined + from, part->data + (from - at), to - from);
+        }
+        at += part->size;
+    }
+}
+
+uint8_t *tit_join_file(tit_pool *pool, const tit_file *file, size_t *size) {
+    join_work w = {.file = file};
+    for (uint32_t i = 0; i < file->count; ++i) {
+        w.size += file->parts[i].size;
+    }
+    w.joined = malloc(w.size);
+    if (w.joined != NULL) {
+        tit_pool_run(pool, (uint32_t)((w.size + JOIN_BYTES - 1U) / JOIN_BYTES), copy_stretch, &w);
+        *size = w.size;
+    }
+    return w.joined;
 }

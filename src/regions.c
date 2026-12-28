@@ -1,0 +1,383 @@
+#include "regions.h"
+
+#include <math.h>
+#include <stdatomic.h>
+#include <string.h>
+
+#include "colours.h"
+#include "cells.h"
+#include "logarithm.h"
+#include "memory.h"
+
+enum {
+    TILE = TIT_REGION_TILE,
+    TILE_PIXELS = TILE * TILE,
+    TILE_WORD = 64 / TILE, /* tiles that a word of a map covers */
+    STRONG_INK = TILE_PIXELS * 3 / 4, /* pixels that are not ground */
+    STRONG_NEWS = TILE_PIXELS / 2, /* pixels unlike their left and unlike the one above */
+    MIN_TILES = 24, /* in a region, at least; smaller ones may come twice, as letters do */
+    MIN_SIDE = 64,
+    ROWS_AT_ONCE = 8, /* of tiles */
+    SAMPLE_PIXELS = 32768,
+    TRIAL_PIXELS = 2048, /* uneven ones, after which a photograph can give itself away */
+    PLACE_BITS = 18, /* of a colour in the palette */
+    COSTLY = 1000,
+    DENSE = 16, /* uneven pixels for each colour, which only drawings and grey pictures have */
+    MAX_SHIFT = 2 * TILE, /* pixels that a side moves at most */
+    SPOT = 64, /* pixels of a row, and rows, that one spot of a quick look stands for */
+    NOISY = SPOT / 2, /* pixels in it unlike their left and unlike the one above */
+    ALMOST_ALL = 16, /* one spot in so many may be even */
+};
+
+typedef struct finder {
+    tit_maps *maps;
+    uint32_t width;
+    uint32_t columns;
+    uint32_t rows;
+    uint8_t *strong;
+    uint32_t *stack;
+    _Atomic bool failed;
+} finder;
+
+/* Adds the bits of each tile of a word to four counters of 16 bits. */
+static uint64_t count_tiles(uint64_t v) {
+    v -= v >> 1U & UINT64_C(0x5555555555555555);
+    v = (v & UINT64_C(0x3333333333333333)) + (v >> 2U & UINT64_C(0x3333333333333333));
+    v = (v + (v >> 4U)) & UINT64_C(0x0F0F0F0F0F0F0F0F);
+    return (v + (v >> 8U)) & UINT64_C(0x00FF00FF00FF00FF);
+}
+
+static void find_strong_tiles(void *context, uint32_t worker, uint32_t index) {
+    finder *f = context;
+    (void)worker;
+    const size_t words = f->maps->words;
+    const uint32_t end = ((index + 1U) * ROWS_AT_ONCE < f->rows) ? (index + 1U) * ROWS_AT_ONCE : f->rows;
+    uint64_t *ink = tit_new(2U * words * sizeof *ink);
+    if (ink == NULL) {
+        atomic_store(&f->failed, true);
+        return;
+    }
+    uint64_t *news = ink + words;
+    for (uint32_t row = index * ROWS_AT_ONCE; row < end; ++row) {
+        memset(ink, 0, 2U * words * sizeof *ink);
+        for (size_t y = (size_t)row * TILE; y < ((size_t)row + 1U) * TILE; ++y) {
+            const uint64_t *ground = f->maps->ground + y * words;
+            const uint64_t *left = f->maps->like_left + y * words;
+            const uint64_t *up = f->maps->like_up + y * words;
+            for (size_t i = 0; i < words; ++i) {
+                ink[i] += count_tiles(~ground[i]);
+                news[i] += count_tiles(~(ground[i] | left[i] | up[i]));
+            }
+        }
+        for (uint32_t x = 0; x < f->columns; ++x) {
+            const uint32_t shift = x % TILE_WORD * 16U;
+            f->strong[(size_t)row * f->columns + x] = (ink[x / TILE_WORD] >> shift & 0xFFFFU) >= STRONG_INK &&
+                                                      (news[x / TILE_WORD] >> shift & 0xFFFFU) >= STRONG_NEWS;
+        }
+    }
+    tit_drop(ink);
+}
+
+/* The pixels of a stretch of a row that are not ground. */
+static uint32_t ink_in_row(const finder *f, uint32_t y, uint32_t x, uint32_t width) {
+    const uint64_t *ground = f->maps->ground + y * f->maps->words;
+    uint32_t count = 0;
+    while (width > 0U) {
+        const uint32_t bit = x % 64U;
+        const uint32_t part = (64U - bit < width) ? 64U - bit : width;
+        const uint64_t mask = (part == 64U) ? UINT64_MAX : ((UINT64_C(1) << part) - 1U) << bit;
+        count += (uint32_t)__builtin_popcountll(~ground[x / 64U] & mask);
+        x += part;
+        width -= part;
+    }
+    return count;
+}
+
+static uint32_t ink_in_column(const finder *f, uint32_t x, uint32_t y, uint32_t height) {
+    const uint64_t *word = f->maps->ground + y * f->maps->words + x / 64U;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < height; ++i) {
+        count += (uint32_t)(~word[i * f->maps->words] >> (x % 64U) & 1U);
+    }
+    return count;
+}
+
+/* The ink in the outermost line of a box on one side: its top, bottom, left or right. */
+static bool is_inked(const finder *f, const tit_region *r, uint32_t side) {
+    if (side < 2U) {
+        return ink_in_row(f, (side == 0U) ? r->y : r->y + r->height - 1U, r->x, r->width) * 2U >= r->width;
+    }
+    return ink_in_column(f, (side == 2U) ? r->x : r->x + r->width - 1U, r->y, r->height) * 2U >= r->height;
+}
+
+/* Makes a box larger or smaller by one line on one side; false when it cannot be. */
+static bool move_side(const finder *f, tit_region *r, uint32_t side, bool out) {
+    uint32_t *start = (side < 2U) ? &r->y : &r->x;
+    uint32_t *size = (side < 2U) ? &r->height : &r->width;
+    const uint32_t limit = (side < 2U) ? f->maps->height : f->width;
+    const bool at_start = side % 2U == 0U;
+    if (out ? (at_start ? *start == 0U : *start + *size == limit) : *size == 1U) {
+        return false;
+    }
+    if (at_start) {
+        *start = out ? *start - 1U : *start + 1U;
+    }
+    *size = out ? *size + 1U : *size - 1U;
+    return true;
+}
+
+/* Moves the sides of a box to where the ground begins: its outer lines are mostly ink and those beyond are not. */
+static void fit(const finder *f, tit_region *r) {
+    for (uint32_t side = 0; side < 4U; ++side) {
+        uint32_t shift = 0;
+        while (shift < MAX_SHIFT && !is_inked(f, r, side) && move_side(f, r, side, false)) {
+            shift += 1U;
+        }
+        while (shift < MAX_SHIFT && move_side(f, r, side, true)) {
+            shift += 1U;
+            if (!is_inked(f, r, side)) {
+                (void)move_side(f, r, side, false);
+                break;
+            }
+        }
+    }
+}
+
+static bool overlaps(const tit_region *a, const tit_region *b) {
+    return a->x < b->x + b->width && b->x < a->x + a->width && a->y < b->y + b->height && b->y < a->y + a->height;
+}
+
+/* Grows a region over what it overlaps, until it stands alone. */
+static void merge(tit_regions *found, tit_region *r) {
+    for (uint32_t i = 0; i < found->count;) {
+        const tit_region other = found->items[i];
+        if (!overlaps(r, &other)) {
+            i += 1U;
+            continue;
+        }
+        const uint32_t right = (r->x + r->width > other.x + other.width) ? r->x + r->width : other.x + other.width;
+        const uint32_t bottom = (r->y + r->height > other.y + other.height) ? r->y + r->height : other.y + other.height;
+        r->x = (r->x < other.x) ? r->x : other.x;
+        r->y = (r->y < other.y) ? r->y : other.y;
+        r->width = right - r->x;
+        r->height = bottom - r->y;
+        found->items[i] = found->items[--found->count];
+        i = 0;
+    }
+}
+
+/* Follows the strong tiles that hang together with one, and returns how many there are and their box. */
+static uint32_t follow(finder *f, uint32_t first, tit_region *box) {
+    uint32_t depth = 0;
+    uint32_t tiles = 0;
+    uint32_t left = UINT32_MAX;
+    uint32_t top = UINT32_MAX;
+    uint32_t right = 0;
+    uint32_t bottom = 0;
+    f->stack[depth++] = first;
+    f->strong[first] = 0;
+    while (depth > 0U) {
+        const uint32_t at = f->stack[--depth];
+        const uint32_t x = at % f->columns;
+        const uint32_t y = at / f->columns;
+        tiles += 1U;
+        left = (x < left) ? x : left;
+        right = (x > right) ? x : right;
+        top = (y < top) ? y : top;
+        bottom = (y > bottom) ? y : bottom;
+        const uint32_t near[4] = {at - 1U, at + 1U, at - f->columns, at + f->columns};
+        const bool inside[4] = {x > 0U, x + 1U < f->columns, y > 0U, y + 1U < f->rows};
+        for (uint32_t i = 0; i < 4U; ++i) {
+            if (inside[i] && f->strong[near[i]] != 0U) {
+                f->strong[near[i]] = 0;
+                f->stack[depth++] = near[i];
+            }
+        }
+    }
+    *box = (tit_region){
+        .x = left * TILE,
+        .y = top * TILE,
+        .width = (right + 1U - left) * TILE,
+        .height = (bottom + 1U - top) * TILE,
+    };
+    return tiles;
+}
+
+static void clear_ground(tit_maps *maps, const tit_region *r) {
+    for (uint32_t y = r->y; y < r->y + r->height; ++y) {
+        uint64_t *ground = maps->ground + y * maps->words;
+        for (uint32_t x = r->x; x < r->x + r->width;) {
+            const uint32_t bit = x % 64U;
+            const uint32_t left = r->x + r->width - x;
+            const uint32_t part = (64U - bit < left) ? 64U - bit : left;
+            ground[x / 64U] &= ~((part == 64U) ? UINT64_MAX : ((UINT64_C(1) << part) - 1U) << bit);
+            x += part;
+        }
+    }
+}
+
+bool tit_add_region(tit_regions *found, tit_maps *maps, tit_region box) {
+    merge(found, &box);
+    tit_region *grown = tit_grow(found->items, &found->capacity, found->count + 1U, sizeof *grown);
+    if (grown == NULL) {
+        return false;
+    }
+    found->items = grown;
+    found->items[found->count++] = box;
+    clear_ground(maps, &box);
+    return true;
+}
+
+bool tit_find_regions(tit_regions *found, tit_pool *pool, tit_maps *maps, uint32_t width) {
+    finder f = {.maps = maps, .width = width, .columns = width / TILE, .rows = maps->height / TILE};
+    const size_t tiles = (size_t)f.columns * f.rows;
+    if (tiles == 0U) {
+        return true;
+    }
+    f.strong = tit_new(tiles);
+    f.stack = tit_new(tiles * sizeof *f.stack);
+    bool ok = f.strong != NULL && f.stack != NULL;
+    if (ok) {
+        tit_pool_run(pool, (f.rows + ROWS_AT_ONCE - 1U) / ROWS_AT_ONCE, find_strong_tiles, &f);
+        ok = !atomic_load(&f.failed);
+    }
+    for (uint32_t i = 0; ok && i < tiles; ++i) {
+        tit_region box;
+        if (f.strong[i] == 0U) {
+            continue;
+        }
+        const uint32_t count = follow(&f, i, &box);
+        if (count < MIN_TILES || (uint64_t)count * TILE_PIXELS * 2U < (uint64_t)box.width * box.height) {
+            continue;
+        }
+        fit(&f, &box);
+        if (box.width >= MIN_SIDE && box.height >= MIN_SIDE) {
+            ok = tit_add_region(found, maps, box);
+        }
+    }
+    tit_drop(f.strong);
+    tit_drop(f.stack);
+    return ok;
+}
+
+/* What some rows of a region say about its uneven pixels, those unlike the one to the left or the one above. */
+typedef struct sample {
+    tit_colours colours;
+    uint32_t pixels;
+    uint32_t uneven;
+    uint64_t changes; /* what they take as changes, in sixteenths of a bit */
+    bool has_hue; /* not all are grey */
+} sample;
+
+static bool sample_row(sample *s, const tit_view *view, const tit_region *r, uint32_t y) {
+    uint32_t left = tit_view_pixel(view, r->x, y);
+    uint32_t up_left = tit_view_pixel(view, r->x, y - 1U);
+    for (uint32_t x = r->x; x < r->x + r->width; ++x) {
+        const uint32_t pixel = tit_view_pixel(view, x, y);
+        const uint32_t up = tit_view_pixel(view, x, y - 1U);
+        if (pixel != left || pixel != up) {
+            s->uneven += 1U;
+            s->changes += tit_price_change(tit_spread_pixel(pixel), tit_spread_pixel(left), tit_spread_pixel(up),
+                                           tit_spread_pixel(up_left));
+            const int32_t alpha = (int32_t)(pixel >> 24U) - (int32_t)(left >> 24U); /* 0 where it is ignored */
+            s->changes += (alpha != 0) ? tit_price_size(alpha) : 0U;
+            s->has_hue = s->has_hue || ((pixel ^ pixel >> 8U) & 0xFFFFU) != 0U;
+            if (tit_colours_add(&s->colours, pixel, 1U) == UINT32_MAX) {
+                return false;
+            }
+        }
+        left = pixel;
+        up_left = up;
+    }
+    s->pixels += r->width;
+    return true;
+}
+
+/*
+ * What the pixels take as places in a palette, as a share of what they take as changes. All of the region has more
+ * colours than the sample, but far fewer than their share.
+ */
+static float map_cost(const sample *s, const tit_region *r) {
+    const float larger = (float)r->width * (float)r->height / (float)s->pixels;
+    const float growth = exp2f(0.4F * tit_log2((uint32_t)larger + 1U));
+    const float colours = (float)s->colours.count * growth;
+    float places = (float)PLACE_BITS * colours / larger;
+    const float log_total = tit_log2(s->uneven + 1U);
+    for (uint32_t i = 0; i < s->colours.count; ++i) {
+        const uint32_t uses = s->colours.uses[i];
+        places += (float)uses * (1.5F + 0.5F * (log_total - tit_log2(uses)));
+    }
+    /* Both are taken from single pixels, while drawings repeat themselves and the grey of a photograph is smooth. */
+    const float margin = s->has_hue ? ((s->uneven > DENSE * s->colours.count) ? 1.45F : 1.05F) : 0.85F;
+    return places * 16.0F / ((float)(s->changes + 1U) * margin);
+}
+
+bool tit_sort_region(tit_region *r, const tit_view *view) {
+    sample s = {0};
+    r->is_map = false;
+    bool ok = tit_colours_open(&s.colours);
+    const uint32_t rows = SAMPLE_PIXELS / r->width + 1U;
+    const uint32_t step = r->height / rows + 1U;
+    for (uint32_t y = step / 2U + 1U; ok && y < r->height; y += step) {
+        ok = sample_row(&s, view, r, r->y + y);
+        if (s.uneven > TRIAL_PIXELS && s.colours.count * 2U > s.uneven) {
+            tit_colours_close(&s.colours);
+            r->map_cost = (float)COSTLY;
+            return ok;
+        }
+    }
+    r->map_cost = (s.pixels > 0U) ? map_cost(&s, r) : (float)COSTLY;
+    r->is_map = r->map_cost < 1.0F;
+    tit_colours_close(&s.colours);
+    return ok;
+}
+
+typedef struct sorter {
+    tit_regions *regions;
+    const tit_view *view;
+    _Atomic bool failed;
+} sorter;
+
+static void sort_one(void *context, uint32_t worker, uint32_t index) {
+    sorter *s = context;
+    (void)worker;
+    if (!tit_sort_region(&s->regions->items[index], s->view)) {
+        atomic_store(&s->failed, true);
+    }
+}
+
+bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view) {
+    sorter s = {.regions = regions, .view = view};
+    tit_pool_run(pool, regions->count, sort_one, &s);
+    return !atomic_load(&s.failed);
+}
+
+bool tit_is_all_photo(const tit_view *view, bool *is_photo) {
+    const uint32_t columns = view->width / SPOT;
+    const uint32_t rows = view->height / SPOT;
+    uint32_t even = 0;
+    *is_photo = false;
+    for (uint32_t row = 0; row < rows; ++row) {
+        const uint32_t y = row * SPOT + SPOT / 2U;
+        for (uint32_t column = 0; column < columns; ++column) {
+            uint32_t news = 0;
+            uint32_t left = tit_view_pixel(view, column * SPOT, y);
+            for (uint32_t x = column * SPOT + 1U; x < (column + 1U) * SPOT; ++x) {
+                const uint32_t pixel = tit_view_pixel(view, x, y);
+                news += (pixel != left && pixel != tit_view_pixel(view, x, y - 1U)) ? 1U : 0U;
+                left = pixel;
+            }
+            even += (news < NOISY) ? 1U : 0U;
+        }
+        if (even * ALMOST_ALL > columns * rows) {
+            return true;
+        }
+    }
+    if (columns * rows < MIN_TILES) {
+        return true;
+    }
+    tit_region all = {.width = view->width, .height = view->height};
+    const bool ok = tit_sort_region(&all, view);
+    *is_photo = all.map_cost >= (float)COSTLY;
+    return ok;
+}

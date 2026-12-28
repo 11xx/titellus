@@ -2,6 +2,7 @@
 #define TIT_FRAME_H
 
 #include "entropy.h"
+#include "pool.h"
 
 /*
  * What surrounds the coded pixels in a file: its header and, for each frame, a header and a table of sections. A frame
@@ -38,13 +39,45 @@ typedef struct tit_frame {
 
 uint32_t tit_frame_group_count(const tit_frame *frame);
 
+/* The entries that the table of a frame has. */
+uint64_t tit_section_count(uint32_t width, uint32_t height, uint32_t group_dim);
+
 /* The number that the format gives to a group's stream, which trees can ask for. */
 uint32_t tit_frame_stream(const tit_frame *frame, uint32_t group);
 
-/* Appends the signature and the header of the file, after a container where the size of the picture calls for one. */
-bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool has_alpha);
+/* The parts of a file in their order. They stay where they are, so their memory has to last until the file is made. */
+typedef struct tit_file {
+    tit_section *parts;
+    size_t capacity;
+    uint32_t count;
+    bool is_wide; /* some places in palettes need more than 16 bits with their sign */
+    bool is_refused; /* a frame has more sections or a larger tree than readers take */
+    uint32_t longest_side; /* of its frames */
+    uint64_t pixels; /* of all its frames */
+} tit_file;
 
-/* Appends the header and the table of sections of a frame. The sections themselves follow, the shared one first. */
+/* Adds the parts of one file behind those of another. */
+bool tit_add_parts(tit_file *file, const tit_section *parts, uint32_t count);
+
+/*
+ * Appends the signature and the header of a file with these frames, after a container where they are too much for a
+ * plain one.
+ */
+bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool has_alpha, const tit_file *frames);
+
+/* Appends what stands before the sections of a frame, which follow it, the shared one first. */
 bool tit_put_frame_header(tit_bits *out, const tit_frame *frame);
+
+/* Lets a file know of a frame that comes later, for its header. */
+void tit_count_frame(tit_file *file, uint32_t width, uint32_t height);
+
+/* Adds a frame with all its sections. */
+bool tit_add_frame(tit_file *file, const tit_frame *frame);
+
+/* Adds what an output holds. */
+bool tit_add_bits(tit_file *file, const tit_bits *bits);
+
+/* Copies all parts into one piece of memory, which belongs to malloc. Null when memory runs out. */
+uint8_t *tit_join_file(tit_pool *pool, const tit_file *file, size_t *size);
 
 #endif

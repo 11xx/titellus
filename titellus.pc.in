@@ -7,5 +7,5 @@ Name: titellus
 Description: Writes and reads lossless JPEG XL pictures, made for screens
 Version: @VERSION@
 Libs: -L${libdir} -ltitellus
-Libs.private: -pthread
+Libs.private: -pthread -lm
 Cflags: -I${includedir}

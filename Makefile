@@ -1,8 +1,9 @@
-# The library, its tool, the tests and the installation. The benchmark has a Makefile of its own in bench/.
+# The library, its tool, the tests and the installation. How the benchmark is built stands in bench/Makefile.
 CC ?= cc
 CFLAGS ?= -O3 -g
 OUT ?= build
 PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
 LIBDIR ?= $(PREFIX)/lib
 INCLUDEDIR ?= $(PREFIX)/include
 PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
@@ -19,9 +20,17 @@ FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -Iinclude -Isrc -fvisibility=hidden -pthre
 SOURCES = $(wildcard src/*.c)
 OBJECTS = $(SOURCES:src/%.c=$(OUT)/src/%.o)
 TESTS = $(patsubst tests/%.c,$(OUT)/tests/%,$(wildcard tests/test_*.c))
+TEST_PARTS = $(patsubst tests/%.c,$(OUT)/tests/%.o,$(wildcard tests/make_*.c) tests/damage_case.c tests/draw_page.c)
 SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
 all: $(OUT)/libtitellus.a $(OUT)/titellus.pc
+
+# The command line tool needs libpng, which the library does not.
+tool: $(OUT)/titellus
+
+$(OUT)/titellus: tools/titellus.c tools/png_file.c tools/png_file.h $(OUT)/libtitellus.a Makefile
+	$(CC) $(filter-out -MMD -MP,$(FLAGS)) $(shell pkg-config --cflags libpng) $(filter %.c,$^) $(OUT)/libtitellus.a \
+	    $(shell pkg-config --libs libpng) -lm -o $@
 
 $(OUT)/libtitellus.a: $(OBJECTS)
 	rm -f $@
@@ -31,9 +40,18 @@ $(OUT)/src/%.o: src/%.c Makefile
 	@mkdir -p $(@D)
 	$(CC) $(FLAGS) -fPIC -c $< -o $@
 
-$(OUT)/tests/%: tests/%.c $(OUT)/libtitellus.a Makefile
+$(OUT)/tests/%.o: tests/%.c Makefile
 	@mkdir -p $(@D)
-	$(CC) $(FLAGS) $< $(OUT)/libtitellus.a -o $@
+	$(CC) $(FLAGS) -c $< -o $@
+
+# What several tests use, so that each takes only the parts that it needs.
+$(OUT)/tests/parts.a: $(TEST_PARTS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(OUT)/tests/%: tests/%.c $(OUT)/tests/parts.a $(OUT)/libtitellus.a Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) $< $(OUT)/tests/parts.a $(OUT)/libtitellus.a -lm -o $@
 
 PC_LIBDIR = $(patsubst $(PREFIX)/%,$${prefix}/%,$(LIBDIR))
 PC_INCLUDEDIR = $(patsubst $(PREFIX)/%,$${prefix}/%,$(INCLUDEDIR))
@@ -42,13 +60,43 @@ $(OUT)/titellus.pc: titellus.pc.in VERSION FORCE
 	@sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@LIBDIR@|$(PC_LIBDIR)|g' -e 's|@INCLUDEDIR@|$(PC_INCLUDEDIR)|g' \
 	    -e 's|@VERSION@|$(VERSION)|g' $< > $@
 
-# Runs every test program; each says what failed and ends with a status that is not zero.
-test: $(TESTS)
-	@for t in $(TESTS); do $$t || exit 1; done
+# Runs every test program, side by side with -j; each says what failed and ends with a status that is not zero.
+test: $(TESTS:=.run)
+
+%.run: % FORCE
+	@$<
 
 check:
 	$(MAKE) --no-print-directory OUT=$(OUT)/strict WERROR=-Werror test
 	$(MAKE) --no-print-directory OUT=$(OUT)/sanitized WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)' test
+	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DTIT_PLAIN' test
+	$(MAKE) --no-print-directory OUT=$(OUT)/weak WERROR=-Werror CFLAGS='-O2 -DTIT_WEAK_HASHES' $(OUT)/weak/tests/test_write.run
+
+# Reads broken files with the sanitizers on, 24 from each made file. Other numbers in DAMAGE_FIRST give other files.
+DAMAGE_FIRST ?= 1000
+DAMAGE_FILES ?= 4000
+damage:
+	$(MAKE) --no-print-directory OUT=$(OUT)/damage CFLAGS='-O2 -g $(SANITIZERS)' $(OUT)/damage/tests/test_damage
+	$(OUT)/damage/tests/test_damage $(DAMAGE_FIRST) $(DAMAGE_FILES)
+
+# Lets clang's libFuzzer look for broken files that reach new code, for this many seconds.
+FUZZ_SECONDS ?= 600
+fuzz:
+	@mkdir -p $(OUT)/fuzz/corpus
+	clang -std=c11 -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) tests/fuzz_read.c \
+	    $(wildcard tests/make_*.c) tests/damage_case.c $(SOURCES) -o $(OUT)/fuzz/fuzz_read
+	$(OUT)/fuzz/fuzz_read -max_len=40000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
+	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus
+
+# Lets the readers that "make -C bench readers" builds compare 830 random pages. Another PAGES_FIRST gives other pages.
+PAGES_FIRST ?= 1
+READERS ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/titellus/bin/READY
+check-readers: $(OUT)/tests/page_files
+	tests/check_readers.sh $< $(READERS) $(PAGES_FIRST)
+
+# Fetches and builds the rivals once, then measures all on drawn pictures and prints the numbers of the graph.
+bench:
+	$(MAKE) -C bench graph
 
 format:
 	clang-format -i $(wildcard include/*.h src/*.[ch] tests/*.[ch] tools/*.[ch])
@@ -59,9 +107,16 @@ install: all
 	install -m 644 $(OUT)/libtitellus.a $(DESTDIR)$(LIBDIR)/
 	install -m 644 $(OUT)/titellus.pc $(DESTDIR)$(PKGCONFIGDIR)/
 
+install-tool: tool
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 755 $(OUT)/titellus $(DESTDIR)$(BINDIR)/
+
 clean:
 	rm -rf $(OUT)
 
--include $(OBJECTS:.o=.d) $(TESTS:=.d)
+-include $(OBJECTS:.o=.d) $(TEST_PARTS:.o=.d) $(TESTS:=.d)
 
-.PHONY: all test check format install clean FORCE
+# Kept, although only named by patterns.
+.SECONDARY: $(TEST_PARTS) $(TESTS)
+
+.PHONY: all tool test check check-readers bench damage fuzz format install install-tool clean FORCE

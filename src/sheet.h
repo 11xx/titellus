@@ -1,0 +1,26 @@
+#ifndef TIT_SHEET_H
+#define TIT_SHEET_H
+
+#include "indexed.h"
+#include "match.h"
+#include "patches.h"
+
+/*
+ * The sheets that patches are cut from, one for each kind of piece: all pieces side by side, coded as a frame that is
+ * never shown.
+ */
+enum {
+    TIT_LETTER_WIDTH = 256,
+    TIT_PHOTO_WIDTH = 1024, /* or that of the widest photograph */
+    TIT_LETTER_GROUP = 128, /* small, because groups are written side by side */
+    TIT_SHEET_GROUP = 256,
+};
+
+/*
+ * Adds the frames to the file, and appends the boxes cut from them and where they go to patches. The matcher has found
+ * the pieces and puts the words together from them here.
+ */
+bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit_words *words, tit_matches *matches,
+                    tit_matcher *matcher, bool has_alpha);
+
+#endif

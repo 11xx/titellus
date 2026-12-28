@@ -1,6 +1,6 @@
 #include "entropy.h"
 
-#include <stdlib.h>
+#include "memory.h"
 
 enum {
     CODELEN_SYMBOLS = 18,
@@ -18,7 +18,7 @@ bool tit_bits_reserve(tit_bits *w, size_t bytes) {
     }
     size_t capacity = w->capacity + w->capacity / 2U;
     capacity = (capacity < need) ? need : capacity;
-    uint8_t *grown = realloc(w->data, capacity);
+    uint8_t *grown = tit_resize(w->data, capacity);
     if (grown == NULL) {
         return false;
     }
@@ -32,6 +32,29 @@ void tit_align(tit_bits *w) {
     tit_flush(w);
 }
 
+bool tit_put_bits(tit_bits *w, const tit_bits *more) {
+    if (!tit_bits_reserve(w, more->len + TIT_BITS_SLACK)) {
+        return false;
+    }
+    size_t at = 0;
+    if (w->count == 0U && more->len > 0U) {
+        memcpy(w->data + w->len, more->data, more->len);
+        w->len += more->len;
+        at = more->len;
+    }
+    for (; at + sizeof(uint64_t) <= more->len; at += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, more->data + at, sizeof word);
+        tit_put(w, word & UINT32_MAX, 32U);
+        tit_put(w, word >> 32U, 32U);
+    }
+    for (; at < more->len; ++at) {
+        tit_put(w, more->data[at], 8U);
+    }
+    tit_put(w, more->bits, more->count);
+    return true;
+}
+
 void tit_put_u32(tit_bits *w, const tit_u32 *field, uint32_t value) {
     uint32_t i = 0;
     while (value < field->offset[i] || (uint64_t)value - field->offset[i] >= UINT64_C(1) << field->bits[i]) {
@@ -41,8 +64,8 @@ void tit_put_u32(tit_bits *w, const tit_u32 *field, uint32_t value) {
     tit_put(w, i | (uint64_t)(value - field->offset[i]) << 2U, 2U + field->bits[i]);
 }
 
-static void build(const uint32_t *freq, uint32_t symbols, uint32_t max_bits, tit_prefix_code *codes,
-                  tit_code_scratch *scratch) {
+void tit_build_short_code(const uint32_t *freq, uint32_t symbols, uint32_t max_bits, tit_prefix_code *codes,
+                          tit_code_scratch *scratch) {
     const tit_prefix_scratch lent = {
         .leaves = scratch->leaves,
         .weight = scratch->weight,
@@ -55,7 +78,7 @@ static void build(const uint32_t *freq, uint32_t symbols, uint32_t max_bits, tit
 
 void tit_build_code(const uint32_t *freq, uint32_t symbols, tit_prefix_code *codes, tit_code_scratch *scratch) {
     assert(symbols <= TIT_ALPHABET);
-    build(freq, symbols, TIT_MAX_CODE_BITS, codes, scratch);
+    tit_build_short_code(freq, symbols, TIT_MAX_CODE_BITS, codes, scratch);
 }
 
 uint32_t tit_alphabet_size(const uint32_t *freq, uint32_t symbols) {
@@ -200,7 +223,7 @@ bool tit_put_code(tit_bits *w, const uint32_t *freq, const tit_prefix_code *code
     }
     static const uint8_t length_bits[MAX_CODELEN_BITS + 1] = {0, 7, 3, 2, 1, 15};
     static const uint8_t length_width[MAX_CODELEN_BITS + 1] = {2, 4, 3, 2, 2, 4};
-    build(cw.freq, CODELEN_SYMBOLS, MAX_CODELEN_BITS, cw.codes, scratch);
+    tit_build_short_code(cw.freq, CODELEN_SYMBOLS, MAX_CODELEN_BITS, cw.codes, scratch);
     uint32_t last = CODELEN_SYMBOLS;
     while (last > 1U && cw.freq[codelen_order[last - 1U]] == 0U) {
         last -= 1U;
