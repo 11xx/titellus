@@ -32,7 +32,9 @@ typedef enum tit_property {
     TIT_UPPER_SLOPE = 13, /* up less the one above it */
     TIT_OUTER_SLOPE = 14, /* left less the one before it */
     TIT_WEIGHTED_ERROR = 15, /* the largest error of the weighted predictor nearby */
-    TIT_BEFORE = 16, /* four for each earlier channel, the nearest one first: size, value, and both less its gradient */
+    /* Four for each earlier channel of the same size, the nearest one first: size, value, and both less the gradient,
+       which is kept between left and up. */
+    TIT_BEFORE = 16,
     TIT_LEAF = UINT8_MAX,
 } tit_property;
 

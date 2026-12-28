@@ -7,9 +7,11 @@
 #include "view.h"
 
 /*
- * Pictures without letters on an even ground, which are coded in one piece: photographs, maps, and all that have pixels
- * that are not opaque.
+ * Pictures that are coded in one piece: photographs, maps, icons, and whatever else gets no smaller as a page. A page
+ * may be partly clear as well; its alpha is a frame of its own then.
  */
+
+/* Whether alpha is 255 everywhere. */
 bool tit_is_opaque(tit_pool *pool, const tit_view *view);
 
 /*

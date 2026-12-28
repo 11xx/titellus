@@ -10,8 +10,9 @@
  *
  * Pointers are never null unless a comment says so, and are used only during the call that they are passed to. A
  * function that fails leaves its results as they were, all but the pixels of a picture that it was reading. There is no
- * global state: any number of threads may use the library at once, each with its own arguments. Pixels are written as
- * sRGB, their alpha is not multiplied in, and rows go from top to bottom, each one stride bytes behind the one before.
+ * global state: any number of threads may use the library at once, each with its own arguments, and so may the
+ * functions that it calls. Pixels are written as sRGB, their alpha is not multiplied in, and rows go from top to
+ * bottom, each one stride bytes behind the one before. A stride is at least the bytes of the pixels in a row.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -66,14 +67,15 @@ typedef struct titellus_sink {
     void *context;
 } titellus_sink;
 
+/* Null takes the usual ones, which are those of a structure full of zeros. */
 typedef struct titellus_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses by the size of the picture */
     bool (*cancelled)(void *context); /* or null; asked now and then, by any thread */
     void *cancel_context;
-    size_t memory; /* most bytes that reading may take beside file and pixels; 0 chooses by the size of the picture */
+    size_t memory; /* most bytes that reading may take beside file, pixels and threads; 0 chooses by the picture */
 } titellus_options;
 
-/* Writes a complete file to memory that titellus_free releases. options may be null. */
+/* Writes a complete file to memory that titellus_free releases. */
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
                                size_t *size);
 
@@ -86,10 +88,10 @@ typedef struct titellus_info {
     uint32_t height;
     bool has_alpha;
     bool has_other_colours; /* the file names a colour space beside sRGB, or carries a profile, whatever that holds */
-    bool can_read; /* false when a header is wrong, or uses what this library does not read */
+    bool can_read; /* as far as the headers tell: false when one is wrong, or uses what this library does not read */
 } titellus_info;
 
-/* Pixels of a picture, counted from its upper left corner. */
+/* Pixels of a picture, counted from its upper left corner. It lies inside of the picture and is not empty. */
 typedef struct titellus_rectangle {
     uint32_t left;
     uint32_t top;
@@ -105,9 +107,10 @@ typedef struct titellus_rectangle {
 titellus_status titellus_read_info(const uint8_t *file, size_t size, titellus_info *info);
 
 /*
- * Reads a whole picture into the caller's memory, with the size that titellus_read_info gives. Grey becomes RGB, and
- * alpha is left out of layouts without it. The pixels are exact, or undefined when reading fails. What no pixel needs,
- * such as a layer that later ones cover whole, may be broken without notice. options may be null.
+ * Reads a whole picture into the caller's memory, with the size that titellus_read_info gives. Grey becomes RGB,
+ * samples of fewer bits are spread over 0 to 255, a missing alpha is 255, and alpha is left out of layouts without it.
+ * The pixels are exact, or undefined when reading fails. What no pixel needs, such as a layer that later ones cover
+ * whole, may be broken without notice.
  */
 titellus_status titellus_read(const uint8_t *file, size_t size, const titellus_options *options, titellus_layout layout,
                               uint8_t *pixels, size_t stride);

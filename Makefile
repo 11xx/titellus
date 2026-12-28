@@ -97,6 +97,10 @@ READERS ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/titellus/bin/READY
 check-readers: $(OUT)/tests/page_files
 	tests/check_readers.sh $< $(READERS) $(PAGES_FIRST)
 
+# Converts small pictures with the tool, and gives it some that it has to refuse.
+check-tool: tool
+	python3 tests/check_tool.py $(OUT)/titellus
+
 # Fetches and builds the rivals once, then measures all on drawn pictures and prints the numbers of the graph.
 bench:
 	$(MAKE) -C bench graph
@@ -122,4 +126,4 @@ clean:
 # Kept, although only named by patterns.
 .SECONDARY: $(TEST_PARTS) $(TESTS)
 
-.PHONY: all tool test check check-readers bench damage fuzz format install install-tool clean FORCE
+.PHONY: all tool test check check-readers check-tool bench damage fuzz format install install-tool clean FORCE

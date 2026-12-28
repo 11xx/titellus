@@ -28,7 +28,7 @@ uint32_t tit_add_leaf(tit_tree *tree, tit_predictor predictor, int32_t offset, u
     return tree->count++;
 }
 
-/* Whether two parts of a tree say the same. Leaves with the same code are one. */
+/* Whether two parts of a tree ask the same questions and end at the very same leaves. */
 static bool is_same(const tit_tree *tree, uint32_t a, uint32_t b) {
     const tit_node *left = &tree->nodes[a];
     const tit_node *right = &tree->nodes[b];

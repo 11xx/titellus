@@ -173,7 +173,7 @@ static void put_codelens(codelen_writer *cw, const tit_prefix_code *codes, uint3
     }
 }
 
-/* Up to four symbols are listed by number. The code lengths then follow from their order. */
+/* Up to four symbols are listed by number. Their order gives the lengths, and one more bit where there are four. */
 static void put_short_code(tit_bits *w, const tit_prefix_code *codes, const uint32_t *symbols, uint32_t used,
                            uint32_t alphabet) {
     uint32_t width = 32U - (uint32_t)__builtin_clz(alphabet - 1U);

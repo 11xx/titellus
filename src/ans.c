@@ -76,14 +76,14 @@ static uint32_t kept_bits(uint32_t whole, uint32_t exactness) {
     return (kept < whole) ? kept : whole;
 }
 
-/* How the frequencies of a code are written, and what this and the numbers take in all. */
+/* How the frequencies of a code are written, and what this and the numbers take. */
 typedef struct table_plan {
     uint32_t freq[TIT_ANS_ALPHABET]; /* of the symbols in the list, but not of the implied one */
     uint32_t implied; /* its frequency is what the others leave */
     uint32_t implied_freq;
     uint32_t implied_log; /* what stands for it: larger than those before it, and no smaller than those behind */
     uint32_t exactness;
-    float bits;
+    float bits; /* without those that every plan takes, so that it only serves to compare plans */
 } table_plan;
 
 /* Rounds the frequencies to what is written of them; false when nothing is left for the implied one. */

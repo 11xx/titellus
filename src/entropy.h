@@ -16,7 +16,7 @@ enum {
     TIT_BITS_SLACK = 16,
 };
 
-/* Memory grows only in tit_bits_reserve; the put functions rely on it. */
+/* Memory grows only in tit_bits_reserve and tit_tail_reserve; the put functions rely on it. */
 typedef struct tit_bits {
     uint8_t *data;
     size_t len;

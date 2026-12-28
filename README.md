@@ -8,12 +8,12 @@ A *titellus* is the little stroke a medieval scribe drew above letters to say th
 
 ## Build and install
 
-It needs a C11 compiler, `make`, and nothing else but libc and threads. Vector code for x86-64 is chosen when the program runs, and plain C does the same work elsewhere.
+It needs a C11 compiler, `make`, and nothing else but libc, its mathematics library and threads. Vector code for x86-64 is chosen when the program runs, and plain C does the same work elsewhere.
 
     make
     make install PREFIX=/usr/local
 
-Programs find it with `pkg-config --static --cflags --libs titellus`.
+Programs find it with `pkg-config --static --cflags --libs titellus`, or are linked with `-ltitellus -lm -pthread`. Where `pkg-config` does not look into `PREFIX` by itself, `PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` tells it to.
 
 The command line tool turns PNG files into JPEG XL files and back, and needs libpng:
 
@@ -30,7 +30,9 @@ The command line tool turns PNG files into JPEG XL files and back, and needs lib
     uint8_t *file;
     size_t size;
     if (titellus_write(&picture, NULL, &file, &size) == TITELLUS_OK) {
-        fwrite(file, 1, size, out);
+        if (fwrite(file, 1, size, out) != size) {
+            complain();
+        }
         titellus_free(file);
     }
 
@@ -38,11 +40,15 @@ Reading asks for the size first and then fills memory of the caller:
 
     titellus_info info;
     if (titellus_read_info(file, size, &info) == TITELLUS_OK && info.can_read) {
-        uint8_t *pixels = malloc((size_t)info.width * 4 * info.height);
-        titellus_read(file, size, NULL, TITELLUS_RGBA, pixels, (size_t)info.width * 4);
+        size_t stride = (size_t)info.width * 4;
+        uint8_t *pixels = malloc(stride * info.height);
+        if (pixels != NULL && titellus_read(file, size, NULL, TITELLUS_RGBA, pixels, stride) == TITELLUS_OK) {
+            show(pixels, info.width, info.height, stride);
+        }
+        free(pixels);
     }
 
-[`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle out of a page of any length for about the cost of that rectangle.
+[`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle inside a page of any length for about the cost of that rectangle.
 
 ## How it compares
 
@@ -62,17 +68,18 @@ On 50 pictures that the tuning never saw (screens, documents, long pages, maps a
 | tcom | 3.6 | 0.27 | 0.51 |
 | fpnge, level 1 | 5.9 | 0.13 | 0.86 |
 
-Of the 85 other entries (programs at each of their levels and numbers of threads) none is as small and as fast to write at once. Those that write or read faster make files at least 2.3 times as large on average, and only jixel makes smaller files, in hundreds of times as long. Text gains the most. On photographs, maps and diagrams slow writers make files that are 10 to 26 percent smaller. The machine was shared and busy, so programs took turns, and the ratios count more than the times.
+Of the 85 other entries (programs at each of their levels and numbers of threads) none is as small and as fast to write at once. Those that write or read faster make files at least 2.3 times as large on average, and only jixel makes smaller files, in hundreds of times as long. Text gains the most. On photographs, maps and diagrams slow writers make files that are 10 to 26 percent smaller. The machine was shared and busy, so programs took turns, and the ratios count more than the times. Slow programs, jixel among them, were timed apart from the others and once each, so their times are rough. Not every program could write every picture in the time allowed: each row covers those that it did, 41 to 50 of them.
 
 ## What it does not do
 
 - It writes 8 bits a channel, RGB or RGBA, always lossless, and has no levels to choose from.
 - It reads its own files and still lossless pictures of other writers with 1, 2, 4 or 8 bits a channel. Everything else, such as lossy files and animations, is refused with a status that says so.
-- Colour profiles are neither written nor applied.
+- Colour profiles are neither written nor applied. `titellus_read_info` tells when a file has other colours than sRGB, and the tool refuses such pictures unless `-s` says to take them for sRGB.
 
 ## Tests and measurements
 
     make check         strict build, then with sanitizers, then without vector code
+    make check-tool    tries the command line tool; needs Python
     make damage        reads thousands of damaged files
 
 [`bench/`](bench/README.md) compares it with other writers and readers of lossless pictures and draws the graph. The files it writes are checked with libjxl, jxl-oxide and jxl-rs, pixel by pixel.
