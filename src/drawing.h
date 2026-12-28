@@ -23,11 +23,12 @@ typedef struct tit_drawing {
     tit_frame frame; /* without its sections */
     const uint32_t *cells; /* row by row, 0 in alpha; or null */
     const tit_view *view; /* where there are no cells */
+    size_t limit; /* bytes that another way takes, or 0 when there is none */
 } tit_drawing;
 
 /*
- * Adds the frame. When some group has too many colours for this, nothing is added and fits becomes false. False when
- * memory runs out.
+ * Adds the frame. When some group has too many colours for this, or the frame will clearly take more than the limit,
+ * nothing is added and fits becomes false. False when memory runs out.
  */
 bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing, bool *fits);
 

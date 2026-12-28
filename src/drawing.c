@@ -559,7 +559,6 @@ static void number_group(void *context, uint32_t worker, uint32_t index) {
         atomic_store(&c->failed, true);
     }
     if (finder != NULL) {
-        tit_drop(finder->chain);
         tit_drop(finder->copies);
     }
     tit_drop(finder);

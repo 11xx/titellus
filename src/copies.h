@@ -19,9 +19,7 @@ typedef struct tit_copy {
 
 /* Memory for one search at a time. */
 typedef struct tit_copy_finder {
-    uint32_t heads[1 << TIT_COPY_HASH_BITS];
-    uint32_t *chain; /* one for each number */
-    size_t chain_capacity;
+    uint32_t heads[1 << TIT_COPY_HASH_BITS]; /* one more than the last place of each hash, or 0 */
     tit_copy *copies; /* the result, from first to last, without overlaps */
     size_t capacity;
     size_t count;

@@ -6,7 +6,6 @@
 
 enum {
     PROBE = 4, /* numbers that a candidate has to share */
-    TRIES = 1,
     BASE_COST = 10 * TIT_COST_BIT, /* of a copy, besides the bits of its distance and its length */
     LEAST_COST = 10 * TIT_COST_BIT, /* what the first numbers have to cost to be worth a search */
     NEAR = 120, /* codes for small steps */
@@ -24,46 +23,35 @@ static uint32_t hash_of(const uint32_t *v) {
     return (h ^ h >> 15U) * 0x2545F491U >> (32U - TIT_COPY_HASH_BITS);
 }
 
-/* What the best copy that starts here saves. */
-static int32_t best_copy(const tit_copy_finder *f, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
-                         uint32_t count, tit_copy *best) {
-    int32_t most = 0;
-    uint32_t candidate = f->heads[hash_of(numbers + at)];
-    for (uint32_t tries = TRIES; candidate != 0U && tries > 0U; --tries, candidate = f->chain[candidate - 1U]) {
-        const uint32_t from = candidate - 1U;
-        uint32_t length = 0;
-        while (at + length < count && numbers[from + length] == numbers[at + length]) {
-            length += 1U;
-        }
-        if (length < PROBE) {
-            continue;
-        }
-        const uint32_t distance = at - from;
-        const uint32_t cost =
-            BASE_COST + (floor_log2(distance) * 3U / 4U + floor_log2(length) / 2U) * (uint32_t)TIT_COST_BIT;
-        const int32_t saved = (int32_t)(spent[at + length] - spent[at]) - (int32_t)cost;
-        if (saved > most) {
-            most = saved;
-            *best = (tit_copy){.at = at, .length = length, .distance = distance};
-        }
+/* What a copy saves that starts here, from the last place where the same numbers stood. */
+static int32_t find_copy(const tit_copy_finder *f, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
+                         uint32_t count, tit_copy *copy) {
+    const uint32_t candidate = f->heads[hash_of(numbers + at)];
+    if (candidate == 0U) {
+        return 0;
     }
-    return most;
+    const uint32_t from = candidate - 1U;
+    uint32_t length = 0;
+    while (at + length < count && numbers[from + length] == numbers[at + length]) {
+        length += 1U;
+    }
+    if (length < PROBE) {
+        return 0;
+    }
+    const uint32_t distance = at - from;
+    const uint32_t cost =
+        BASE_COST + (floor_log2(distance) * 3U / 4U + floor_log2(length) / 2U) * (uint32_t)TIT_COST_BIT;
+    *copy = (tit_copy){.at = at, .length = length, .distance = distance};
+    return (int32_t)(spent[at + length] - spent[at]) - (int32_t)cost;
 }
 
 static void remember(tit_copy_finder *f, const uint32_t *numbers, uint32_t at) {
-    uint32_t *head = &f->heads[hash_of(numbers + at)];
-    f->chain[at] = *head;
-    *head = at + 1U;
+    f->heads[hash_of(numbers + at)] = at + 1U;
 }
 
 bool tit_find_copies(tit_copy_finder *f, const uint32_t *numbers, const uint32_t *spent, uint32_t count) {
     memset(f->heads, 0, sizeof f->heads);
     f->count = 0;
-    uint32_t *chain = tit_grow(f->chain, &f->chain_capacity, count, sizeof *chain);
-    if (chain == NULL) {
-        return false;
-    }
-    f->chain = chain;
     uint32_t at = 0;
     while (at + PROBE < count) {
         if (spent[at + PROBE] - spent[at] < LEAST_COST) {
@@ -71,7 +59,7 @@ bool tit_find_copies(tit_copy_finder *f, const uint32_t *numbers, const uint32_t
             continue;
         }
         tit_copy copy = {0};
-        int32_t saved = best_copy(f, numbers, spent, at, count, &copy);
+        int32_t saved = find_copy(f, numbers, spent, at, count, &copy);
         remember(f, numbers, at);
         if (saved <= 0) {
             at += 1U;
@@ -79,7 +67,7 @@ bool tit_find_copies(tit_copy_finder *f, const uint32_t *numbers, const uint32_t
         }
         while (copy.length < ENTIRE && copy.at + 1U + PROBE < count) {
             tit_copy later = {0};
-            const int32_t more = best_copy(f, numbers, spent, copy.at + 1U, count, &later);
+            const int32_t more = find_copy(f, numbers, spent, copy.at + 1U, count, &later);
             if (more <= saved) {
                 break;
             }

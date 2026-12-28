@@ -199,11 +199,16 @@ static void copy_stretch(void *context, uint32_t worker, uint32_t index) {
     }
 }
 
-uint8_t *tit_join_file(tit_pool *pool, const tit_file *file, size_t *size) {
-    join_work w = {.file = file};
+size_t tit_file_size(const tit_file *file) {
+    size_t size = 0;
     for (uint32_t i = 0; i < file->count; ++i) {
-        w.size += file->parts[i].size;
+        size += file->parts[i].size;
     }
+    return size;
+}
+
+uint8_t *tit_join_file(tit_pool *pool, const tit_file *file, size_t *size) {
+    join_work w = {.file = file, .size = tit_file_size(file)};
     w.joined = malloc(w.size);
     if (w.joined != NULL) {
         tit_pool_run(pool, (uint32_t)((w.size + JOIN_BYTES - 1U) / JOIN_BYTES), copy_stretch, &w);

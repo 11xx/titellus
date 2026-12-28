@@ -13,7 +13,6 @@ typedef struct whole {
     tit_file as_drawing;
     tit_file as_photo;
     bool drawing_fits;
-    _Atomic bool failed;
 } whole;
 
 enum {
@@ -75,7 +74,8 @@ static bool add_photo(whole *w, bool has_time) {
     return tit_add_frame(&w->as_photo, &frame);
 }
 
-static bool add_drawing(whole *w) {
+/* limit is the size of the other way, or 0. */
+static bool add_drawing(whole *w, size_t limit) {
     const tit_drawing drawing = {
         .frame = {.kind = TIT_FRAME_PICTURE,
                   .width = w->view->width,
@@ -83,17 +83,9 @@ static bool add_drawing(whole *w) {
                   .group_dim = tit_drawing_group_dim(w->view->width, w->view->height),
                   .has_alpha = w->has_alpha},
         .view = w->view,
+        .limit = limit,
     };
     return tit_add_drawing(&w->as_drawing, w->pool, &drawing, &w->drawing_fits);
-}
-
-static void do_job(void *context, uint32_t worker, uint32_t index) {
-    whole *w = context;
-    (void)worker;
-    const uint64_t area = (uint64_t)w->view->width * w->view->height;
-    if (!((index == 0U) ? add_drawing(w) : add_photo(w, !w->has_alpha || area <= UNHURRIED_PIXELS))) {
-        atomic_store(&w->failed, true);
-    }
 }
 
 /* A way to write the picture, with the header that its file needs. */
@@ -108,16 +100,13 @@ static bool finish(candidate *c, const whole *w, const tit_file *frames) {
     if (!tit_put_file_header(&c->header, w->view->width, w->view->height, w->has_alpha, frames)) {
         return false;
     }
-    c->size = c->header.len;
-    for (uint32_t i = 0; i < frames->count; ++i) {
-        c->size += frames->parts[i].size;
-    }
+    c->size = c->header.len + tit_file_size(frames);
     return true;
 }
 
 /*
- * Where the sample leaves it open what suits a picture best, both ways are tried side by side. As a drawing takes a
- * while, there is time for the slower way with photographs too, but for large pictures that are not opaque.
+ * Where the sample leaves it open what suits a picture best, both ways are tried. As a drawing takes a while, there is
+ * time for the slower way with photographs too, but for large pictures that are not opaque.
  */
 bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const tit_region *all, bool has_alpha) {
     whole w = {.view = view, .pool = pool, .has_alpha = has_alpha};
@@ -127,10 +116,10 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
     if (all->map_cost > open_to) {
         ok = add_photo(&w, false);
     } else if (all->map_cost < open_from) {
-        ok = add_drawing(&w) && (w.drawing_fits || add_photo(&w, false));
+        ok = add_drawing(&w, 0U) && (w.drawing_fits || add_photo(&w, false));
     } else {
-        tit_pool_run(pool, 2U, do_job, &w);
-        ok = !atomic_load(&w.failed);
+        const uint64_t area = (uint64_t)view->width * view->height;
+        ok = add_photo(&w, !has_alpha || area <= UNHURRIED_PIXELS) && add_drawing(&w, tit_file_size(&w.as_photo));
     }
     candidate drawing;
     candidate photo;

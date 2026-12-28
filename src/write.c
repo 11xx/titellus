@@ -194,14 +194,6 @@ static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool 
     return tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
 }
 
-static size_t size_of(const tit_file *file) {
-    size_t size = 0;
-    for (uint32_t i = 0; i < file->count; ++i) {
-        size += file->parts[i].size;
-    }
-    return size;
-}
-
 /* How many pixels of a region are not opaque. */
 static uint64_t count_clear(const tit_view *v, const tit_region *r) {
     uint64_t count = 0;
@@ -251,10 +243,10 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     ok = ok && tit_put_file_header(&w->front, w->view.width, w->view.height, has_alpha, &p.sheets) &&
          tit_add_bits(file, &w->front) && tit_add_parts(file, p.sheets.parts, p.sheets.count) &&
          tit_add_indexed(file, &p.layer, (w->matches.place_count > 0U) ? &p.patches : NULL);
-    if (ok && has_alpha && is_like_icon(w, size_of(file))) {
+    if (ok && has_alpha && is_like_icon(w, tit_file_size(file))) {
         tit_file whole = {0};
         ok = put_whole(w, &whole, NULL, true);
-        *file = (ok && size_of(&whole) < size_of(file)) ? whole : *file;
+        *file = (ok && tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;
     }
     return ok;
 }
