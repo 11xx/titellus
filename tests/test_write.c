@@ -135,6 +135,28 @@ static void check_highest_state(void) {
     titellus_free(file);
 }
 
+/* An icon on a ground, 1,121 pixels wide, so that the maps go on for 31 behind each row. Those are no marks. */
+static void check_padding(void) {
+    enum { WIDTH = 1121, HEIGHT = 61, CLEAR = 42, ENOUGH = 2750 };
+    static uint8_t rgba[HEIGHT][WIDTH][4];
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+            const uint8_t alpha = (x < CLEAR) ? (uint8_t)(37U * x + 53U * y + 17U * x * y) : 255U;
+            const uint8_t ground[4] = {213U, 177U, 13U, alpha};
+            const uint8_t last[4] = {19U, 251U, 87U, 255U};
+            memcpy(rgba[y][x], (x + 1U == WIDTH) ? last : ground, sizeof ground);
+        }
+    }
+    const titellus_picture page = {
+        .pixels = rgba[0][0], .stride = sizeof rgba[0], .width = WIDTH, .height = HEIGHT, .layout = TITELLUS_RGBA};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    CHECK(size < ENOUGH); /* in one piece; as a page it takes 2,858 */
+    check_file(&page, file, size, 1U);
+    titellus_free(file);
+}
+
 /*
  * Columns of single pixels that go down in step, so close together that the boxes of the words cover each pixel many
  * times. Such a picture is written in one piece.
@@ -308,6 +330,7 @@ int main(void) {
     check_limits();
     check_equal_hashes();
     check_highest_state();
+    check_padding();
     check_tangle();
     check_many_colours(33000U);
     check_many_colours(66000U);

@@ -219,17 +219,18 @@ static uint64_t count_clear(const tit_view *v, const tit_region *r) {
  * of the page that was made of it. A photograph on a page may be so too, but is opaque.
  */
 static bool is_like_icon(const writer *w, uint64_t size) {
-    uint64_t ground = 0;
+    const uint32_t padding = (uint32_t)(w->maps.words * 64U - w->view.width); /* bits behind each row */
+    uint64_t marks = 0;
     uint64_t in_regions = 0;
     uint64_t clear = 0;
     for (size_t i = 0; i < w->maps.words * w->maps.height; ++i) {
-        ground += (uint64_t)__builtin_popcountll(w->maps.ground[i]);
+        const uint64_t seen = ~UINT64_C(0) >> (((i + 1U) % w->maps.words == 0U) ? padding : 0U);
+        marks += (uint64_t)__builtin_popcountll(~w->maps.ground[i] & seen);
     }
     for (uint32_t i = 0; i < w->regions.count; ++i) {
         in_regions += (uint64_t)w->regions.items[i].width * w->regions.items[i].height;
         clear += count_clear(&w->view, &w->regions.items[i]);
     }
-    const uint64_t marks = w->maps.words * 64U * w->maps.height - ground; /* what lies behind the rows is ground */
     const bool is_costly = size > marks / 32U * ICON_BYTES + PAGE_BYTES;
     return clear > in_regions / 8U || (is_costly && in_regions <= marks / 2U);
 }
