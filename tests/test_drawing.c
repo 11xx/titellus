@@ -1,0 +1,105 @@
+#include "drawing.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "memory.h"
+#include "titellus.h"
+
+/* Pictures of groups with palettes that have much in common, or nothing, are written and read back. */
+enum {
+    WIDTH = 900,
+    HEIGHT = 600,
+};
+
+static uint32_t mix(uint32_t v) {
+    v = (v ^ v >> 16U) * 0x45D9F3BU;
+    v = (v ^ v >> 16U) * 0x45D9F3BU;
+    return v ^ v >> 16U;
+}
+
+/* Where the colours of a picture are. */
+typedef enum layout {
+    SPREAD, /* in all groups */
+    APART, /* so many in each group, which no other group has */
+    AGAIN, /* the same, with the same few rows over and over within a group */
+} layout;
+
+/* Blocks in one of so many colours. They are wide where copies are wanted, which are not looked for in noise. */
+static void fill(uint32_t *pixels, uint32_t colours, layout kind, bool has_alpha) {
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+            const uint32_t group = y / TIT_DRAWING_GROUP * 4U + x / TIT_DRAWING_GROUP;
+            const uint32_t row = (kind == AGAIN) ? y % 8U : y;
+            const uint32_t first = (kind == SPREAD) ? 1U : 1U + group * colours;
+            const uint32_t colour = mix(first + mix(x / ((kind == SPREAD) ? 2U : 8U) + row * WIDTH) % colours);
+            pixels[(size_t)y * WIDTH + x] = has_alpha ? colour : colour | 0xFF000000U;
+        }
+    }
+}
+
+/* Returns the size of the file, or 0 where there is none. */
+static size_t check_colours(uint32_t colours, layout kind, bool has_alpha, bool must_fit, bool is_wide) {
+    uint32_t *pixels = malloc((size_t)WIDTH * HEIGHT * sizeof *pixels);
+    uint32_t *back = malloc((size_t)WIDTH * HEIGHT * sizeof *back);
+    CHECK(pixels != NULL && back != NULL);
+    fill(pixels, colours, kind, has_alpha);
+    tit_pool *pool = tit_pool_open(3U, 3U, NULL);
+    CHECK(pool != NULL);
+    const tit_view view = {
+        .pixels = (const uint8_t *)pixels,
+        .stride = WIDTH * sizeof *pixels,
+        .width = WIDTH,
+        .height = HEIGHT,
+        .bytes = 4U,
+        .ignored = has_alpha ? 0U : 0xFF000000U,
+    };
+    const tit_drawing drawing = {
+        .frame = {.kind = TIT_FRAME_PICTURE,
+                  .width = WIDTH,
+                  .height = HEIGHT,
+                  .group_dim = TIT_DRAWING_GROUP,
+                  .has_alpha = has_alpha},
+        .view = &view,
+    };
+    tit_file frames = {0};
+    bool fits = false;
+    size_t size = 0;
+    CHECK(tit_add_drawing(&frames, pool, &drawing, &fits) && fits == must_fit);
+    if (fits) {
+        CHECK(frames.is_wide == is_wide);
+        tit_bits header = {0};
+        tit_file file = {0};
+        CHECK(tit_put_file_header(&header, WIDTH, HEIGHT, has_alpha, &frames) && tit_add_bits(&file, &header) &&
+              tit_add_parts(&file, frames.parts, frames.count));
+        uint8_t *joined = tit_join_file(pool, &file, &size);
+        CHECK(joined != NULL);
+        CHECK(titellus_read(joined, size, NULL, TITELLUS_RGBA, (uint8_t *)back, WIDTH * sizeof *back) == TITELLUS_OK);
+        CHECK(memcmp(pixels, back, (size_t)WIDTH * HEIGHT * sizeof *back) == 0);
+        titellus_free(joined);
+    }
+    tit_pool_close(pool);
+    free(pixels);
+    free(back);
+    return size;
+}
+
+int main(void) {
+    for (uint32_t i = 0; i < 2U; ++i) {
+        const bool has_alpha = i != 0U;
+        (void)check_colours(1U, SPREAD, has_alpha, true, false);
+        (void)check_colours(300U, SPREAD, has_alpha, true, false);
+        (void)check_colours(9000U, SPREAD, has_alpha, true, false);
+        (void)check_colours(30000U, SPREAD, has_alpha, true, false);
+        (void)check_colours(45000U, SPREAD, has_alpha, true, true);
+        CHECK(check_colours(1U << 30U, SPREAD, has_alpha, false, false) == 0U);
+        /* The palettes are wider than the groups at the right edge. */
+        const size_t once = check_colours(300U, APART, has_alpha, true, false);
+        const size_t again = check_colours(300U, AGAIN, has_alpha, true, false);
+        CHECK(again < once / 4U); /* which takes copies */
+        (void)check_colours(9000U, APART, has_alpha, true, false);
+        (void)check_colours(1U, APART, has_alpha, true, false);
+    }
+    return 0;
+}

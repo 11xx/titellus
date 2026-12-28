@@ -1,0 +1,320 @@
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "check.h"
+#include "draw_page.h"
+
+/* Random pages are written, read back and compared, and writing ends in good order wherever it is stopped. */
+enum {
+    PAGES = 300,
+    MOST_SIDE = 400,
+    STOPPED_PAGES = 12,
+    STOPPED_SIDE = 900,
+    LARGE_PAGES = 6,
+    LARGE_SIDE = 2300,
+};
+
+static void check_file(const titellus_picture *page, const uint8_t *file, size_t size, uint32_t threads) {
+    titellus_info info;
+    CHECK(titellus_read_info(file, size, &info) == TITELLUS_OK);
+    CHECK(info.can_read && !info.has_other_colours && info.width == page->width && info.height == page->height);
+    const size_t stride = (size_t)page->width * 4U;
+    uint8_t *pixels = malloc(stride * page->height);
+    CHECK(pixels != NULL);
+    const titellus_options options = {.threads = threads};
+    CHECK(titellus_read(file, size, &options, TITELLUS_RGBA, pixels, stride) == TITELLUS_OK);
+    for (uint32_t y = 0; y < page->height; ++y) {
+        for (uint32_t x = 0; x < page->width; ++x) {
+            uint8_t rgba[4];
+            page_pixel(page, x, y, rgba);
+            CHECK(memcmp(rgba, pixels + y * stride + (size_t)x * 4U, 4) == 0);
+        }
+    }
+    free(pixels);
+}
+
+/* The file must not depend on how many threads made it. */
+static void check_pages(uint32_t first, uint32_t count, uint32_t most_side) {
+    for (uint32_t seed = first; seed < first + count; ++seed) {
+        const titellus_picture page = draw_page(seed, most_side);
+        uint8_t *files[2];
+        size_t sizes[2];
+        for (uint32_t i = 0; i < 2U; ++i) {
+            const titellus_options options = {.threads = (i == 0U) ? 1U : 2U + seed % 7U};
+            CHECK(titellus_write(&page, &options, &files[i], &sizes[i]) == TITELLUS_OK);
+        }
+        CHECK(sizes[0] == sizes[1] && memcmp(files[0], files[1], sizes[0]) == 0);
+        check_file(&page, files[0], sizes[0], 1U + seed % 3U);
+        titellus_free(files[0]);
+        titellus_free(files[1]);
+        free((void *)(uintptr_t)page.pixels);
+    }
+}
+
+/* Each row has a colour of its own, up to more than one palette takes. */
+static void check_many_colours(uint32_t height) {
+    enum {
+        WIDTH = 64,
+    };
+    const size_t stride = (size_t)WIDTH * 3U;
+    uint8_t *pixels = malloc(stride * height);
+    CHECK(pixels != NULL);
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+            uint8_t *to = pixels + y * stride + (size_t)x * 3U;
+            to[0] = (uint8_t)y;
+            to[1] = (uint8_t)(y >> 8U);
+            to[2] = (uint8_t)(y >> 16U);
+        }
+    }
+    const titellus_picture page = {
+        .pixels = pixels, .stride = stride, .width = WIDTH, .height = height, .layout = TITELLUS_RGB};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    check_file(&page, file, size, 2U);
+    titellus_free(file);
+    free(pixels);
+}
+
+/* Two marks wider than a piece can be, with the same hash, that differ in some pixels of their first column. */
+static void check_equal_hashes(void) {
+    enum {
+        WIDTH = 384,
+        HEIGHT = 320,
+        MARK_WIDTH = 257,
+        MARK_HEIGHT = 128,
+    };
+    uint8_t *pixels = calloc((size_t)WIDTH * HEIGHT, 3U);
+    CHECK(pixels != NULL);
+    for (uint32_t mark = 0; mark < 2U; ++mark) {
+        for (uint32_t y = 0; y < MARK_HEIGHT; ++y) {
+            uint8_t *row = pixels + ((size_t)(16U + 160U * mark + y) * WIDTH + 64U) * 3U;
+            uint32_t ones = mark;
+            for (uint32_t rest = y; rest != 0U; rest /= 2U) {
+                ones += rest % 2U;
+            }
+            row[0] = (uint8_t)(160U + 40U * (ones % 2U));
+            for (uint32_t x = 1; x < MARK_WIDTH; ++x) {
+                row[(size_t)x * 3U] = (uint8_t)(40U + 80U * ((x / 8U + y / 8U) % 2U));
+            }
+        }
+    }
+    const titellus_picture page = {
+        .pixels = pixels, .stride = (size_t)WIDTH * 3U, .width = WIDTH, .height = HEIGHT, .layout = TITELLUS_RGB};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    check_file(&page, file, size, 1U);
+    titellus_free(file);
+    free(pixels);
+}
+
+/*
+ * Changes of the alpha channel that lead a stream to the highest state there is, just where a number comes that is
+ * certain. Such a number never makes a state give up bits.
+ */
+static void check_highest_state(void) {
+    static const char changes[] = "2221222201212222120010021021220212211021222022211012220221102111001221111212111122"
+                                  "1100002222122021112022";
+    enum { WIDTH = sizeof changes - 1 };
+    uint8_t rgba[WIDTH][4];
+    uint8_t alpha = 0;
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+        alpha = (uint8_t)(alpha + ((changes[x] == '2') ? 1U : (changes[x] == '1') ? 255U : 0U));
+        rgba[x][0] = rgba[x][1] = rgba[x][2] = (uint8_t)((47U * x + 13U) % 198U);
+        rgba[x][3] = alpha;
+    }
+    const titellus_picture page = {
+        .pixels = rgba[0], .stride = sizeof rgba, .width = WIDTH, .height = 1U, .layout = TITELLUS_RGBA};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    check_file(&page, file, size, 1U);
+    titellus_free(file);
+}
+
+/*
+ * Columns of single pixels that go down in step, so close together that the boxes of the words cover each pixel many
+ * times. Such a picture is written in one piece.
+ */
+static void check_tangle(void) {
+    enum { SIDE = 1024, BAND = 128, APART = 8, SLANT = 32 };
+    uint8_t *pixels = calloc((size_t)SIDE * SIDE, 3U);
+    CHECK(pixels != NULL);
+    for (uint32_t y = 0; y < SIDE; ++y) {
+        const uint32_t n = y % BAND;
+        const uint32_t shift = (n < SLANT) ? n : (n < 2U * SLANT) ? SLANT - 1U : n - SLANT;
+        for (uint32_t x = shift % APART; x < SIDE; x += APART) {
+            pixels[((size_t)y * SIDE + x) * 3U + y % 2U] = 255U;
+        }
+    }
+    const titellus_picture page = {
+        .pixels = pixels, .stride = (size_t)SIDE * 3U, .width = SIDE, .height = SIDE, .layout = TITELLUS_RGB};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    CHECK(count_frames(file, size) == 1U);
+    check_file(&page, file, size, 1U);
+    titellus_free(file);
+    free(pixels);
+}
+
+/* The largest pictures have as many groups as readers take. */
+static void check_limits(void) {
+    static const uint8_t pixel[4];
+    uint8_t *file = NULL;
+    size_t size = 0;
+    titellus_picture p = {.pixels = pixel, .stride = 3, .width = 1, .height = 256U * 58253U, .layout = TITELLUS_RGB};
+    CHECK(titellus_write(&p, NULL, &file, &size) == TITELLUS_TOO_LARGE);
+#if SIZE_MAX <= UINT32_MAX
+    p.width = 32768;
+    p.height = 32768;
+    p.stride = (size_t)32768 * 3U;
+    CHECK(titellus_write(&p, NULL, &file, &size) == TITELLUS_TOO_LARGE); /* for the addresses that there are */
+#endif
+    CHECK(file == NULL && size == 0U);
+}
+
+typedef struct stopper {
+    _Atomic uint32_t left; /* times that it still says to go on */
+    _Atomic bool has_stopped;
+} stopper;
+
+static bool ask_stopper(void *context) {
+    stopper *s = context;
+    uint32_t left = atomic_load(&s->left);
+    while (left > 0U && !atomic_compare_exchange_weak(&s->left, &left, left - 1U)) {
+    }
+    if (left == 0U) {
+        atomic_store(&s->has_stopped, true);
+    }
+    return left == 0U;
+}
+
+/* There is no memory any more once a caller has cancelled, so this also shows what happens when memory runs out. */
+static void check_stops(uint32_t seed) {
+    const titellus_picture page = draw_page(seed, STOPPED_SIDE);
+    for (uint32_t steps = 0;; steps += (seed % 2U == 0U) ? 1U : 1U + steps / 16U) {
+        stopper s = {.left = steps};
+        const titellus_options options = {
+            .threads = 1U + seed % 4U,
+            .cancelled = ask_stopper,
+            .cancel_context = &s,
+        };
+        uint8_t *file = NULL;
+        size_t size = 0;
+        const titellus_status status = titellus_write(&page, &options, &file, &size);
+        if (status == TITELLUS_OK) {
+            CHECK(!atomic_load(&s.has_stopped));
+            check_file(&page, file, size, 1U);
+            titellus_free(file);
+            break;
+        }
+        CHECK(status == TITELLUS_CANCELLED && file == NULL && size == 0U);
+    }
+    free((void *)(uintptr_t)page.pixels);
+}
+
+typedef struct source {
+    const titellus_picture *page;
+    size_t row_bytes;
+    uint32_t next; /* the row that has to be asked for */
+    uint32_t end; /* rows from here on cannot be read */
+} source;
+
+static bool read_source(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    source *s = context;
+    CHECK(first_row == s->next);
+    s->next += rows;
+    for (uint32_t y = 0; y < rows; ++y) {
+        memcpy(pixels + y * stride, s->page->pixels + (first_row + y) * s->page->stride, s->row_bytes);
+    }
+    return s->next <= s->end;
+}
+
+typedef struct collected {
+    uint8_t *data;
+    size_t size;
+    bool refuses;
+} collected;
+
+static bool collect(void *context, const uint8_t *data, size_t size) {
+    collected *c = context;
+    if (c->refuses) {
+        return false;
+    }
+    c->data = realloc(c->data, c->size + size);
+    CHECK(c->data != NULL);
+    memcpy(c->data + c->size, data, size);
+    c->size += size;
+    return true;
+}
+
+static void check_rows(uint32_t seed) {
+    const titellus_picture page = draw_page(seed, MOST_SIDE);
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    source s = {
+        .page = &page,
+        .row_bytes = (size_t)page.width * ((page.layout == TITELLUS_RGB) ? 3U : 4U),
+        .end = page.height,
+    };
+    const titellus_rows rows = {
+        .read = read_source,
+        .context = &s,
+        .width = page.width,
+        .height = page.height,
+        .layout = page.layout,
+    };
+    collected c = {0};
+    const titellus_sink sink = {.write = collect, .context = &c};
+    CHECK(titellus_write_rows(&rows, NULL, &sink) == TITELLUS_OK);
+    CHECK(c.size == size && memcmp(c.data, file, size) == 0);
+    s.next = 0;
+    c.refuses = true;
+    CHECK(titellus_write_rows(&rows, NULL, &sink) == TITELLUS_SINK_FAILED);
+    s.next = 0;
+    s.end = page.height - 1U;
+    CHECK(titellus_write_rows(&rows, NULL, &sink) == TITELLUS_SOURCE_FAILED);
+    free(c.data);
+    titellus_free(file);
+    free((void *)(uintptr_t)page.pixels);
+}
+
+static void check_arguments(void) {
+    static const uint8_t pixel[4];
+    uint8_t *file = NULL;
+    size_t size = 0;
+    titellus_picture p = {.pixels = pixel, .stride = 3, .width = 1, .height = 0, .layout = TITELLUS_RGB};
+    CHECK(titellus_write(&p, NULL, &file, &size) == TITELLUS_BAD_ARGUMENT);
+    p.height = 1;
+    p.width = 0;
+    CHECK(titellus_write(&p, NULL, &file, &size) == TITELLUS_BAD_ARGUMENT);
+    p.width = 2;
+    CHECK(titellus_write(&p, NULL, &file, &size) == TITELLUS_BAD_ARGUMENT);
+    p.width = UINT32_MAX;
+    p.height = UINT32_MAX;
+    p.stride = SIZE_MAX;
+    CHECK(titellus_write(&p, NULL, &file, &size) == TITELLUS_TOO_LARGE);
+    CHECK(file == NULL && size == 0U);
+}
+
+int main(void) {
+    check_arguments();
+    check_pages(1U, PAGES, MOST_SIDE);
+    check_limits();
+    check_equal_hashes();
+    check_highest_state();
+    check_tangle();
+    check_many_colours(33000U);
+    check_many_colours(66000U);
+    check_pages(1000U, LARGE_PAGES, LARGE_SIDE);
+    for (uint32_t i = 0; i < STOPPED_PAGES; ++i) {
+        check_stops(2000U + i);
+        check_rows(3000U + i);
+    }
+    return 0;
+}

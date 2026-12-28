@@ -1,0 +1,231 @@
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <pthread.h>
+
+#include "titellus.h"
+
+#include "check.h"
+#include "tiny_files.h"
+
+enum {
+    WIDTH = 21,
+    HEIGHT = 14,
+};
+
+typedef struct sample_file {
+    const uint8_t *data;
+    size_t size;
+    bool has_alpha;
+} sample_file;
+
+static const sample_file files[] = {
+    {fast_file, sizeof fast_file, false},    {weighted_file, sizeof weighted_file, false},
+    {learnt_file, sizeof learnt_file, true}, {squeezed_file, sizeof squeezed_file, false},
+    {boxed_file, sizeof boxed_file, true},
+};
+
+/* The picture that all files show. */
+static void draw(uint32_t x, uint32_t y, bool has_alpha, uint8_t *rgba) {
+    rgba[0] = (uint8_t)(x * 12U + y);
+    rgba[1] = (uint8_t)(x * y);
+    rgba[2] = (uint8_t)(((x / 5U & 1U) != 0U) ? 255U - 9U * y : 40U);
+    rgba[3] = (uint8_t)(has_alpha ? 255U - x * y : 255U);
+}
+
+static void check_pixels(const uint8_t *pixels, titellus_rectangle r, titellus_layout layout, bool has_alpha) {
+    const size_t bytes = (layout == TITELLUS_RGB) ? 3U : 4U;
+    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX;
+    const bool shows_alpha = has_alpha && (layout == TITELLUS_RGBA || layout == TITELLUS_BGRA);
+    for (uint32_t y = 0; y < r.height; ++y) {
+        for (uint32_t x = 0; x < r.width; ++x) {
+            uint8_t want[4];
+            draw(r.left + x, r.top + y, shows_alpha, want);
+            const uint8_t *got = pixels + ((size_t)y * r.width + x) * bytes;
+            CHECK(got[is_bgr ? 2 : 0] == want[0] && got[1] == want[1] && got[is_bgr ? 0 : 2] == want[2]);
+            CHECK(bytes == 3U || got[3] == want[3]);
+        }
+    }
+}
+
+static void check_file(const sample_file *file) {
+    static uint8_t pixels[WIDTH * HEIGHT * 4];
+    titellus_info info;
+    CHECK(titellus_read_info(file->data, file->size, &info) == TITELLUS_OK);
+    CHECK(info.width == WIDTH && info.height == HEIGHT && info.has_alpha == file->has_alpha && info.can_read);
+    const titellus_rectangle all = {.width = WIDTH, .height = HEIGHT};
+    for (int layout = TITELLUS_RGB; layout <= (int)TITELLUS_BGRX; ++layout) {
+        const size_t stride = WIDTH * ((layout == TITELLUS_RGB) ? 3U : 4U);
+        CHECK(titellus_read(file->data, file->size, NULL, (titellus_layout)layout, pixels, stride) == TITELLUS_OK);
+        check_pixels(pixels, all, (titellus_layout)layout, file->has_alpha);
+    }
+    CHECK(titellus_read(file->data, file->size, NULL, TITELLUS_RGB, pixels, WIDTH * 3U - 1U) == TITELLUS_BAD_ARGUMENT);
+    titellus_reader *reader;
+    CHECK(titellus_reader_open(file->data, file->size, NULL, &reader) == TITELLUS_OK);
+    for (uint32_t i = 0; i < 40U; ++i) {
+        titellus_rectangle r = {.left = i * 7U % WIDTH, .top = i * 5U % HEIGHT};
+        r.width = 1U + i * 3U % (WIDTH - r.left);
+        r.height = 1U + i * 11U % (HEIGHT - r.top);
+        CHECK(titellus_reader_read(reader, r, TITELLUS_RGBA, pixels, (size_t)r.width * 4U) == TITELLUS_OK);
+        check_pixels(pixels, r, TITELLUS_RGBA, file->has_alpha);
+    }
+    const titellus_rectangle outside = {.left = 1U, .width = WIDTH, .height = 1U};
+    CHECK(titellus_reader_read(reader, outside, TITELLUS_RGBA, pixels, sizeof pixels) == TITELLUS_BAD_ARGUMENT);
+    titellus_reader_close(reader);
+}
+
+/* No part of a file is enough to read it, and none is taken for a file of another kind. */
+static void check_cuts(const sample_file *file) {
+    static uint8_t pixels[WIDTH * HEIGHT * 4];
+    for (size_t size = 0; size < file->size; ++size) {
+        uint8_t *part = malloc(size + 1U);
+        CHECK(part != NULL);
+        memcpy(part, file->data, size);
+        CHECK(titellus_read(part, size, NULL, TITELLUS_RGBA, pixels, WIDTH * 4U) == TITELLUS_CUT_OFF);
+        free(part);
+    }
+}
+
+static bool cancel(void *context) {
+    int *left = context;
+    *left -= 1;
+    return *left < 0;
+}
+
+static void check_limits(const sample_file *file) {
+    static uint8_t pixels[WIDTH * HEIGHT * 4];
+    titellus_options options = {.threads = 1U, .memory = 1000U};
+    CHECK(titellus_read(file->data, file->size, &options, TITELLUS_RGBA, pixels, WIDTH * 4U) == TITELLUS_TOO_LARGE);
+    int left = 3;
+    options = (titellus_options){.threads = 1U, .cancelled = cancel, .cancel_context = &left};
+    CHECK(titellus_read(file->data, file->size, &options, TITELLUS_RGBA, pixels, WIDTH * 4U) == TITELLUS_CANCELLED);
+}
+
+static void check_new(const sample_file *file) {
+    uint8_t *pixels = NULL;
+    titellus_info info;
+    const titellus_rectangle all = {.width = WIDTH, .height = HEIGHT};
+    CHECK(titellus_read_new(file->data, file->size, NULL, TITELLUS_BGRA, &pixels, &info) == TITELLUS_OK);
+    CHECK(info.width == WIDTH && info.height == HEIGHT);
+    check_pixels(pixels, all, TITELLUS_BGRA, file->has_alpha);
+    titellus_free(pixels);
+    CHECK(titellus_read_new(file->data, file->size, NULL, TITELLUS_RGB, &pixels, NULL) == TITELLUS_OK);
+    check_pixels(pixels, all, TITELLUS_RGB, file->has_alpha);
+    titellus_free(pixels);
+    pixels = NULL;
+    CHECK(titellus_read_new(file->data, file->size - 1U, NULL, TITELLUS_RGB, &pixels, NULL) != TITELLUS_OK);
+    CHECK(pixels == NULL);
+}
+
+/* Large enough for several threads and for memory by the page. */
+enum { LARGE = 1200 };
+
+static uint8_t large_byte(size_t i) {
+    const uint32_t x = (uint32_t)(i / 3U % LARGE);
+    const uint32_t y = (uint32_t)(i / 3U / LARGE);
+    return (uint8_t)((x * y >> 6U) + (x * 7919U + y * 104729U) % 5U + i % 3U * 9U);
+}
+
+static void check_large(const uint8_t *pixels) {
+    for (size_t i = 0; i < (size_t)LARGE * LARGE * 3U; ++i) {
+        CHECK(pixels[i] == large_byte(i));
+    }
+}
+
+static void *close_reader(void *reader) {
+    titellus_reader_close(reader);
+    return NULL;
+}
+
+/* What is left in a thread by a reader that another thread closed must not harm the next one. */
+static void check_threads(const uint8_t *file, size_t size) {
+    enum { STRIDE = LARGE * 3 };
+    const titellus_rectangle all = {.width = LARGE, .height = LARGE};
+    uint8_t *pixels = malloc((size_t)STRIDE * LARGE);
+    CHECK(pixels != NULL);
+    for (uint32_t threads = 1; threads <= 4U; threads *= 4U) {
+        const titellus_options options = {.threads = threads};
+        titellus_reader *reader;
+        CHECK(titellus_reader_open(file, size, &options, &reader) == TITELLUS_OK);
+        CHECK(titellus_reader_read(reader, all, TITELLUS_RGB, pixels, STRIDE) == TITELLUS_OK);
+        check_large(pixels);
+        pthread_t other;
+        CHECK(pthread_create(&other, NULL, close_reader, reader) == 0);
+        CHECK(pthread_join(other, NULL) == 0);
+        uint8_t *again;
+        CHECK(titellus_read_new(file, size, &(titellus_options){.threads = 1U}, TITELLUS_RGB, &again, NULL) ==
+              TITELLUS_OK);
+        check_large(again);
+        titellus_free(again);
+    }
+    free(pixels);
+}
+
+/* A picture whose rows come from a file of titellus, which is read whole for each of them that is asked for. */
+typedef struct nested {
+    const uint8_t *file;
+    size_t size;
+    uint8_t *copy;
+    size_t copy_size;
+} nested;
+
+static bool read_nested(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    const nested *n = context;
+    uint8_t *all;
+    if (titellus_read_new(n->file, n->size, NULL, TITELLUS_RGB, &all, NULL) != TITELLUS_OK) {
+        return false;
+    }
+    for (uint32_t y = 0; y < rows; ++y) {
+        memcpy(pixels + y * stride, all + (size_t)(first_row + y) * LARGE * 3U, (size_t)LARGE * 3U);
+    }
+    titellus_free(all);
+    return true;
+}
+
+static bool keep_file(void *context, const uint8_t *data, size_t size) {
+    nested *n = context;
+    uint8_t *more = realloc(n->copy, n->copy_size + size);
+    CHECK(more != NULL);
+    memcpy(more + n->copy_size, data, size);
+    n->copy = more;
+    n->copy_size += size;
+    return true;
+}
+
+static void check_large_file(void) {
+    uint8_t *pixels = malloc((size_t)LARGE * LARGE * 3U);
+    CHECK(pixels != NULL);
+    for (size_t i = 0; i < (size_t)LARGE * LARGE * 3U; ++i) {
+        pixels[i] = large_byte(i);
+    }
+    const titellus_picture picture = {
+        .pixels = pixels, .stride = (size_t)LARGE * 3U, .width = LARGE, .height = LARGE, .layout = TITELLUS_RGB};
+    nested n = {0};
+    uint8_t *file;
+    CHECK(titellus_write(&picture, NULL, &file, &n.size) == TITELLUS_OK);
+    n.file = file;
+    check_threads(file, n.size);
+    const titellus_rows rows = {
+        .read = read_nested, .context = &n, .width = LARGE, .height = LARGE, .layout = TITELLUS_RGB};
+    const titellus_sink sink = {.write = keep_file, .context = &n};
+    CHECK(titellus_write_rows(&rows, NULL, &sink) == TITELLUS_OK);
+    CHECK(n.copy_size == n.size && memcmp(n.copy, file, n.size) == 0);
+    free(n.copy);
+    titellus_free(file);
+    free(pixels);
+}
+
+int main(void) {
+    check_large_file();
+    for (size_t i = 0; i < sizeof files / sizeof *files; ++i) {
+        check_file(&files[i]);
+        check_cuts(&files[i]);
+        check_limits(&files[i]);
+        check_new(&files[i]);
+    }
+    static const uint8_t png[8] = {0x89U, 'P', 'N', 'G', 13U, 10U, 26U, 10U};
+    titellus_info info;
+    CHECK(titellus_read_info(png, sizeof png, &info) == TITELLUS_NOT_JXL);
+    return 0;
+}

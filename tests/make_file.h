@@ -1,0 +1,27 @@
+#ifndef TIT_MAKE_FILE_H
+#define TIT_MAKE_FILE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/*
+ * A random file, as a writer that knows all parts of the format could have made it, and what it shows. It is worked out
+ * here without the reader, so that both can be compared.
+ */
+typedef struct made_file {
+    uint8_t *data;
+    size_t size;
+    uint32_t width;
+    uint32_t height;
+    bool has_alpha;
+    bool has_profile; /* of random bytes, which readers that look into it refuse */
+    bool is_exact; /* otherwise some samples have a fraction, and a reader may refuse the file */
+    uint8_t *rgba; /* null for a rough file */
+} made_file;
+
+/* The same seed makes the same file. In a rough one, about one in so many numbers is wrong; 0 makes a sound file. */
+void made_file_open(uint64_t seed, uint32_t rough, made_file *file);
+void made_file_close(made_file *file);
+
+#endif
