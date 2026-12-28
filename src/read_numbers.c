@@ -7,6 +7,7 @@
 
 enum {
     LANES = TIT_LANES,
+    HALVES = TIT_MOST_LANES / TIT_LANES, /* readers that go side by side */
     WIDEST_GROUP = 256,
     MOST_LEFT = 15, /* limits of the left sample */
     NO_LIMIT = INT16_MAX,
@@ -367,6 +368,7 @@ typedef struct row {
     uint32_t active; /* a bit for each lane whose group reaches this far */
     __m256i left;
     __m256i corner;
+    __m256i until; /* for each lane, the column up to which it repeats numbers, which stand in place already */
 } row;
 
 TIT_LANE_INLINE __m256i counted(__m256i sizes, __m256i exceeded) {
@@ -491,65 +493,9 @@ static TIT_AVX2 __m256i mask_of(uint32_t lanes) {
     return _mm256_cmpeq_epi32(_mm256_and_si256(_mm256_set1_epi32((int32_t)lanes), bits), bits);
 }
 
-/* Lanes that repeat numbers while the others read theirs. */
-typedef struct repeating {
-    __m256i lanes;
-    __m256i from; /* among the numbers of the planes */
-} repeating;
-
-/* Reads on up to a column in front of which an active lane starts a copy, and gives that column or the end. */
-TIT_LANE_INLINE uint32_t read_on(reader *all, row *to, const repeating *copied, uint32_t x, uint32_t end, way k) {
-    const reader here = *all; /* copies that nothing else points to stay in registers */
-    const reader *r = &here;
-    row w = *to;
-    tit_lane_state at = r->at;
-    const __m256i lanes = k.repeats ? copied->lanes : _mm256_setzero_si256();
-    __m256i from = k.repeats ? copied->from : _mm256_setzero_si256();
-    const __m256i step = _mm256_and_si256(lanes, _mm256_set1_epi32(LANES));
-    const __m256i copy =
-        _mm256_andnot_si256(lanes, _mm256_and_si256(mask_of(w.active), _mm256_set1_epi32(TIT_LANE_COPY)));
-    for (; x < end; ++x) {
-        const __m256i leaves = find_leaves(r->table, &w, load_above(r, x), k.sums, k.limits);
-        tit_lane_state next = at;
-        __m256i numbers = tit_next_numbers(&r->source, &next, codes_of(r->plan, leaves), r->plan->low_bits, true);
-        if (__builtin_expect(_mm256_testz_si256(numbers, copy) == 0, 0)) {
-            break;
-        }
-        if (k.repeats) {
-            const __m256i old = _mm256_and_si256(tit_look_up(r->planes.numbers, from, sizeof *r->planes.numbers),
-                                                 _mm256_set1_epi32(UINT16_MAX));
-            numbers = _mm256_blendv_epi8(numbers, old, lanes);
-            from = _mm256_add_epi32(from, step);
-            tit_keep_lanes(&next, &at, lanes);
-        }
-        at = next;
-        put_samples(r, &w, x, tit_load_lanes(w.up + (size_t)x * LANES), leaves, numbers, k, &at.outside);
-    }
-    all->at = at;
-    *to = w;
-    return x;
-}
-
-typedef uint32_t (*reading)(reader *r, row *w, const repeating *copied, uint32_t x, uint32_t end);
-
-TIT_AVX2 static uint32_t read_palette(reader *r, row *w, const repeating *copied, uint32_t x, uint32_t end) {
-    return read_on(r, w, copied, x, end, (way){.sums = 1U, .limits = 2U, .is_signed = true});
-}
-
-TIT_AVX2 static uint32_t read_few(reader *r, row *w, const repeating *copied, uint32_t x, uint32_t end) {
-    return read_on(r, w, copied, x, end, (way){.sums = 1U, .limits = 2U});
-}
-
-TIT_AVX2 static uint32_t read_plain(reader *r, row *w, const repeating *copied, uint32_t x, uint32_t end) {
-    return read_on(r, w, copied, x, end, (way){.sums = 2U, .limits = 4U, .is_plain = true});
-}
-
-TIT_AVX2 static uint32_t read_many(reader *r, row *w, const repeating *copied, uint32_t x, uint32_t end) {
-    return read_on(r, w, copied, x, end, (way){.sums = 3U, .limits = 5U});
-}
-
-TIT_AVX2 static uint32_t read_repeating(reader *r, row *w, const repeating *copied, uint32_t x, uint32_t end) {
-    return read_on(r, w, copied, x, end, (way){.sums = 3U, .limits = 5U, .repeats = true});
+/* The numbers of all lanes in a column. */
+static inline uint16_t *numbers_at(const plane_set *p, uint32_t y, uint32_t x) {
+    return p->numbers + ((size_t)y * p->width + x) * LANES;
 }
 
 /* Reads the length and the distance of a copy whose token a lane has taken. */
@@ -592,6 +538,153 @@ static uint32_t take_copied(reader *r, uint32_t lane) {
     return (at < c->first) ? number_at(&r->palettes, lane, at) : number_at(&r->planes, lane, at - c->first);
 }
 
+/*
+ * Puts what a lane repeats from column x on to where it belongs, up to the end of the row at most, and gives the column
+ * behind. One by one, since a copy may reach into itself.
+ */
+static uint32_t repeat_numbers(reader *r, const row *w, uint32_t x, uint32_t lane) {
+    lane_copies *c = &r->copies[lane];
+    const uint32_t width = r->planes.widths[lane];
+    const uint32_t end = (c->left < width - x) ? x + c->left : width;
+    uint16_t *to = numbers_at(&r->planes, w->y, 0U) + lane;
+    while (x < end && (c->from == UINT32_MAX || c->from < c->first)) {
+        to[(size_t)x++ * LANES] = (uint16_t)take_copied(r, lane);
+    }
+    while (x < end) {
+        const uint32_t at = c->from - c->first;
+        const uint32_t some = (width - at % width < end - x) ? width - at % width : end - x;
+        const uint16_t *from = numbers_at(&r->planes, at / width, at % width) + lane;
+        for (uint32_t i = 0; i < some; ++i) {
+            to[(size_t)(x + i) * LANES] = from[(size_t)i * LANES];
+        }
+        x += some;
+        c->from += some;
+        c->left -= some;
+    }
+    return end;
+}
+
+/* Starts the copies of some lanes, whose tokens were taken as numbers. */
+TIT_AVX2 static __attribute__((noinline)) void start_copies(reader *r, row *w, uint32_t x, uint32_t starting,
+                                                            __m256i numbers, tit_lane_state *at) {
+    uint32_t values[LANES];
+    uint32_t states[LANES];
+    uint32_t places[LANES];
+    uint32_t until[LANES];
+    memcpy(values, &numbers, sizeof values);
+    memcpy(states, &at->states, sizeof states);
+    memcpy(places, &at->places, sizeof places);
+    memcpy(until, &w->until, sizeof until);
+    for (; starting != 0U; starting &= starting - 1U) {
+        const uint32_t lane = (uint32_t)__builtin_ctz(starting);
+        start_copy(r, w, x, lane, values[lane] & (TIT_LANE_COPY - 1U), &states[lane], &places[lane]);
+        until[lane] = repeat_numbers(r, w, x, lane);
+        if (until[lane] == x) { /* a copy of nothing leaves a zero */
+            numbers_at(&r->planes, w->y, x)[lane] = 0U;
+            until[lane] = x + 1U;
+        }
+    }
+    memcpy(&at->states, states, sizeof states);
+    memcpy(&at->places, places, sizeof places);
+    memcpy(&w->until, until, sizeof until);
+}
+
+/* Some columns of a row of one reader. */
+typedef struct stretch {
+    reader *r;
+    row *w;
+    uint32_t x;
+} stretch;
+
+/*
+ * Reads so many columns of one or two stretches side by side. A second reader fits into the time in which the first one
+ * waits for its tables.
+ */
+TIT_LANE_INLINE void read_on(const stretch *all, uint32_t count, uint32_t columns, way k) {
+    const reader here[HALVES] = {*all[0].r, *all[count - 1U].r}; /* copies that nothing else points to */
+    row w[HALVES] = {*all[0].w, *all[count - 1U].w};
+    tit_lane_state at[HALVES] = {here[0].at, here[1].at};
+    __m256i may_start[HALVES];
+    for (uint32_t h = 0; h < count; ++h) {
+        may_start[h] = _mm256_and_si256(mask_of(w[h].active), _mm256_set1_epi32(TIT_LANE_COPY));
+    }
+    for (uint32_t i = 0; i < columns; ++i) {
+        __m256i leaves[HALVES];
+        for (uint32_t h = 0; h < count; ++h) {
+            leaves[h] = find_leaves(here[h].table, &w[h], load_above(&here[h], all[h].x + i), k.sums, k.limits);
+        }
+        for (uint32_t h = 0; h < count; ++h) {
+            const tit_number_plan *plan = here[h].plan;
+            const uint32_t x = all[h].x + i;
+            tit_lane_state next = at[h];
+            __m256i numbers = tit_next_numbers(&here[h].source, &next, codes_of(plan, leaves[h]), plan->low_bits);
+            if (k.repeats) {
+                const __m256i column = _mm256_set1_epi32((int32_t)x);
+                const __m256i old = _mm256_cmpgt_epi32(w[h].until, column);
+                const __m256i starts = _mm256_andnot_si256(old, _mm256_and_si256(numbers, may_start[h]));
+                tit_keep_lanes(&next, &at[h], old);
+                if (__builtin_expect(_mm256_testz_si256(starts, starts) == 0, 0)) {
+                    const __m256i signs = _mm256_cmpeq_epi32(starts, _mm256_set1_epi32(TIT_LANE_COPY));
+                    const uint32_t lanes = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(signs));
+                    row changed = w[h]; /* so that the others stay in registers */
+                    tit_lane_state state = next;
+                    start_copies(all[h].r, &changed, x, lanes, numbers, &state);
+                    w[h].until = changed.until;
+                    next = state;
+                }
+                const uint16_t *there = numbers_at(&here[h].planes, w[h].y, x);
+                numbers = _mm256_blendv_epi8(
+                    numbers, _mm256_cvtepu16_epi32(_mm_loadu_si128((const __m128i *)(const void *)there)),
+                    _mm256_cmpgt_epi32(w[h].until, column));
+            }
+            at[h] = next;
+            put_samples(&here[h], &w[h], x, tit_load_lanes(w[h].up + (size_t)x * LANES), leaves[h], numbers, k,
+                        &at[h].outside);
+        }
+    }
+    for (uint32_t h = 0; h < count; ++h) {
+        all[h].r->at = at[h];
+        *all[h].w = w[h];
+    }
+}
+
+typedef void (*reading)(const stretch *all, uint32_t columns);
+
+/* For one reader and for two. */
+typedef struct readings {
+    reading of[HALVES];
+} readings;
+
+#define TIT_READING(name, ...)                                                                                         \
+    TIT_AVX2 static void name##_one(const stretch *all, uint32_t columns) {                                            \
+        read_on(all, 1U, columns, (way){__VA_ARGS__});                                                                 \
+    }                                                                                                                  \
+    TIT_AVX2 static void name##_two(const stretch *all, uint32_t columns) {                                            \
+        read_on(all, 2U, columns, (way){__VA_ARGS__});                                                                 \
+    }
+
+TIT_READING(read_palette, .sums = 1U, .limits = 2U, .is_signed = true)
+TIT_READING(read_few, .sums = 1U, .limits = 2U)
+TIT_READING(read_plain, .sums = 2U, .limits = 4U, .is_plain = true)
+TIT_READING(read_many, .sums = 3U, .limits = 5U)
+TIT_READING(repeat_palette, .sums = 1U, .limits = 2U, .is_signed = true, .repeats = true)
+TIT_READING(repeat_few, .sums = 1U, .limits = 2U, .repeats = true)
+TIT_READING(repeat_plain, .sums = 2U, .limits = 4U, .is_plain = true, .repeats = true)
+TIT_READING(repeat_many, .sums = 3U, .limits = 5U, .repeats = true)
+
+static readings find_readings(const tit_number_plan *plan, const table *t) {
+    static const readings palette[2] = {{{read_palette_one, read_palette_two}},
+                                        {{repeat_palette_one, repeat_palette_two}}};
+    static const readings few[2] = {{{read_few_one, read_few_two}}, {{repeat_few_one, repeat_few_two}}};
+    static const readings plain[2] = {{{read_plain_one, read_plain_two}}, {{repeat_plain_one, repeat_plain_two}}};
+    static const readings many[2] = {{{read_many_one, read_many_two}}, {{repeat_many_one, repeat_many_two}}};
+    const uint32_t copies = plan->copies ? 1U : 0U;
+    if (t == &plan->palette) {
+        return palette[copies];
+    }
+    return (t->left_count <= 2U) ? few[copies] : (t->is_plain && t->left_count <= 8U) ? plain[copies] : many[copies];
+}
+
 static uint32_t copying_lanes(const reader *r, uint32_t active) {
     uint32_t lanes = 0;
     for (uint32_t i = 0; i < LANES; ++i) {
@@ -600,7 +693,7 @@ static uint32_t copying_lanes(const reader *r, uint32_t active) {
     return lanes & active;
 }
 
-/* Reads a column in any case: in the first row too, and where a copy starts or repeats numbers of the palette. */
+/* Reads a column of the first row. */
 TIT_AVX2 static __attribute__((noinline)) void read_carefully(reader *r, row *w, uint32_t x) {
     const table *t = r->table;
     const bool is_top = w->y == 0U;
@@ -610,7 +703,7 @@ TIT_AVX2 static __attribute__((noinline)) void read_carefully(reader *r, row *w,
     const __m256i leaves = find_leaves(t, w, above, 3U, 5U);
     const tit_lane_state old = r->at;
     uint32_t copying = copying_lanes(r, w->active);
-    __m256i numbers = tit_next_numbers(&r->source, &r->at, codes_of(r->plan, leaves), r->plan->low_bits, true);
+    __m256i numbers = tit_next_numbers(&r->source, &r->at, codes_of(r->plan, leaves), r->plan->low_bits);
     tit_keep_lanes(&r->at, &old, mask_of(copying));
     const __m256i tokens = _mm256_slli_epi32(numbers, 16);
     const uint32_t starting = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(tokens)) & w->active & ~copying;
@@ -634,54 +727,6 @@ TIT_AVX2 static __attribute__((noinline)) void read_carefully(reader *r, row *w,
         memcpy(&r->at.places, places, sizeof places);
     }
     put_samples(r, w, x, up, leaves, numbers, (way){.is_signed = t == &r->plan->palette}, &r->at.outside);
-}
-
-/* Finds what copying lanes repeat, and for how many columns of at most this many that goes on in one piece. */
-static uint32_t find_repeating(const reader *r, uint32_t copying, uint32_t most, repeating *copied) {
-    uint32_t from[LANES] = {0};
-    if (r->table == &r->plan->palette) { /* where copies are too few to matter */
-        return 0;
-    }
-    for (uint32_t lanes = copying; lanes != 0U; lanes &= lanes - 1U) {
-        const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
-        const lane_copies *c = &r->copies[lane];
-        if (c->from == UINT32_MAX || c->from < c->first) {
-            return 0;
-        }
-        const uint32_t width = r->planes.widths[lane];
-        const uint32_t at = c->from - c->first;
-        from[lane] = (at / width * r->planes.width + at % width) * LANES + lane;
-        most = (c->left < most) ? c->left : most;
-        most = (width < r->planes.width && width - at % width < most) ? width - at % width : most;
-    }
-    memcpy(&copied->from, from, sizeof from);
-    return most;
-}
-
-/* Reads some columns up to at most the end, and gives the one behind them. */
-TIT_AVX2 static uint32_t read_columns(reader *r, row *w, reading read, uint32_t x, uint32_t end) {
-    const uint32_t copying = copying_lanes(r, w->active);
-    if (w->y > 0U && copying == 0U) {
-        x = read(r, w, NULL, x, end);
-    } else if (w->y > 0U) {
-        repeating copied = {.lanes = mask_of(copying)};
-        const uint32_t to = x + find_repeating(r, copying, end - x, &copied);
-        const uint32_t start = x;
-        x = (to > x) ? read_repeating(r, w, &copied, x, to) : x;
-        for (uint32_t lanes = copying; lanes != 0U; lanes &= lanes - 1U) {
-            lane_copies *c = &r->copies[__builtin_ctz(lanes)];
-            c->from += x - start;
-            c->left -= x - start;
-        }
-        if (to > start && x == to) {
-            return x;
-        }
-    }
-    if (x < end) {
-        read_carefully(r, w, x);
-        x += 1U;
-    }
-    return x;
 }
 
 /* The columns at which lanes end, in order. */
@@ -732,42 +777,127 @@ TIT_AVX2 static __m256i find_first_cells(const reader *r, const uint32_t parts[L
     return cells;
 }
 
-/* Reads the planes that are set up, with the way that their table asks for. */
-TIT_AVX2 static titellus_status read_planes(tit_guard *guard, reader *r, reading read) {
-    const table *t = r->table;
-    const plane_set *p = &r->planes;
-    const edges ends = find_edges(r);
-    uint32_t parts[LANES] = {0};
-    uint32_t levels[LANES] = {0};
+/* The way of a reader through its planes, which goes from one stretch to the next. */
+typedef struct walk {
+    reader *r;
+    edges ends;
+    uint32_t parts[LANES];
+    uint32_t levels[LANES];
+    row w;
+    uint32_t edge; /* the one that comes next */
+    uint32_t x;
+    tit_lane_state before; /* when the edge behind was passed */
+    bool is_done;
+} walk;
+
+TIT_AVX2 static void start_edge(walk *k) {
+    const reader *r = k->r;
+    k->w.active = 0;
     for (uint32_t i = 0; i < LANES; ++i) {
-        parts[i] = ((r->real >> i & 1U) != 0U) ? part_of(t, r->streams[i]) : 0U;
+        const bool is_there = (r->real >> i & 1U) != 0U && k->x < r->planes.widths[i] && k->w.y < r->planes.heights[i];
+        k->w.active |= is_there ? 1U << i : 0U;
     }
-    if (!tit_guard_spend(guard, (uint64_t)p->width * p->height * LANES)) {
-        return tit_guard_status(guard);
+    k->before = r->at;
+}
+
+TIT_AVX2 static void start_row(walk *k, uint32_t y) {
+    reader *r = k->r;
+    row w = {.here = r->planes.samples + y * r->planes.row, .y = y};
+    w.first = find_first_cells(r, k->parts, y, k->levels);
+    w.left = w.corner = w.until = _mm256_setzero_si256();
+    if (y > 0U) {
+        uint32_t until[LANES] = {0};
+        for (uint32_t i = 0; i < LANES; ++i) {
+            const bool repeats = (r->real >> i & 1U) != 0U && r->copies[i].left > 0U && y < r->planes.heights[i];
+            until[i] = repeats ? repeat_numbers(r, &w, 0U, i) : 0U;
+        }
+        memcpy(&w.until, until, sizeof until);
+        w.up = w.here - r->planes.row;
+        w.left = w.corner = tit_load_lanes(w.up);
+        judge_above(r, w.up);
     }
-    for (uint32_t y = 0; y < p->height; ++y) {
-        row w = {.here = p->samples + y * p->row, .first = find_first_cells(r, parts, y, levels), .y = y};
-        w.left = w.corner = _mm256_setzero_si256();
-        if (y > 0U) {
-            w.up = w.here - p->row;
-            w.left = w.corner = tit_load_lanes(w.up);
-            judge_above(r, w.up);
+    k->w = w;
+    k->edge = 0;
+    k->x = 0;
+    start_edge(k);
+}
+
+/* Ends a part of a row between two edges, and what ends with it. */
+TIT_AVX2 static void end_edge(walk *k) {
+    reader *r = k->r;
+    k->x = k->ends.of[k->edge];
+    /* The others have read on without sense. */
+    tit_keep_lanes(&r->at, &k->before, mask_of(~k->w.active));
+    k->edge += 1U;
+    if (k->edge < k->ends.count) {
+        start_edge(k);
+        return;
+    }
+    close_row(r, k->w.here);
+    if (k->w.y + 1U < r->planes.height) {
+        start_row(k, k->w.y + 1U);
+    } else {
+        k->is_done = true;
+    }
+}
+
+/* Goes on to the next stretch, which lasts until the next edge, or to the end. */
+TIT_AVX2 static void find_stretch(walk *k) {
+    while (!k->is_done && (k->w.active == 0U || k->w.y == 0U || k->x == k->ends.of[k->edge])) {
+        for (; k->w.active != 0U && k->x < k->ends.of[k->edge]; ++k->x) {
+            read_carefully(k->r, &k->w, k->x);
         }
-        for (uint32_t s = 0, x = 0; s < ends.count; ++s) {
-            w.active = 0;
-            for (uint32_t i = 0; i < LANES; ++i) {
-                const bool is_there = (r->real >> i & 1U) != 0U && x < p->widths[i] && y < p->heights[i];
-                w.active |= is_there ? 1U << i : 0U;
-            }
-            const tit_lane_state before = r->at;
-            while (w.active != 0U && x < ends.of[s]) {
-                x = read_columns(r, &w, read, x, ends.of[s]);
-            }
-            x = ends.of[s];
-            /* The others have read on without sense. */
-            tit_keep_lanes(&r->at, &before, mask_of(~w.active));
+        end_edge(k);
+    }
+}
+
+TIT_AVX2 static void start_walk(walk *k, reader *r) {
+    k->r = r;
+    k->ends = find_edges(r);
+    k->is_done = r->planes.height == 0U || k->ends.count == 0U;
+    for (uint32_t i = 0; i < LANES; ++i) {
+        k->parts[i] = ((r->real >> i & 1U) != 0U) ? part_of(r->table, r->streams[i]) : 0U;
+    }
+    if (!k->is_done) {
+        start_row(k, 0U);
+        find_stretch(k);
+    }
+}
+
+static uint32_t columns_left(const walk *k) {
+    return k->ends.of[k->edge] - k->x;
+}
+
+/* Reads the planes that one or two readers have set up. */
+TIT_AVX2 static titellus_status read_planes(tit_guard *guard, reader *readers, uint32_t count) {
+    walk walks[HALVES];
+    memset(walks, 0, sizeof walks);
+    for (uint32_t h = 0; h < count; ++h) {
+        const plane_set *p = &readers[h].planes;
+        if (!tit_guard_spend(guard, (uint64_t)p->width * p->height * LANES)) {
+            return tit_guard_status(guard);
         }
-        close_row(r, w.here);
+        start_walk(&walks[h], &readers[h]);
+    }
+    const readings with = find_readings(readers[0].plan, readers[0].table);
+    walk *a = &walks[0];
+    walk *b = &walks[count - 1U];
+    while (count == HALVES && !a->is_done && !b->is_done) {
+        const stretch both[HALVES] = {{.r = a->r, .w = &a->w, .x = a->x}, {.r = b->r, .w = &b->w, .x = b->x}};
+        const uint32_t columns = (columns_left(a) < columns_left(b)) ? columns_left(a) : columns_left(b);
+        with.of[1](both, columns);
+        a->x += columns;
+        b->x += columns;
+        find_stretch(a);
+        find_stretch(b);
+    }
+    for (walk *k = a; k <= b; ++k) {
+        while (!k->is_done) {
+            const stretch one = {.r = k->r, .w = &k->w, .x = k->x};
+            with.of[0](&one, columns_left(k));
+            k->x = k->ends.of[k->edge];
+            find_stretch(k);
+        }
     }
     return TITELLUS_OK;
 }
@@ -861,7 +991,7 @@ static titellus_status read_palettes(tit_guard *guard, reader *r) {
     }
     r->table = &r->plan->palette;
     r->planes = r->palettes;
-    const titellus_status status = read_planes(guard, r, read_palette);
+    const titellus_status status = read_planes(guard, r, 1U);
     r->planes = samples;
     drop_lanes(r);
     for (uint32_t i = 0; i < LANES; ++i) {
@@ -890,49 +1020,44 @@ static titellus_status lay_down_palettes(tit_guard *guard, reader *r) {
     return TITELLUS_OK;
 }
 
-static titellus_status read_samples(tit_guard *guard, reader *r) {
-    if (!reserve_planes(guard, r->plan, &r->planes)) {
-        return tit_guard_status(guard);
-    }
-    r->table = &r->plan->samples;
-    const uint32_t limits = r->table->left_count;
-    return read_planes(guard, r,
-                       (limits <= 2U)                         ? read_few
-                       : (limits <= 8U && r->table->is_plain) ? read_plain
-                                                              : read_many);
-}
-
 /* Tells the lanes that came to a sound end. */
-static void check_lanes(const reader *r, tit_lane_batch *b) {
+static void check_lanes(const reader *r, tit_lane_batch *b, uint32_t first) {
     uint32_t places[LANES];
     uint32_t outside[LANES];
     uint32_t states[LANES];
     memcpy(places, &r->at.places, sizeof places);
     memcpy(outside, &r->at.outside, sizeof outside);
     memcpy(states, &r->at.states, sizeof states);
-    for (uint32_t i = 0; i < b->count; ++i) {
-        b->done[i] = (r->real >> i & 1U) != 0U && places[i] <= r->source.ends[i] && states[i] == TIT_ANS_INITIAL &&
-                     outside[i] < b->colours[i].count && outside[i] <= INT16_MAX;
+    for (uint32_t i = 0; i < LANES && first + i < b->count; ++i) {
+        b->done[first + i] = (r->real >> i & 1U) != 0U && places[i] <= r->source.ends[i] &&
+                             states[i] == TIT_ANS_INITIAL && outside[i] < b->colours[first + i].count &&
+                             outside[i] <= INT16_MAX;
     }
 }
 
-static titellus_status read_lanes(const tit_frame_context *c, const tit_read_frame *frame, reader *r,
-                                  tit_lane_batch *b) {
+/* Reads the palettes of a reader and makes room for its samples. */
+static titellus_status start_samples(tit_guard *guard, reader *r) {
     const uint32_t widest = larger(r->palettes.width, r->planes.width);
-    r->above = tit_guard_alloc(c->guard, (size_t)(widest + 4U) * LANES, sizeof *r->above);
-    titellus_status status = (r->above == NULL) ? tit_guard_status(c->guard) : TITELLUS_OK;
+    r->above = tit_guard_alloc(guard, (size_t)(widest + 4U) * LANES, sizeof *r->above);
+    titellus_status status = (r->above == NULL) ? tit_guard_status(guard) : TITELLUS_OK;
     if (status == TITELLUS_OK && r->plan->kind == PALETTE_OWN) {
-        status = read_palettes(c->guard, r);
+        status = read_palettes(guard, r);
     } else if (status == TITELLUS_OK && r->plan->kind == PALETTE_PLACES) {
-        status = lay_down_palettes(c->guard, r);
+        status = lay_down_palettes(guard, r);
     }
-    if (status == TITELLUS_OK) {
-        status = read_samples(c->guard, r);
+    if (status == TITELLUS_OK && !reserve_planes(guard, r->plan, &r->planes)) {
+        status = tit_guard_status(guard);
     }
+    r->table = &r->plan->samples;
+    return status;
+}
+
+/* Tells where the colours of the groups of a reader are, and how many a group has at most. */
+static uint32_t find_colours(const tit_read_frame *frame, const reader *r, tit_lane_batch *b, uint32_t first) {
+    const tit_plane *shared = &frame->shared.planes[0];
     uint32_t most = 0;
-    for (uint32_t i = 0; i < b->count; ++i) {
-        const tit_plane *shared = &frame->shared.planes[0];
-        tit_lane_colours *of = &b->colours[i];
+    for (uint32_t i = 0; i < LANES && first + i < b->count; ++i) {
+        tit_lane_colours *of = &b->colours[first + i];
         if (r->plan->kind == PALETTE_OWN) {
             *of = (tit_lane_colours){.own = r->palettes.samples + i, .count = r->palettes.widths[i]};
             of->stride = r->palettes.row;
@@ -941,46 +1066,81 @@ static titellus_status read_lanes(const tit_frame_context *c, const tit_read_fra
             of->stride = shared->stride;
             of->count = (r->plan->kind == PALETTE_PLACES) ? r->palettes.widths[i] : shared->width;
         }
-        most = larger(most, b->colours[i].count);
+        most = larger(most, of->count);
     }
-    if (status == TITELLUS_OK) {
-        b->tints = tit_guard_alloc(c->guard, most, sizeof *b->tints);
-        status = (b->tints == NULL) ? tit_guard_status(c->guard) : TITELLUS_OK;
+    return most;
+}
+
+/* Opens the groups from the first one on. A reader without any of them has no real lane. */
+static titellus_status open_reader(const tit_frame_context *c, const tit_read_frame *frame, tit_lane_batch *b,
+                                   uint32_t first, reader *r) {
+    tit_lane_stream streams[LANES] = {{0}};
+    for (uint32_t i = 0; i < LANES && first + i < b->count; ++i) {
+        const uint32_t at = first + i;
+        if (!open_lane(c, frame, i, b->groups[at], r, &b->colours[at].places, &streams[i])) {
+            r->real &= ~(1U << i);
+        }
     }
-    if (status == TITELLUS_OK) {
-        check_lanes(r, b);
+    const titellus_status status = tit_guard_status(c->guard);
+    if (r->real == 0U || status != TITELLUS_OK) {
+        return status;
     }
-    tit_guard_free(c->guard, r->above);
-    return status;
+    return tit_lane_streams_join(c->guard, streams, &r->source, &r->at) ? start_samples(c->guard, r)
+                                                                        : tit_guard_status(c->guard);
+}
+
+static void close_reader(tit_guard *guard, reader *r) {
+    for (uint32_t i = 0; i < LANES; ++i) {
+        tit_symbols_close(guard, &r->symbols[i]);
+    }
+    tit_guard_free(guard, r->above);
+    tit_guard_free(guard, r->source.data);
+    memset(r, 0, sizeof *r);
 }
 
 titellus_status tit_numbers_read(const tit_frame_context *c, const tit_read_frame *frame, const tit_number_plan *plan,
                                  tit_lane_batch *b) {
-    reader r;
-    memset(&r, 0, sizeof r);
-    r.plan = plan;
-    r.codes = &frame->coding->codes;
-    r.source.slots = plan->slots;
-    r.source.log_alphabet = plan->log_alphabet;
-    tit_lane_stream streams[LANES] = {{0}};
-    for (uint32_t i = 0; i < b->count; ++i) {
-        if (!open_lane(c, frame, i, b->groups[i], &r, &b->colours[i].places, &streams[i])) {
-            r.real &= ~(1U << i);
+    reader all[HALVES];
+    memset(all, 0, sizeof all);
+    const uint32_t opened = tit_divide_up(b->count, LANES);
+    uint32_t count = 0; /* of readers that have something to read; these stand first */
+    uint32_t most = 0;
+    titellus_status status = TITELLUS_OK;
+    uint32_t firsts[HALVES] = {0};
+    for (uint32_t h = 0; h < opened && status == TITELLUS_OK; ++h) {
+        reader *r = &all[count];
+        r->plan = plan;
+        r->codes = &frame->coding->codes;
+        r->source.slots = plan->slots;
+        r->source.log_alphabet = plan->log_alphabet;
+        status = open_reader(c, frame, b, h * LANES, r);
+        if (r->real != 0U || status != TITELLUS_OK) {
+            firsts[count++] = h * LANES;
+        } else {
+            close_reader(c->guard, r);
         }
     }
-    titellus_status status = tit_guard_status(c->guard);
-    if (r.real != 0U && status == TITELLUS_OK) {
-        status = tit_lane_streams_join(c->guard, streams, &r.source, &r.at) ? read_lanes(c, frame, &r, b)
-                                                                            : tit_guard_status(c->guard);
+    if (count > 0U && status == TITELLUS_OK) {
+        status = read_planes(c->guard, all, count);
     }
-    /* The batch keeps the samples, and the palettes, until it is closed. */
-    b->samples = r.planes.samples;
-    b->palettes = r.palettes.samples;
-    b->row = r.planes.row;
-    for (uint32_t i = 0; i < LANES; ++i) {
-        tit_symbols_close(c->guard, &r.symbols[i]);
+    for (uint32_t h = 0; h < count; ++h) {
+        reader *r = &all[h];
+        if (status == TITELLUS_OK) {
+            most = larger(most, find_colours(frame, r, b, firsts[h]));
+            check_lanes(r, b, firsts[h]);
+        }
+        /* The batch keeps the samples, and the palettes, until it is closed. */
+        b->numbers[firsts[h] / LANES] = (tit_lane_numbers){
+            .samples = r->planes.samples,
+            .palettes = r->palettes.samples,
+            .row = r->planes.row,
+        };
+        close_reader(c->guard, r);
     }
-    tit_guard_free(c->guard, r.source.data);
+    if (count > 0U && status == TITELLUS_OK) {
+        b->tints = tit_guard_alloc(c->guard, most, sizeof *b->tints);
+        status = (b->tints == NULL) ? tit_guard_status(c->guard) : TITELLUS_OK;
+    }
     return status;
 }
 
@@ -1022,6 +1182,7 @@ void tit_numbers_store(tit_lane_batch *b, const tit_lane_target *targets) {
     const int32_t *last = NULL; /* the shared palette that the tints are made of; all targets are of one kind */
     for (uint32_t lane = 0; lane < b->count; ++lane) {
         const tit_lane_target *t = &targets[lane];
+        const tit_lane_numbers *n = &b->numbers[lane / LANES];
         if (!b->done[lane]) {
             continue;
         }
@@ -1034,7 +1195,7 @@ void tit_numbers_store(tit_lane_batch *b, const tit_lane_target *targets) {
             continue;
         }
         for (uint32_t y = 0; y < t->part.height; ++y) {
-            const int16_t *from = b->samples + (t->part.top + y) * b->row + (size_t)t->part.left * LANES + lane;
+            const int16_t *from = n->samples + (t->part.top + y) * n->row + (size_t)t->part.left * LANES + lane % LANES;
             if (t->mixed != NULL) {
                 put_row(from, t->part.width, b->tints, 8U, (uint8_t *)(t->mixed + (ptrdiff_t)y * t->mixed_stride));
             } else if (t->pixel_bytes == 4U) {

@@ -112,40 +112,15 @@ TIT_LANE_INLINE void tit_load_slots(const tit_lane_slot *slots, __m256i numbers,
     fields[3] = _mm256_unpackhi_epi64(b, d);
 }
 
-/* Bits from any place on, at least 57 of them, for the first four lanes and for the others. */
-TIT_LANE_INLINE void tit_load_wide(const tit_lane_source *s, __m256i places, __m256i words[2]) {
-    uint32_t at[TIT_LANES] __attribute__((aligned(32)));
-    __m128d pairs[4];
-    tit_spread(at, _mm256_min_epu32(_mm256_srli_epi32(places, 3), s->stops));
-    for (uint32_t i = 0; i < 4U; ++i) {
-        pairs[i] = _mm_loadl_pd(_mm_setzero_pd(), (const double *)(const void *)(s->data + at[2U * i]));
-        pairs[i] = _mm_loadh_pd(pairs[i], (const double *)(const void *)(s->data + at[2U * i + 1U]));
-    }
-    const __m256i shifts = _mm256_and_si256(places, _mm256_set1_epi32(7));
-    const __m256d low = _mm256_insertf128_pd(_mm256_castpd128_pd256(pairs[0]), pairs[1], 1);
-    const __m256d high = _mm256_insertf128_pd(_mm256_castpd128_pd256(pairs[2]), pairs[3], 1);
-    words[0] = _mm256_srlv_epi64(_mm256_castpd_si256(low), _mm256_cvtepu32_epi64(_mm256_castsi256_si128(shifts)));
-    words[1] = _mm256_srlv_epi64(_mm256_castpd_si256(high), _mm256_cvtepu32_epi64(_mm256_extracti128_si256(shifts, 1)));
-}
-
-/* The lower halves of such words, one for each lane. */
-TIT_LANE_INLINE __m256i tit_join_words(const __m256i words[2]) {
-    const __m256 mixed = _mm256_shuffle_ps(_mm256_castsi256_ps(words[0]), _mm256_castsi256_ps(words[1]), 0x88);
-    return _mm256_permute4x64_epi64(_mm256_castps_si256(mixed), 0xD8);
-}
-
 TIT_LANE_INLINE __m256i tit_load_bits(const tit_lane_source *s, __m256i places) {
     const __m256i bytes = _mm256_min_epu32(_mm256_srli_epi32(places, 3), s->stops);
     const __m256i words = tit_look_up(s->data, bytes, 1U);
     return _mm256_srlv_epi32(words, _mm256_and_si256(places, _mm256_set1_epi32(7)));
 }
 
-/*
- * The next number of each lane, in the code whose slots start at codes. Raw bits stand above low_bits others. is_wide
- * is the better way when many numbers have more than a few raw bits.
- */
-TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_state *at, __m256i codes, uint32_t low_bits,
-                                         bool is_wide) {
+/* The next number of each lane, in the code whose slots start at codes. Raw bits stand above low_bits others. */
+TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_state *at, __m256i codes,
+                                         uint32_t low_bits) {
     const __m128i slot_bits = _mm_cvtsi32_si128(TIT_ANS_LOG_SCALE - (int32_t)s->log_alphabet);
     const __m256i within_mask = _mm256_set1_epi32((TIT_ANS_SCALE >> s->log_alphabet) - 1);
     const __m256i place = _mm256_and_si256(at->states, _mm256_set1_epi32(TIT_ANS_SCALE - 1));
@@ -165,26 +140,13 @@ TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_stat
         _mm256_add_epi32(_mm256_mullo_epi32(freq, _mm256_srli_epi32(at->states, TIT_ANS_LOG_SCALE)), offset);
     const __m256i is_low = _mm256_cmpeq_epi32(_mm256_srli_epi32(states, 16), _mm256_setzero_si256());
     const __m256i taken = _mm256_and_si256(is_low, _mm256_set1_epi32(16));
-    __m256i words[2];
-    __m256i bits;
-    if (is_wide) {
-        tit_load_wide(s, at->places, words);
-        bits = tit_join_words(words);
-    } else {
-        bits = tit_load_bits(s, at->places);
-    }
+    __m256i bits = tit_load_bits(s, at->places);
     at->states = _mm256_blendv_epi8(states, _mm256_blend_epi16(bits, _mm256_slli_epi32(states, 16), 0xAA), is_low);
     const __m256i used = _mm256_add_epi32(taken, raw);
-    if (is_wide) {
-        words[0] = _mm256_srlv_epi64(words[0], _mm256_cvtepu32_epi64(_mm256_castsi256_si128(taken)));
-        words[1] = _mm256_srlv_epi64(words[1], _mm256_cvtepu32_epi64(_mm256_extracti128_si256(taken, 1)));
-        bits = tit_join_words(words);
-    } else {
-        const __m256i lacks = _mm256_cmpgt_epi32(used, _mm256_set1_epi32(TIT_LANE_BITS));
-        bits = _mm256_srlv_epi32(bits, taken);
-        if (__builtin_expect(_mm256_testz_si256(lacks, lacks) == 0, 0)) {
-            bits = tit_load_bits(s, _mm256_add_epi32(at->places, taken));
-        }
+    const __m256i lacks = _mm256_cmpgt_epi32(used, _mm256_set1_epi32(TIT_LANE_BITS));
+    bits = _mm256_srlv_epi32(bits, taken);
+    if (__builtin_expect(_mm256_testz_si256(lacks, lacks) == 0, 0)) {
+        bits = tit_load_bits(s, _mm256_add_epi32(at->places, taken));
     }
     at->places = _mm256_add_epi32(at->places, used);
     const __m256i ones = _mm256_set1_epi32(-1);

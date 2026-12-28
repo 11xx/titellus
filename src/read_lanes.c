@@ -459,7 +459,7 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
         _mm256_max_epi32(_mm256_max_epi32(n->size_up, size_right), _mm256_max_epi32(n->size_corner, n->size_left));
     const __m256i leaves = find_leaves(c, error_size, slope, r->before + (size_t)x * kind.lanes, kind.has_before);
     const __m256i codes = _mm256_and_si256(leaves, _mm256_set1_epi32(GRADIENT - 1));
-    const __m256i numbers = tit_next_numbers(&r->source, &r->at, codes, 0U, false);
+    const __m256i numbers = tit_next_numbers(&r->source, &r->at, codes, 0U);
     const __m256i sign = _mm256_sub_epi32(_mm256_setzero_si256(), _mm256_and_si256(numbers, _mm256_set1_epi32(1)));
     const __m256i rest = _mm256_xor_si256(_mm256_srli_epi32(numbers, 1), sign);
 
@@ -764,7 +764,7 @@ uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32
     /* Twice the lanes take little longer than one half, of pairs next to nothing, but they leave less for threads. */
     const uint32_t rounds = tit_divide_up(tit_divide_up(groups, TIT_LANES), threads);
     const uint32_t wide_rounds = tit_divide_up(tit_divide_up(groups, TIT_MOST_LANES), threads);
-    return (plan->pairs != NULL || (plan->numbers == NULL && wide_rounds < rounds)) ? TIT_MOST_LANES : TIT_LANES;
+    return (plan->pairs != NULL || wide_rounds < rounds) ? TIT_MOST_LANES : TIT_LANES;
 }
 
 /* Marks the lanes whose streams fit what they were read as. */
@@ -848,11 +848,13 @@ void tit_lanes_close(tit_guard *guard, tit_lane_batch *batch) {
         tit_guard_free(guard, batch->samples - batch->lanes);
         batch->samples = NULL;
     }
-    if (batch->palettes != NULL) {
-        tit_guard_free(guard, batch->palettes - LANES);
-        batch->palettes = NULL;
+    for (uint32_t i = 0; i < TIT_MOST_LANES / LANES; ++i) {
+        tit_lane_numbers *n = &batch->numbers[i];
+        tit_guard_free(guard, (n->samples != NULL) ? n->samples - LANES : NULL);
+        tit_guard_free(guard, (n->palettes != NULL) ? n->palettes - LANES : NULL);
+        *n = (tit_lane_numbers){0};
     }
-    for (uint32_t i = 0; i < LANES; ++i) {
+    for (uint32_t i = 0; i < TIT_MOST_LANES; ++i) {
         tit_guard_free(guard, batch->colours[i].places);
         batch->colours[i].places = NULL;
     }
