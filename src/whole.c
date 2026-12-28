@@ -80,7 +80,7 @@ static bool add_drawing(whole *w) {
         .frame = {.kind = TIT_FRAME_PICTURE,
                   .width = w->view->width,
                   .height = w->view->height,
-                  .group_dim = TIT_DRAWING_GROUP,
+                  .group_dim = tit_drawing_group_dim(w->view->width, w->view->height),
                   .has_alpha = w->has_alpha},
         .view = w->view,
     };

@@ -30,6 +30,9 @@ enum {
     SAVED_BITS = 10, /* and that each group saves on a colour from there, about */
     WIDE_COLOURS = 1 << 16,
     COUNTED = 1 << 18, /* pixels that are enough to grow the tree from, about */
+    SMALL_GROUP = 128,
+    SMALL_GROUPS_FROM = 1 << 17, /* pixels of a drawing: with fewer, the palettes of more groups cost too much */
+    SMALL_GROUPS_TO = 1 << 21,
 };
 
 /* What a pixel can be written as: its place, or its change from the one to the left or the one above. */
@@ -722,6 +725,11 @@ static bool share_colours(coder *c) {
         c->shared.count = 0;
     }
     return ok;
+}
+
+uint32_t tit_drawing_group_dim(uint32_t width, uint32_t height) {
+    const uint64_t area = (uint64_t)width * height;
+    return (area >= SMALL_GROUPS_FROM && area <= SMALL_GROUPS_TO) ? SMALL_GROUP : TIT_DRAWING_GROUP;
 }
 
 bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing, bool *fits) {

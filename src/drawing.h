@@ -10,8 +10,14 @@
  * palette of its own. A pixel is written as a place in it, in a context that a tree finds from its neighbours.
  */
 enum {
-    TIT_DRAWING_GROUP = 256,
+    TIT_DRAWING_GROUP = 256, /* the largest one that is used */
 };
+
+/*
+ * The best size of groups. In small ones, palettes are smaller, and readers with many lanes and threads have enough of
+ * them; large drawings repeat too much from group to group.
+ */
+uint32_t tit_drawing_group_dim(uint32_t width, uint32_t height);
 
 typedef struct tit_drawing {
     tit_frame frame; /* without its sections */

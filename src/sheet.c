@@ -430,7 +430,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
         .kind = TIT_FRAME_SHEET,
         .width = s->width,
         .height = s->height,
-        .group_dim = (kind == TIT_LETTERS) ? TIT_LETTER_GROUP : TIT_SHEET_GROUP,
+        .group_dim = (kind == TIT_LETTERS) ? TIT_LETTER_GROUP : tit_drawing_group_dim(s->width, s->height),
         .slot = kind,
         .has_alpha = w->has_alpha,
     };

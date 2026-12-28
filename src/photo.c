@@ -9,6 +9,7 @@
 enum {
     WEIGHTED_PIXELS = 1 << 18, /* up to here it takes a few milliseconds at most, and saves a tenth or more */
     SMALL_GROUP = 128,
+    SMALL_GROUPS_PIXELS = 1 << 22, /* up to here large groups are too few for readers with many lanes and threads */
     LARGE_GROUP = 256,
 };
 
@@ -22,7 +23,7 @@ static bool is_weighted(const tit_pixels *pixels) {
 
 uint32_t tit_photo_group_dim(const tit_pixels *pixels) {
     const bool fits = tit_section_count(pixels->width, pixels->height, SMALL_GROUP) <= TIT_MAX_SECTIONS;
-    return (is_weighted(pixels) && fits) ? SMALL_GROUP : LARGE_GROUP;
+    return ((is_weighted(pixels) || area_of(pixels) <= SMALL_GROUPS_PIXELS) && fits) ? SMALL_GROUP : LARGE_GROUP;
 }
 
 static uint64_t size_of(const tit_photo *photo) {

@@ -27,7 +27,7 @@ enum {
 /* Pairs may take this much more room than the other way, and than expected before the other way is asked too. */
 static const double WORTH = 1.025;
 static const double DOUBT = 1.04;
-static const double GROUP_ROOM = 256.0; /* bits of a group that are not expected */
+static const double GROUP_ROOM = 2048.0; /* bits of a group that are not expected */
 
 static_assert(HASH_SIZE >= 2 * TIT_PAIR_OTHERS, "the hash table is never more than half full");
 
