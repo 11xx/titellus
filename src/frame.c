@@ -100,8 +100,19 @@ static void put_fields(tit_bits *out, const tit_frame *f) {
         tit_put(out, 1U, 1U); /* kept as it is coded */
     } else {
         tit_put(out, 0U, 3U); /* one pass, no crop */
-        tit_put(out, 0U, f->has_alpha ? 4U : 2U); /* replaces what is below */
-        tit_put(out, 1U, 1U); /* the last frame */
+        if (f->kind == TIT_FRAME_ON_ALPHA) { /* colours too: readers differ about where alpha alone is added */
+            tit_put(out, 1U | TIT_ALPHA_SLOT << 2U, 4U);
+            tit_put(out, 1U | TIT_ALPHA_SLOT << 2U, 4U);
+        } else {
+            tit_put(out, 0U, f->has_alpha ? 4U : 2U); /* replaces what is below */
+        }
+        if (f->kind == TIT_FRAME_ALPHA) {
+            tit_put(out, 0U, 1U); /* not the last frame */
+            tit_put(out, TIT_ALPHA_SLOT, 2U);
+            tit_put(out, 0U, 1U); /* kept as it is shown */
+        } else {
+            tit_put(out, 1U, 1U);
+        }
     }
     tit_put(out, 0U, 2U); /* no name */
     tit_put(out, 0U, 4U); /* no filters */

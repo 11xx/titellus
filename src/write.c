@@ -2,6 +2,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 
+#include "alpha.h"
 #include "drawing.h"
 #include "ground.h"
 #include "layer.h"
@@ -22,6 +23,9 @@ enum {
     FIRST_THREADS = 4, /* waking more is not worth it for a page with little on it */
     LARGE_PIXELS = 1 << 23, /* enough for all threads whatever is on them */
     FULL_MARKS = 1 << 15, /* on a page that gives all threads something to do */
+    ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
+    ICON_BYTES = 31, /* for 32 pixels that are not ground: letters take fewer */
+    PAGE_BYTES = 2048, /* that a page may take besides */
 };
 
 /* Everything about a picture that the parts of the writer hand to each other. */
@@ -132,12 +136,20 @@ static bool find_words(writer *w) {
     return ok;
 }
 
+enum {
+    PATCHES_JOB, /* and the sheets that they are cut from */
+    LAYER_JOB,
+    ALPHA_JOB,
+    JOBS,
+};
+
 /* What a picture with words is put together from. */
 typedef struct picture_work {
     writer *w;
     tit_file sheets;
     tit_bits patches;
     tit_indexed_code layer;
+    tit_indexed_code alpha;
     bool has_alpha;
 } picture_work;
 
@@ -146,15 +158,17 @@ static void do_job(void *context, uint32_t worker, uint32_t index) {
     writer *w = p->w;
     (void)worker;
     bool ok = true;
-    if (index == 0U) {
+    if (index == PATCHES_JOB) {
         tit_matcher *m = tit_find_pieces(&w->matches, w->pool, &w->words, &w->regions);
         ok = m != NULL;
         if (ok && w->matches.piece_count > 0U) {
             ok = tit_add_sheets(&p->sheets, &p->patches, w->pool, &w->words, &w->matches, m, p->has_alpha);
         }
         tit_free_matcher(m);
-    } else {
+    } else if (index == LAYER_JOB) {
         ok = tit_code_layer(&p->layer, w->pool, &w->view, w->bands, w->band_count, &w->words, p->has_alpha);
+    } else if (p->has_alpha) {
+        ok = tit_code_alpha(&p->alpha, w->pool, &w->view);
     }
     if (!ok) {
         atomic_store(&w->failed, true);
@@ -168,22 +182,79 @@ static bool has_few_patches(const writer *w) {
            w->matches.place_count <= MAX_PLACES;
 }
 
+/* The whole picture in one frame. Without a region that is sorted already, or with alpha, this sorts it. */
+static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool has_alpha) {
+    tit_region all = {.width = w->view.width, .height = w->view.height};
+    w->view.ignored = has_alpha ? 0U : w->view.ignored;
+    if (sorted != NULL && !has_alpha) {
+        all = *sorted;
+    } else if (!tit_sort_region(&all, &w->view)) {
+        return false;
+    }
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
+}
+
+static size_t size_of(const tit_file *file) {
+    size_t size = 0;
+    for (uint32_t i = 0; i < file->count; ++i) {
+        size += file->parts[i].size;
+    }
+    return size;
+}
+
+/* How many pixels of a region are not opaque. */
+static uint64_t count_clear(const tit_view *v, const tit_region *r) {
+    uint64_t count = 0;
+    for (uint32_t y = r->y; y < r->y + r->height; ++y) {
+        const uint8_t *alpha = v->pixels + y * v->stride + (size_t)r->x * v->bytes + 3U;
+        for (uint32_t x = 0; x < r->width; ++x) {
+            count += (alpha[(size_t)x * v->bytes] != UINT8_MAX) ? 1U : 0U;
+        }
+    }
+    return count;
+}
+
+/*
+ * Whether what stands on the ground is more likely an icon than letters, smooth and different everywhere, by the size
+ * of the page that was made of it. A photograph on a page may be so too, but is opaque.
+ */
+static bool is_like_icon(const writer *w, uint64_t size) {
+    uint64_t ground = 0;
+    uint64_t in_regions = 0;
+    uint64_t clear = 0;
+    for (size_t i = 0; i < w->maps.words * w->maps.height; ++i) {
+        ground += (uint64_t)__builtin_popcountll(w->maps.ground[i]);
+    }
+    for (uint32_t i = 0; i < w->regions.count; ++i) {
+        in_regions += (uint64_t)w->regions.items[i].width * w->regions.items[i].height;
+        clear += count_clear(&w->view, &w->regions.items[i]);
+    }
+    const uint64_t marks = w->maps.words * 64U * w->maps.height - ground; /* what lies behind the rows is ground */
+    const bool is_costly = size > marks / 32U * ICON_BYTES + PAGE_BYTES;
+    return clear > in_regions / 8U || (is_costly && in_regions <= marks / 2U);
+}
+
 static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     picture_work p = {.w = w, .has_alpha = has_alpha};
     bool ok = find_words(w);
     if (ok && !w->words.is_tangled) {
-        tit_pool_run(w->pool, 2U, do_job, &p);
+        tit_pool_run(w->pool, JOBS, do_job, &p);
         ok = !atomic_load(&w->failed);
     }
-    if (ok && (w->words.is_tangled || !p.layer.fits || p.sheets.is_refused || !has_few_patches(w))) {
-        tit_region all = {.width = w->view.width, .height = w->view.height};
-        return tit_sort_region(&all, &w->view) && tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
-    }
     p.sheets.is_wide = p.sheets.is_wide || p.layer.is_wide;
+    if (ok && (w->words.is_tangled || !p.layer.fits || p.sheets.is_refused || !has_few_patches(w))) {
+        return put_whole(w, file, NULL, has_alpha);
+    }
+    ok = ok && (!has_alpha || tit_add_indexed(&p.sheets, &p.alpha, NULL));
     tit_count_frame(&p.sheets, w->view.width, w->view.height);
     ok = ok && tit_put_file_header(&w->front, w->view.width, w->view.height, has_alpha, &p.sheets) &&
          tit_add_bits(file, &w->front) && tit_add_parts(file, p.sheets.parts, p.sheets.count) &&
          tit_add_indexed(file, &p.layer, (w->matches.place_count > 0U) ? &p.patches : NULL);
+    if (ok && has_alpha && is_like_icon(w, size_of(file))) {
+        tit_file whole = {0};
+        ok = put_whole(w, &whole, NULL, true);
+        *file = (ok && size_of(&whole) < size_of(file)) ? whole : *file;
+    }
     return ok;
 }
 
@@ -208,25 +279,27 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
         tit_pool_widen(w->pool);
     }
     const bool translucent = has_alpha && !tit_is_opaque(w->pool, v);
-    w->view.ignored = translucent ? 0U : 0xFF000000U;
-    tit_region all = {.width = v->width, .height = v->height};
+    if (translucent && (uint64_t)v->width * v->height <= ICON_PIXELS) {
+        return put_whole(w, file, NULL, true);
+    }
+    w->view.ignored = 0xFF000000U; /* alpha is written apart from the page */
     bool is_photo = false;
-    if (translucent ? !tit_sort_region(&all, v) : !tit_is_all_photo(v, &is_photo)) {
+    if (!tit_is_all_photo(v, &is_photo)) {
         return false;
     }
-    if (translucent || is_photo) {
-        all.map_cost = is_photo ? FLT_MAX : all.map_cost;
+    if (is_photo) {
+        const tit_region all = {.width = v->width, .height = v->height, .map_cost = FLT_MAX};
         tit_pool_widen(w->pool);
-        return tit_add_whole(file, w->pool, v, &all, translucent);
+        return put_whole(w, file, &all, translucent);
     }
     if (!prepare(w)) {
         return false;
     }
     const tit_region *r = w->regions.items;
     if (w->regions.count == 1U && r->width == v->width && r->height == v->height) {
-        return tit_add_whole(file, w->pool, v, r, false);
+        return put_whole(w, file, r, translucent);
     }
-    return put_picture(w, file, false);
+    return put_picture(w, file, translucent);
 }
 
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,

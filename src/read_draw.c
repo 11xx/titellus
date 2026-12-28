@@ -567,6 +567,8 @@ typedef struct direct_job {
     tit_drawing *drawing;
     const need *needs;
     const tit_direct *direct;
+    const tit_direct *below; /* what is added to each group, or null */
+    int32_t base; /* the frame of that, even if none of it is seen, or TIT_NO_FRAME */
     batch *batches;
     uint32_t count;
     tit_direct_group *groups; /* those of the last frame that are drawn before their patches, or null */
@@ -659,6 +661,19 @@ static titellus_status share_batches(direct_job *job) {
     return status;
 }
 
+/* Adds what the frame below a page holds. */
+static titellus_status add_below(direct_job *job, uint32_t group, tit_area part) {
+    tit_direct_group g;
+    bool done = false;
+    titellus_status status = tit_direct_open_group(job->below, group, part, &g);
+    if (status == TITELLUS_OK) {
+        status = tit_direct_draw(&g, false, &done);
+        job->failed = job->failed || !done;
+    }
+    tit_direct_close_group(&g);
+    return status;
+}
+
 static titellus_status draw_page_group(direct_job *job, uint32_t group, tit_area part) {
     bool done;
     if (job->groups != NULL) {
@@ -699,6 +714,9 @@ static void draw_batch(void *context, uint32_t worker, uint32_t index) {
         }
         status = (frame->lanes != NULL) ? tit_direct_draw_photo(job->direct, b->groups, parts, b->count)
                                         : draw_page_group(job, b->groups[0], parts[0]);
+        if (status == TITELLUS_OK && job->below != NULL) {
+            status = add_below(job, b->groups[0], parts[0]);
+        }
     }
     if (status != TITELLUS_OK) {
         tit_guard_fail(d->context.guard, status);
@@ -748,7 +766,7 @@ static titellus_status open_sheets(const direct_job *job, size_t *groups) {
     tit_drawing *d = job->drawing;
     for (uint32_t i = 0; i < d->count; ++i) {
         tit_read_frame *frame = &d->frames[i];
-        if (!job->needs[i].used) {
+        if (!job->needs[i].used || (int32_t)i == job->base) {
             continue;
         }
         *groups += job->needs[i].count;
@@ -781,7 +799,7 @@ static titellus_status draw_batches(direct_job *job) {
         return tit_guard_status(guard);
     }
     for (uint32_t i = 0; i <= last; ++i) {
-        if (job->needs[i].used) {
+        if (job->needs[i].used && (int32_t)i != job->base) {
             list_batches(job, i);
         }
     }
@@ -805,32 +823,70 @@ static titellus_status draw_batches(direct_job *job) {
     return status;
 }
 
+/* The frame that the last one is added to as it is, or TIT_NO_FRAME when it is made in another way. */
+static int32_t find_base(const tit_drawing *d) {
+    const tit_read_frame *last = &d->frames[d->count - 1U];
+    const tit_frame_header *f = &last->header;
+    const tit_plane_kinds *k = &d->context.kinds;
+    if (!f->covers || f->blends == NULL) {
+        return TIT_NO_FRAME;
+    }
+    const int32_t index = last->slots[f->blends[0].source];
+    for (uint32_t i = 0; i < tit_plane_count(k); ++i) {
+        if (blend_mode(f, k, i) != TIT_BLEND_ADD || blend_source(last, k, i) != index) {
+            return TIT_NO_FRAME;
+        }
+    }
+    if (index == TIT_NO_FRAME) {
+        return TIT_NO_FRAME;
+    }
+    const tit_read_frame *base = &d->frames[index];
+    const tit_frame_header *b = &base->header;
+    const bool same_place = b->left == f->left && b->top == f->top && b->width == f->width && b->height == f->height;
+    const bool is_plain = !b->keeps_itself && base->patches.count == 0U && base->kept == NULL && hides_all(b, k);
+    return (same_place && is_plain && b->group_dim == f->group_dim) ? index : TIT_NO_FRAME;
+}
+
 /* Whether the last frame can go the short way, with all that it takes patches from. */
-static bool are_sheets_plain(const tit_drawing *d, const need *needs) {
+static bool are_sheets_plain(const tit_drawing *d, const need *needs, int32_t base) {
     for (uint32_t i = 0; i + 1U < d->count; ++i) {
         const tit_read_frame *frame = &d->frames[i];
-        if (needs[i].used && (!frame->header.keeps_itself || frame->patches.count > 0U || frame->kept != NULL)) {
+        if (needs[i].used && (int32_t)i != base &&
+            (!frame->header.keeps_itself || frame->patches.count > 0U || frame->kept != NULL)) {
             return false;
         }
     }
-    return hides_all(&d->frames[d->count - 1U].header, &d->context.kinds);
+    return base != TIT_NO_FRAME || hides_all(&d->frames[d->count - 1U].header, &d->context.kinds);
 }
 
 /* done stays false when all has to be drawn the general way. */
 static titellus_status draw_shortly(tit_drawing *d, const need *needs, const tit_output *output, bool *done) {
     *done = false;
-    if (!are_sheets_plain(d, needs)) {
+    const int32_t base = find_base(d);
+    if (!are_sheets_plain(d, needs, base)) {
         return TITELLUS_OK;
     }
     tit_direct direct = {0};
-    titellus_status status = tit_direct_open(&d->context, d->frames, d->count - 1U, output, &direct);
-    if (status == TITELLUS_OK && direct.usable) {
-        direct_job job = {.drawing = d, .needs = needs, .direct = &direct};
+    tit_direct below = {.usable = true};
+    titellus_status status = tit_direct_open(&d->context, d->frames, d->count - 1U, output, false, &direct);
+    if (status == TITELLUS_OK && base != TIT_NO_FRAME) {
+        status = tit_direct_open(&d->context, d->frames, (uint32_t)base, output, true, &below);
+        below.usable = below.usable && d->frames[d->count - 1U].lanes == NULL;
+    }
+    if (status == TITELLUS_OK && direct.usable && below.usable) {
+        direct_job job = {
+            .drawing = d,
+            .needs = needs,
+            .direct = &direct,
+            .base = base,
+            .below = below.is_seen ? &below : NULL,
+        };
         status = draw_batches(&job);
         tit_guard_free(d->context.guard, job.batches);
         *done = !job.failed;
     }
     tit_direct_close(&direct);
+    tit_direct_close(&below);
     return status;
 }
 

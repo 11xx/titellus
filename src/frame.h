@@ -13,10 +13,13 @@ enum {
     TIT_MIN_GROUP_DIM = 128,
     TIT_MAX_GROUP_DIM = 1024,
     TIT_MAX_SECTIONS = 65536, /* libjxl opens no frame with more */
+    TIT_ALPHA_SLOT = 3, /* the one that no sheet is kept in */
 };
 
 typedef enum tit_frame_kind {
     TIT_FRAME_PICTURE, /* the last frame, as large as the picture */
+    TIT_FRAME_ON_ALPHA, /* the same, but added to a black one before it that has the alpha */
+    TIT_FRAME_ALPHA, /* that frame, as large as the picture */
     TIT_FRAME_SHEET, /* never shown: patches of later frames are cut from it */
 } tit_frame_kind;
 

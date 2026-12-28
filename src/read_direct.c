@@ -20,15 +20,18 @@ static void order_planes(const tit_plane_kinds *k, const tit_output *o, int32_t 
     planes[3] = o->alpha;
 }
 
-static bool is_simple(uint8_t mode) {
-    return mode == TIT_BLEND_REPLACE || mode == TIT_BLEND_ADD || mode == TIT_BLEND_KEEP;
+/* Nothing may be replaced where the frame is to be added to another, as that is done first. */
+static bool is_simple(uint8_t mode, bool may_replace) {
+    return (mode == TIT_BLEND_REPLACE && may_replace) || mode == TIT_BLEND_ADD || mode == TIT_BLEND_KEEP;
 }
 
 /* Only planes that are seen matter, since simple modes mix each plane with itself alone. */
-static bool are_patches_simple(const tit_plane_kinds *k, const tit_patches *p, int32_t alpha) {
+static bool are_patches_simple(const tit_plane_kinds *k, const tit_read_frame *frame, int32_t alpha) {
+    const tit_patches *p = &frame->patches;
+    const bool may_replace = frame->header.blends == NULL || frame->header.blends[0].mode == TIT_BLEND_REPLACE;
     for (uint32_t i = 0; i < p->blend_count; i += k->extras + 1U) {
-        if (!is_simple(p->blends[i].mode) ||
-            (alpha != TIT_NO_ALPHA && !is_simple(p->blends[i + (uint32_t)alpha - k->colours + 1U].mode))) {
+        if (!is_simple(p->blends[i].mode, may_replace) ||
+            (alpha != TIT_NO_ALPHA && !is_simple(p->blends[i + (uint32_t)alpha - k->colours + 1U].mode, may_replace))) {
             return false;
         }
     }
@@ -42,11 +45,13 @@ static bool fill_colours(tit_direct *d) {
         uint8_t pixel[LANES];
         for (uint32_t k = 0; k < LANES; ++k) {
             const int32_t plane = d->planes[k];
-            const int32_t v = (plane == TIT_NO_ALPHA) ? 255 : palette->data[(size_t)plane * palette->stride + i];
+            const int32_t none = d->is_added ? 0 : 255;
+            const int32_t v = (plane == TIT_NO_ALPHA) ? none : palette->data[(size_t)plane * palette->stride + i];
             if (v < 0 || v > 255) {
                 return false;
             }
             pixel[k] = (uint8_t)v;
+            d->is_seen = d->is_seen || v != 0;
         }
         memcpy(&d->colours[i], pixel, sizeof pixel);
     }
@@ -60,16 +65,23 @@ static bool is_plain(const tit_output *o) {
            o->step_x == (ptrdiff_t)tit_layout_bytes(o->layout);
 }
 
-titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame *frames, uint32_t last,
-                                const tit_output *output, tit_direct *direct) {
-    tit_direct d = {.context = context, .frames = frames, .frame = &frames[last], .output = output};
+titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame *frames, uint32_t index,
+                                const tit_output *output, bool is_added, tit_direct *direct) {
+    tit_direct d = {
+        .context = context,
+        .frames = frames,
+        .frame = &frames[index],
+        .output = output,
+        .is_added = is_added,
+        .is_seen = !is_added,
+    };
     const tit_plane_kinds *k = &context->kinds;
     order_planes(k, output, d.planes);
     d.has_avx2 = tit_cpu_has_avx2();
-    if (is_plain(output) && d.frame->lanes != NULL && d.frame->patches.count == 0U) {
+    if (is_plain(output) && d.frame->lanes != NULL && d.frame->patches.count == 0U && !is_added) {
         d.usable = true;
     } else if (is_plain(output) && tit_frame_is_indexed(context, d.frame) &&
-               are_patches_simple(k, &d.frame->patches, output->alpha)) {
+               are_patches_simple(k, d.frame, output->alpha)) {
         d.count = d.frame->shared.planes[0].width;
         d.colours = tit_guard_alloc(context->guard, (size_t)d.count + 1U, sizeof *d.colours);
         if (d.colours == NULL) {
@@ -289,6 +301,42 @@ static bool renew_pixels(tit_direct_group *w, const int32_t *numbers) {
     return put_colours(d, numbers, width, to);
 }
 
+/* Adds the pixels of a row to those that are there. False when a sum lies outside of what 8 bits show. */
+static bool add_bytes(const uint8_t *from, size_t count, uint8_t *to) {
+    uint32_t outside = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const uint32_t sum = (uint32_t)to[i] + from[i];
+        outside |= sum;
+        to[i] = (uint8_t)(sum & UINT8_MAX);
+    }
+    return outside <= UINT8_MAX;
+}
+
+#if TIT_X86
+TIT_AVX2 static bool add_bytes_avx2(const uint8_t *from, size_t count, uint8_t *to) {
+    __m256i cut = _mm256_setzero_si256();
+    size_t i = 0;
+    for (; i + sizeof cut <= count; i += sizeof cut) {
+        const __m256i old = _mm256_loadu_si256((const __m256i *)(const void *)(to + i));
+        const __m256i more = _mm256_loadu_si256((const __m256i *)(const void *)(from + i));
+        const __m256i sum = _mm256_add_epi8(old, more);
+        cut = _mm256_or_si256(cut, _mm256_xor_si256(sum, _mm256_adds_epu8(old, more)));
+        _mm256_storeu_si256((__m256i *)(void *)(to + i), sum);
+    }
+    return add_bytes(from + i, count - i, to + i) && _mm256_testz_si256(cut, cut) != 0;
+}
+#endif
+
+static bool add_row(const tit_direct *d, const uint8_t *from, size_t count, uint8_t *to) {
+#if TIT_X86
+    if (d->has_avx2) {
+        return add_bytes_avx2(from, count, to);
+    }
+#endif
+    (void)d;
+    return add_bytes(from, count, to);
+}
+
 static void take_row(void *context, uint32_t y, const int32_t *row, uint32_t from, uint32_t to) {
     tit_direct_group *w = context;
     const tit_direct *d = w->direct;
@@ -306,7 +354,13 @@ static void take_row(void *context, uint32_t y, const int32_t *row, uint32_t fro
     if (w->from < w->to) {
         w->fits = renew_pixels(w, row + left);
     }
-    memcpy(w->origin + (ptrdiff_t)at * d->output->step_y, w->pixels, (size_t)w->part.width * (size_t)d->output->step_x);
+    uint8_t *place = w->origin + (ptrdiff_t)at * d->output->step_y;
+    const size_t bytes = (size_t)w->part.width * (size_t)d->output->step_x;
+    if (d->is_added) {
+        w->fits = add_row(d, w->pixels, bytes, place) && w->fits;
+        return;
+    }
+    memcpy(place, w->pixels, bytes);
     if (w->puts_patches && ((at + 1U) % TIT_DIRECT_BAND == 0U || at + 1U == w->part.height)) {
         w->fits = w->fits && tit_direct_put_patches(w, at / TIT_DIRECT_BAND);
     }

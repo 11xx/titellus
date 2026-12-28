@@ -142,6 +142,27 @@ static void fill(page *p, box b, filling kind) {
     }
 }
 
+/* Puts the picture on a clear ground: a soft shadow around it, which ends its rows and columns, and round corners. */
+static void add_shadow(page *p) {
+    const titellus_picture *v = &p->picture;
+    const uint32_t margin = 1U + below(p, 60U);
+    const uint32_t radius = below(p, 20U);
+    const uint32_t shade = below(p, 256U);
+    for (uint32_t y = 0; y < v->height; ++y) {
+        const uint32_t to_row = (y < v->height - 1U - y) ? y : v->height - 1U - y;
+        for (uint32_t x = 0; x < v->width; ++x) {
+            const uint32_t to_column = (x < v->width - 1U - x) ? x : v->width - 1U - x;
+            const uint32_t near = (to_row < to_column) ? to_row : to_column;
+            const uint32_t both = to_row + to_column;
+            if (near < margin) {
+                set(p, x, y, near * shade / margin << 24U);
+            } else if (both < 2U * margin + radius) {
+                set(p, x, y, (p->ground & 0xFFFFFFU) | (both - 2U * margin) * 255U / radius << 24U);
+            }
+        }
+    }
+}
+
 static uint32_t any_side(page *p, uint32_t most) {
     static const uint32_t edges[] = {1U, 2U, 63U, 64U, 65U, 127U, 128U, 129U, 255U, 256U, 257U, 1023U, 1024U, 1025U};
     const uint32_t side = (below(p, 3U) == 0U) ? edges[below(p, sizeof edges / sizeof *edges)] : 1U + below(p, most);
@@ -201,6 +222,9 @@ titellus_picture draw_page(uint32_t seed, uint32_t most_side) {
         } else {
             fill(p, any_box(p, (below(p, 3U) == 0U) ? most_side : 200U), (filling)below(p, FILLINGS));
         }
+    }
+    if ((v->layout == TITELLUS_RGBA || v->layout == TITELLUS_BGRA) && below(p, 3U) == 0U) {
+        add_shadow(p);
     }
     return close_page(p);
 }

@@ -20,11 +20,13 @@ typedef struct tit_direct {
     uint32_t count;
     int32_t planes[4]; /* what stands in each byte of a pixel, or TIT_NO_ALPHA */
     bool has_avx2;
+    bool is_added; /* to pixels that are there */
+    bool is_seen; /* false when all its colours are zero, and it is added */
 } tit_direct;
 
-/* Whether the last frame can go this way is told by usable. */
-titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame *frames, uint32_t last,
-                                const tit_output *output, tit_direct *direct);
+/* Whether the frame can go this way is told by usable. */
+titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame *frames, uint32_t index,
+                                const tit_output *output, bool is_added, tit_direct *direct);
 void tit_direct_close(tit_direct *direct);
 
 enum {
