@@ -11,10 +11,13 @@ VERSION := $(shell cat VERSION)
 
 IS_CLANG := $(findstring clang,$(shell $(CC) --version 2>/dev/null | head -n 1))
 STRICT = -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes -Wmissing-prototypes \
-         -Wmissing-variable-declarations -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
+         -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
 ifneq ($(IS_CLANG),)
 STRICT += -Wcomma
 endif
+# GCC knows this one from version 14 on.
+STRICT += $(shell $(CC) -Werror -Wmissing-variable-declarations -E -x c /dev/null >/dev/null 2>&1 && \
+                  echo -Wmissing-variable-declarations)
 FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
 
 SOURCES = $(wildcard src/*.c)
