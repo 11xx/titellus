@@ -1,0 +1,205 @@
+/* Turns PNG pictures into JPEG XL files and back. libpng is for this tool alone; the library does not need it. */
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "png_file.h"
+#include "titellus.h"
+
+enum {
+    USAGE = 2,
+};
+
+typedef struct buffer {
+    uint8_t *data;
+    size_t size;
+} buffer;
+
+typedef struct arguments {
+    const char *command;
+    const char *from;
+    const char *to;
+    titellus_options options;
+    titellus_rectangle part; /* without a width for all of the picture */
+} arguments;
+
+static int complain(const char *what, const char *why) {
+    (void)fprintf(stderr, "titellus: %s: %s\n", what, why);
+    return 1;
+}
+
+static int print_usage(void) {
+    (void)fputs("usage: titellus write [-j threads] picture.png file.jxl\n"
+                "       titellus read [-j threads] [-r left,top,width,height] file.jxl picture.png\n"
+                "       titellus info file.jxl\n",
+                stderr);
+    return USAGE;
+}
+
+static bool load_file(const char *path, buffer *out) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return false;
+    }
+    size_t capacity = 0;
+    size_t got = 0;
+    do {
+        capacity = (capacity == 0U) ? 1U << 16U : capacity * 2U;
+        uint8_t *grown = realloc(out->data, capacity);
+        if (grown == NULL) {
+            (void)fclose(f);
+            return false;
+        }
+        out->data = grown;
+        got = fread(out->data + out->size, 1, capacity - out->size, f);
+        out->size += got;
+    } while (got > 0U);
+    const bool ok = ferror(f) == 0;
+    return fclose(f) == 0 && ok;
+}
+
+static bool save_file(const char *path, const uint8_t *data, size_t size) {
+    FILE *f = fopen(path, "wb");
+    if (f == NULL) {
+        return false;
+    }
+    const bool ok = fwrite(data, 1, size, f) == size;
+    return fclose(f) == 0 && ok;
+}
+
+static int write_jxl(const arguments *a) {
+    titellus_picture picture = {0};
+    uint8_t *pixels = NULL;
+    const char *error = load_png(a->from, &picture, &pixels);
+    if (error != NULL) {
+        return complain(a->from, error);
+    }
+    buffer file = {0};
+    const titellus_status status = titellus_write(&picture, &a->options, &file.data, &file.size);
+    free(pixels);
+    if (status != TITELLUS_OK) {
+        return complain(a->from, titellus_status_text(status));
+    }
+    const bool saved = save_file(a->to, file.data, file.size);
+    titellus_free(file.data);
+    return saved ? 0 : complain(a->to, "cannot be written");
+}
+
+/* Reads the part that was asked for, or everything. */
+static titellus_status read_pixels(const arguments *a, const buffer *file, titellus_rectangle part,
+                                   titellus_layout layout, uint8_t *pixels, size_t stride) {
+    if (a->part.width == 0U) {
+        return titellus_read(file->data, file->size, &a->options, layout, pixels, stride);
+    }
+    titellus_reader *reader = NULL;
+    titellus_status status = titellus_reader_open(file->data, file->size, &a->options, &reader);
+    if (status == TITELLUS_OK) {
+        status = titellus_reader_read(reader, part, layout, pixels, stride);
+    }
+    titellus_reader_close(reader);
+    return status;
+}
+
+static int read_jxl(const arguments *a, const buffer *file, const titellus_info *info) {
+    const titellus_rectangle all = {.width = info->width, .height = info->height};
+    const titellus_rectangle part = (a->part.width != 0U) ? a->part : all;
+    if (part.left > info->width || part.width > info->width - part.left || part.top > info->height ||
+        part.height > info->height - part.top) {
+        return complain(a->from, "does not reach that far");
+    }
+    const size_t bytes = info->has_alpha ? 4U : 3U;
+    const size_t stride = part.width * bytes;
+    uint8_t *pixels = (part.height <= SIZE_MAX / stride) ? malloc(stride * part.height) : NULL;
+    if (pixels == NULL) {
+        return complain(a->from, "is too large");
+    }
+    const titellus_picture picture = {
+        .pixels = pixels,
+        .stride = stride,
+        .width = part.width,
+        .height = part.height,
+        .layout = info->has_alpha ? TITELLUS_RGBA : TITELLUS_RGB,
+    };
+    int result = 0;
+    const titellus_status status = read_pixels(a, file, part, picture.layout, pixels, stride);
+    if (status != TITELLUS_OK) {
+        result = complain(a->from, titellus_status_text(status));
+    } else {
+        const char *error = save_png(a->to, &picture);
+        result = (error != NULL) ? complain(a->to, error) : 0;
+    }
+    free(pixels);
+    return result;
+}
+
+static int use_jxl(const arguments *a) {
+    buffer file = {0};
+    titellus_info info;
+    int result = 0;
+    if (!load_file(a->from, &file)) {
+        result = complain(a->from, "cannot be read");
+    } else {
+        const titellus_status status = titellus_read_info(file.data, file.size, &info);
+        if (status != TITELLUS_OK) {
+            result = complain(a->from, titellus_status_text(status));
+        } else if (strcmp(a->command, "info") == 0) {
+            (void)printf("%ux%u%s%s%s\n", info.width, info.height, info.has_alpha ? ", alpha" : "",
+                         info.has_other_colours ? ", colours other than sRGB" : "",
+                         info.can_read ? "" : ", not supported");
+        } else {
+            result = read_jxl(a, &file, &info);
+        }
+    }
+    free(file.data);
+    return result;
+}
+
+/* A number up to the next comma or the end; moves on behind it. */
+static bool parse_number(const char **text, uint32_t *value) {
+    char *end = NULL;
+    if (**text < '0' || **text > '9') {
+        return false;
+    }
+    const unsigned long v = strtoul(*text, &end, 10);
+    *value = (uint32_t)v;
+    *text = (*end == ',') ? end + 1 : end;
+    return v <= UINT32_MAX && (*end == ',' || *end == '\0');
+}
+
+static bool parse(int argc, char **argv, arguments *a) {
+    if (argc < 2) {
+        return false;
+    }
+    a->command = argv[1];
+    int i = 2;
+    for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
+        const char *value = argv[i + 1];
+        bool ok = false;
+        if (strcmp(argv[i], "-j") == 0) {
+            ok = parse_number(&value, &a->options.threads);
+        } else if (strcmp(argv[i], "-r") == 0 && strcmp(a->command, "read") == 0) {
+            ok = parse_number(&value, &a->part.left) && parse_number(&value, &a->part.top) &&
+                 parse_number(&value, &a->part.width) && parse_number(&value, &a->part.height) && a->part.width > 0U &&
+                 a->part.height > 0U;
+        }
+        if (!ok || *value != '\0') {
+            return false;
+        }
+    }
+    const bool is_info = strcmp(a->command, "info") == 0;
+    if (argc - i != (is_info ? 1 : 2)) {
+        return false;
+    }
+    a->from = argv[i];
+    a->to = is_info ? NULL : argv[i + 1];
+    return is_info || strcmp(a->command, "write") == 0 || strcmp(a->command, "read") == 0;
+}
+
+int main(int argc, char **argv) {
+    arguments a = {0};
+    if (!parse(argc, argv, &a)) {
+        return print_usage();
+    }
+    return (strcmp(a.command, "write") == 0) ? write_jxl(&a) : use_jxl(&a);
+}
