@@ -674,7 +674,12 @@ TIT_AVX2 static void find_before(const tit_lane_channel *c, const int16_t *row, 
 /* These are compiled for each kind of row, so that the many steps in between ask for nothing. */
 TIT_AVX2 static __attribute__((noinline)) void read_top_row(reader *r, const tit_lane_channel *c, step_rows rows,
                                                             uint32_t narrowest, uint32_t widest, uint32_t lanes) {
-    read_row(r, c, rows, narrowest, widest, (row_kind){.lanes = lanes, .is_top = true, .has_before = true});
+    if (lanes == LANES) {
+        read_row(r, c, rows, narrowest, widest, (row_kind){.lanes = LANES, .is_top = true, .has_before = true});
+    } else {
+        read_row(r, c, rows, narrowest, widest,
+                 (row_kind){.lanes = TIT_MOST_LANES, .is_top = true, .has_before = true});
+    }
 }
 
 TIT_AVX2 static __attribute__((noinline)) void read_row_alone(reader *r, const tit_lane_channel *c, step_rows rows,
