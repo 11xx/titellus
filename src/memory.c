@@ -18,7 +18,7 @@ enum {
 
 #define NO_CLASS UINT32_MAX /* of a block that comes from malloc */
 
-/* Large enough that calloc gets it from the system, which hands out zeros without touching them. */
+/* Large enough that calloc gets it from the system, which hands out zeros without touching them. Limits lower it. */
 static const size_t RESERVATION = (size_t)1 << 27U;
 
 /* Tools that watch each block for reads and writes beside it need blocks that come from malloc one by one. */
@@ -62,7 +62,7 @@ struct tit_heap {
     _Atomic bool is_stopped;
     block *watched;
     reservation *reservations; /* the one in use first */
-    size_t left; /* bytes that may still be reserved */
+    size_t left; /* bytes that may still be taken from the system */
     bool is_limited;
     tit_heap_worker workers[];
 };
@@ -124,12 +124,14 @@ static uint32_t class_of(size_t *size) {
 /* Takes whole pages, which have never been used and are all zeros, from the reservation. The lock is held. */
 static uint8_t *reserve(tit_heap *heap, size_t size) {
     size = (size + PAGE - 1U) & ~((size_t)PAGE - 1U);
-    if (size > heap->left) {
-        return NULL;
-    }
     reservation *r = heap->reservations;
     if (r == NULL || r->size - r->used < size) {
-        const size_t larger = (size > RESERVATION - 2U * PAGE) ? size + 2U * PAGE : RESERVATION;
+        const size_t least = size + 2U * PAGE; /* with what the header and the start of a page may take */
+        size_t larger = (least > RESERVATION) ? least : RESERVATION;
+        larger = (larger > heap->left) ? heap->left : larger;
+        if (larger < least) {
+            return NULL;
+        }
         r = calloc(1, larger);
         if (r == NULL) {
             return NULL;
@@ -139,10 +141,10 @@ static uint8_t *reserve(tit_heap *heap, size_t size) {
         r->used += (r->used < UNIT) ? PAGE : 0U;
         r->next = heap->reservations;
         heap->reservations = r;
+        heap->left -= heap->is_limited ? larger : 0U;
     }
     uint8_t *memory = (uint8_t *)r + r->used;
     r->used += size;
-    heap->left -= heap->is_limited ? size : 0U;
     return memory;
 }
 

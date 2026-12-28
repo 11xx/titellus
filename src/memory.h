@@ -14,7 +14,10 @@ typedef struct tit_heap_worker tit_heap_worker;
 
 #define TIT_HEAP_UNLIMITED SIZE_MAX
 
-/* most is how many bytes the heap may use. Beyond that it takes blocks from malloc, which have to be dropped each. */
+/*
+ * most is how many bytes the heap may take from the system, used or not. Beyond that it takes blocks from malloc, which
+ * have to be dropped each.
+ */
 tit_heap *tit_heap_open(uint32_t threads, size_t most);
 void tit_heap_close(tit_heap *heap);
 
