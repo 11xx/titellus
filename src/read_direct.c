@@ -20,7 +20,7 @@ static void order_planes(const tit_plane_kinds *k, const tit_output *o, int32_t 
     planes[3] = o->alpha;
 }
 
-/* Nothing may be replaced where the frame is to be added to another, as that is done first. */
+/* Nothing may be replaced where the frame is added to another one: with several threads that may be done first. */
 static bool is_simple(uint8_t mode, bool may_replace) {
     return (mode == TIT_BLEND_REPLACE && may_replace) || mode == TIT_BLEND_ADD || mode == TIT_BLEND_KEEP;
 }
@@ -58,7 +58,7 @@ static bool fill_colours(tit_direct *d) {
     return true;
 }
 
-/* Turned pictures, those of fewer bits, and those with fractions in their patches go the general way. */
+/* Rows that lie in memory from left to right, of 8 bits a sample. Others go the general way. */
 static bool is_plain(const tit_output *o) {
     return o->colour_scale == 1 && (o->alpha == TIT_NO_ALPHA || o->alpha_scale == 1) &&
            o->step_x == (ptrdiff_t)tit_layout_bytes(o->layout);
