@@ -22,6 +22,7 @@ typedef struct arguments {
     const char *to;
     titellus_options options;
     titellus_rectangle part; /* without a width for all of the picture */
+    bool any_colours; /* take them for sRGB whatever the file says */
 } arguments;
 
 static int complain(const char *what, const char *why) {
@@ -30,9 +31,10 @@ static int complain(const char *what, const char *why) {
 }
 
 static int print_usage(void) {
-    (void)fputs("usage: titellus write [-j threads] picture.png file.jxl\n"
-                "       titellus read [-j threads] [-r left,top,width,height] file.jxl picture.png\n"
-                "       titellus info file.jxl\n",
+    (void)fputs("usage: titellus write [-s] [-j threads] picture.png file.jxl\n"
+                "       titellus read [-s] [-j threads] [-r left,top,width,height] file.jxl picture.png\n"
+                "       titellus info file.jxl\n"
+                "-s takes colours for sRGB, whatever the file says about them\n",
                 stderr);
     return USAGE;
 }
@@ -71,7 +73,7 @@ static bool save_file(const char *path, const uint8_t *data, size_t size) {
 static int write_jxl(const arguments *a) {
     titellus_picture picture = {0};
     uint8_t *pixels = NULL;
-    const char *error = load_png(a->from, &picture, &pixels);
+    const char *error = load_png(a->from, a->any_colours, &picture, &pixels);
     if (error != NULL) {
         return complain(a->from, error);
     }
@@ -102,6 +104,9 @@ static titellus_status read_pixels(const arguments *a, const buffer *file, titel
 }
 
 static int read_jxl(const arguments *a, const buffer *file, const titellus_info *info) {
+    if (info->has_other_colours && !a->any_colours) {
+        return complain(a->from, "names other colours than sRGB, or carries a profile; -s takes them for sRGB");
+    }
     const titellus_rectangle all = {.width = info->width, .height = info->height};
     const titellus_rectangle part = (a->part.width != 0U) ? a->part : all;
     if (part.left > info->width || part.width > info->width - part.left || part.top > info->height ||
@@ -133,6 +138,13 @@ static int read_jxl(const arguments *a, const buffer *file, const titellus_info 
     return result;
 }
 
+static int print_info(const titellus_info *info) {
+    const bool ok = printf("%ux%u%s%s%s\n", info->width, info->height, info->has_alpha ? ", alpha" : "",
+                           info->has_other_colours ? ", names other colours than sRGB or carries a profile" : "",
+                           info->can_read ? "" : ", not supported") > 0;
+    return (fflush(stdout) == 0 && ok) ? 0 : complain("standard output", "cannot be written");
+}
+
 static int use_jxl(const arguments *a) {
     buffer file = {0};
     titellus_info info;
@@ -144,9 +156,7 @@ static int use_jxl(const arguments *a) {
         if (status != TITELLUS_OK) {
             result = complain(a->from, titellus_status_text(status));
         } else if (strcmp(a->command, "info") == 0) {
-            (void)printf("%ux%u%s%s%s\n", info.width, info.height, info.has_alpha ? ", alpha" : "",
-                         info.has_other_colours ? ", colours other than sRGB" : "",
-                         info.can_read ? "" : ", not supported");
+            result = print_info(&info);
         } else {
             result = read_jxl(a, &file, &info);
         }
@@ -155,16 +165,16 @@ static int use_jxl(const arguments *a) {
     return result;
 }
 
-/* A number up to the next comma or the end; moves on behind it. */
-static bool parse_number(const char **text, uint32_t *value) {
+/* A number up to this character, which may be the end; moves on behind it, but not beyond the end. */
+static bool parse_number(const char **text, char stop, uint32_t *value) {
     char *end = NULL;
     if (**text < '0' || **text > '9') {
         return false;
     }
     const unsigned long v = strtoul(*text, &end, 10);
     *value = (uint32_t)v;
-    *text = (*end == ',') ? end + 1 : end;
-    return v <= UINT32_MAX && (*end == ',' || *end == '\0');
+    *text = (*end != '\0') ? end + 1 : end;
+    return v <= UINT32_MAX && *end == stop;
 }
 
 static bool parse(int argc, char **argv, arguments *a) {
@@ -172,22 +182,25 @@ static bool parse(int argc, char **argv, arguments *a) {
         return false;
     }
     a->command = argv[1];
+    const bool is_info = strcmp(a->command, "info") == 0;
     int i = 2;
-    for (; i + 1 < argc && argv[i][0] == '-'; i += 2) {
-        const char *value = argv[i + 1];
-        bool ok = false;
-        if (strcmp(argv[i], "-j") == 0) {
-            ok = parse_number(&value, &a->options.threads);
-        } else if (strcmp(argv[i], "-r") == 0 && strcmp(a->command, "read") == 0) {
-            ok = parse_number(&value, &a->part.left) && parse_number(&value, &a->part.top) &&
-                 parse_number(&value, &a->part.width) && parse_number(&value, &a->part.height) && a->part.width > 0U &&
-                 a->part.height > 0U;
+    while (!is_info && i < argc && argv[i][0] == '-') {
+        const char *option = argv[i++];
+        if (strcmp(option, "-s") == 0) {
+            a->any_colours = true;
+            continue;
         }
-        if (!ok || *value != '\0') {
+        const char *value = (i < argc) ? argv[i++] : "";
+        const bool is_part = strcmp(option, "-r") == 0 && strcmp(a->command, "read") == 0;
+        const bool ok = is_part ? parse_number(&value, ',', &a->part.left) && parse_number(&value, ',', &a->part.top) &&
+                                      parse_number(&value, ',', &a->part.width) &&
+                                      parse_number(&value, '\0', &a->part.height) && a->part.width > 0U &&
+                                      a->part.height > 0U
+                                : strcmp(option, "-j") == 0 && parse_number(&value, '\0', &a->options.threads);
+        if (!ok) {
             return false;
         }
     }
-    const bool is_info = strcmp(a->command, "info") == 0;
     if (argc - i != (is_info ? 1 : 2)) {
         return false;
     }

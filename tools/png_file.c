@@ -15,13 +15,15 @@ typedef struct png_job {
     png_structp png;
     png_infop info;
     uint8_t *pixels;
+    bool any_colours; /* take them for sRGB whatever the file says */
+    const char *trouble; /* what to say when libpng finds an error */
     const char *error;
 } png_job;
 
 static void keep_error(png_structp png, png_const_charp message) {
     png_job *job = png_get_error_ptr(png);
     (void)message; /* it does not outlast libpng's memory */
-    job->error = "is not a sound PNG picture, or its disk is full";
+    job->error = job->trouble;
     png_longjmp(png, 1);
 }
 
@@ -30,11 +32,58 @@ static void ignore_warning(png_structp png, png_const_charp message) {
     (void)message;
 }
 
+static bool is_near(double value, double wanted) {
+    const double most = 0.002;
+    return value >= wanted - most && value <= wanted + most;
+}
+
+/* Whether the colours are those of sRGB, as far as the file says anything. What says it best comes first. */
+static bool is_srgb(png_structp png, png_infop info) {
+#ifdef PNG_cICP_SUPPORTED
+    png_byte primaries;
+    png_byte curve;
+    png_byte matrix;
+    png_byte full;
+    if (png_get_cICP(png, info, &primaries, &curve, &matrix, &full) != 0U) {
+        return primaries == 1U && curve == 13U && full == 1U;
+    }
+#endif
+    int intent;
+    const bool says_so = png_get_sRGB(png, info, &intent) != 0U; /* also when libpng knows the profile */
+    if (says_so || png_get_valid(png, info, PNG_INFO_iCCP) != 0U) {
+        return says_so;
+    }
+    double gamma;
+    if (png_get_gAMA(png, info, &gamma) != 0U && !is_near(gamma, 1.0 / 2.2)) {
+        return false;
+    }
+    static const double wanted[8] = {0.3127, 0.3290, 0.64, 0.33, 0.30, 0.60, 0.15, 0.06};
+    double p[8];
+    if (png_get_cHRM(png, info, &p[0], &p[1], &p[2], &p[3], &p[4], &p[5], &p[6], &p[7]) != 0U) {
+        for (uint32_t i = 0; i < 8U; ++i) {
+            if (!is_near(p[i], wanted[i])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 /* Reads rows as they are, but for palettes, grey and small depths, which become whole bytes of RGB. */
 static void read_picture(png_job *job, titellus_picture *picture) {
     png_init_io(job->png, job->file);
     png_set_user_limits(job->png, MAX_SIDE, MAX_SIDE);
+    png_set_keep_unknown_chunks(job->png, PNG_HANDLE_CHUNK_ALWAYS, (png_const_bytep) "acTL", 1);
     png_read_info(job->png, job->info);
+    png_unknown_chunkp chunks;
+    if (png_get_unknown_chunks(job->png, job->info, &chunks) > 0) {
+        job->error = "is animated, and only still pictures can be kept";
+        return;
+    }
+    if (!job->any_colours && !is_srgb(job->png, job->info)) {
+        job->error = "has colours other than sRGB, or a profile that may; -s takes them for sRGB";
+        return;
+    }
     if (png_get_bit_depth(job->png, job->info) == 16U) {
         job->error = "has 16 bits a channel, and only 8 can be kept";
         return;
@@ -60,8 +109,12 @@ static void read_picture(png_job *job, titellus_picture *picture) {
     png_read_end(job->png, NULL);
 }
 
-const char *load_png(const char *path, titellus_picture *picture, uint8_t **pixels) {
-    png_job job = {.file = fopen(path, "rb")};
+const char *load_png(const char *path, bool any_colours, titellus_picture *picture, uint8_t **pixels) {
+    png_job job = {
+        .file = fopen(path, "rb"),
+        .any_colours = any_colours,
+        .trouble = "is not a sound PNG picture",
+    };
     if (job.file == NULL) {
         return "cannot be read";
     }
@@ -99,7 +152,7 @@ static void write_picture(png_job *job, const titellus_picture *picture) {
 }
 
 const char *save_png(const char *path, const titellus_picture *picture) {
-    png_job job = {.file = fopen(path, "wb")};
+    png_job job = {.file = fopen(path, "wb"), .trouble = "cannot be written"};
     if (job.file == NULL) {
         return "cannot be written";
     }
