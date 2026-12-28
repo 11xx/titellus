@@ -480,6 +480,11 @@ static uint16_t grow(coder *c, const branch *b, uint32_t room) {
     return (uint16_t)root;
 }
 
+/* Whether pixels take so many bits that hardly any copies pay. */
+static bool is_dense(const coder *c) {
+    return c->bits > (float)(DENSE_BITS * c->counted);
+}
+
 /* Turns the pixels into symbols behind the palette's, and prices them where copies are looked for. */
 static void number_pixels(const coder *c, const group *g, uint32_t *numbers, uint32_t *spent) {
     uint16_t ways[BOXES];
@@ -547,10 +552,9 @@ static void number_group(void *context, uint32_t worker, uint32_t index) {
     bool ok = numbers != NULL && finder != NULL && g->symbol_counts != NULL && push_colours(c, g) &&
               tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
     if (ok) {
-        const bool is_dense = c->bits > (float)(DENSE_BITS * c->counted);
         uint32_t *spent = numbers + count;
-        number_pixels(c, g, numbers, is_dense ? NULL : spent);
-        ok = is_dense || tit_find_copies(finder, numbers, spent, count);
+        number_pixels(c, g, numbers, is_dense(c) ? NULL : spent);
+        ok = is_dense(c) || tit_find_copies(finder, numbers, spent, count);
     }
     if (ok) {
         const uint32_t width = (g->colours > g->width) ? g->colours : g->width; /* of the widest channel */
@@ -726,6 +730,22 @@ static bool share_colours(coder *c) {
     return ok;
 }
 
+/* Whether all pixels and palettes will take more than the limit, by the numbers that were counted. */
+static bool is_beyond_limit(const coder *c) {
+    enum {
+        PALETTE_BITS = 10, /* at least, of a colour in the palette of a group */
+        DENSE_TENTHS = 10, /* of the limit that an estimate must pass, where copies hardly help */
+        TENTHS = 14, /* and where they may */
+    };
+    const tit_frame *f = &c->drawing->frame;
+    float bits = c->bits / (float)c->counted * (float)f->width * (float)f->height;
+    for (uint32_t i = 0; i < c->count && c->shared.count == 0U; ++i) {
+        bits += (float)(c->groups[i].colours * PALETTE_BITS);
+    }
+    const float limit = (float)c->drawing->limit * 8.0F / 10.0F;
+    return limit > 0.0F && bits > limit * (float)(is_dense(c) ? DENSE_TENTHS : TENTHS);
+}
+
 uint32_t tit_drawing_group_dim(uint32_t width, uint32_t height) {
     const uint64_t area = (uint64_t)width * height;
     return (area >= SMALL_GROUPS_FROM && area <= SMALL_GROUPS_TO) ? SMALL_GROUP : TIT_DRAWING_GROUP;
@@ -754,11 +774,12 @@ bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing,
     *fits = atomic_load(&c->fits);
     if (ok && *fits) {
         ok = share_colours(c) && grow_tree(c);
+        *fits = ok && !is_beyond_limit(c);
+    }
+    if (ok && *fits) {
         file->is_wide = file->is_wide || c->shared.count > TIT_NARROW_PALETTE;
-        if (ok) {
-            tit_pool_run(pool, c->count, number_group, c);
-            ok = !atomic_load(&c->failed);
-        }
+        tit_pool_run(pool, c->count, number_group, c);
+        ok = !atomic_load(&c->failed);
         c->symbol_counts = c->groups[0].symbol_counts;
         for (uint32_t i = 1; ok && i < c->count; ++i) {
             tit_add_counts(c->symbol_counts, c->groups[i].symbol_counts, FIRST_LEAF + c->leaves + 1U);
