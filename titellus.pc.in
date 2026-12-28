@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: titellus
+Description: Writes and reads lossless JPEG XL pictures, made for screens
+Version: @VERSION@
+Libs: -L${libdir} -ltitellus
+Libs.private: -pthread
+Cflags: -I${includedir}
