@@ -973,6 +973,11 @@ static bool reserve_planes(tit_guard *guard, const tit_number_plan *plan, plane_
     return true;
 }
 
+static void free_planes(tit_guard *guard, plane_set *p) {
+    tit_guard_free(guard, (p->samples != NULL) ? p->samples - LANES : NULL);
+    p->samples = NULL;
+}
+
 /* Forgets lanes whose palettes hold a value of either sign that is so large that slopes might not fit 16 bits. */
 static void drop_lanes(reader *r) {
     uint32_t outside[LANES];
@@ -1093,6 +1098,8 @@ static void close_reader(tit_guard *guard, reader *r) {
     for (uint32_t i = 0; i < LANES; ++i) {
         tit_symbols_close(guard, &r->symbols[i]);
     }
+    free_planes(guard, &r->planes);
+    free_planes(guard, &r->palettes);
     tit_guard_free(guard, r->above);
     tit_guard_free(guard, r->source.data);
     memset(r, 0, sizeof *r);
@@ -1135,6 +1142,8 @@ titellus_status tit_numbers_read(const tit_frame_context *c, const tit_read_fram
             .palettes = r->palettes.samples,
             .row = r->planes.row,
         };
+        r->planes.samples = NULL;
+        r->palettes.samples = NULL;
         close_reader(c->guard, r);
     }
     if (count > 0U && status == TITELLUS_OK) {
