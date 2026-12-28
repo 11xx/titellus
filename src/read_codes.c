@@ -10,6 +10,7 @@ enum {
     LENGTH_BITS = 5, /* the longest code of a code length */
     LENGTH_REPEAT = 16, /* repeats the last length that was not zero */
     LENGTH_ZEROS = 17,
+    SPARSE_BLOCKS = 32, /* of a window that is mostly zeros, to begin with */
     FULL = 1 << TIT_PREFIX_MAX_BITS, /* the share of all codes of a prefix code together */
 };
 
@@ -614,17 +615,26 @@ titellus_status tit_symbols_open(tit_guard *guard, const tit_codes *codes, tit_i
         while (size < most && size < TIT_COPY_WINDOW) {
             size *= 2U;
         }
-        symbols->window = tit_guard_alloc(guard, size, sizeof *symbols->window);
-        symbols->written = tit_guard_alloc(guard, size / TIT_WINDOW_BLOCK, sizeof *symbols->written);
-        if (symbols->window == NULL || symbols->written == NULL) {
+        const uint32_t blocks = size / TIT_WINDOW_BLOCK;
+        /* A block that is used again still holds older numbers, so blocks can only be left out when none is. */
+        const bool leaves_out = sparse && size >= most;
+        symbols->room = (leaves_out && blocks > SPARSE_BLOCKS) ? SPARSE_BLOCKS : blocks;
+        symbols->window = tit_guard_alloc(guard, (size_t)symbols->room * TIT_WINDOW_BLOCK, sizeof *symbols->window);
+        symbols->places = tit_guard_calloc(guard, blocks, sizeof *symbols->places);
+        if (symbols->window == NULL || symbols->places == NULL) {
             const titellus_status status = tit_guard_status(guard);
             tit_symbols_close(guard, symbols);
             return status;
         }
+        symbols->guard = guard;
         symbols->mask = size - 1U;
-        /* A block that is used again still holds older numbers, so blocks can only be left out when none is. */
-        memset(symbols->written, (size < most || !sparse) ? 1 : 0, size / TIT_WINDOW_BLOCK);
-        symbols->window[symbols->mask] = 0U; /* what a copy finds in front of the first number */
+        if (!leaves_out) {
+            symbols->blocks = blocks;
+            for (uint32_t i = 0; i < blocks; ++i) {
+                symbols->places[i] = i + 1U;
+            }
+            symbols->window[symbols->mask] = 0U; /* what a copy finds in front of the first number */
+        }
     }
     if (!codes->prefix) {
         symbols->state = tit_in_read(in, 32U);
@@ -634,7 +644,7 @@ titellus_status tit_symbols_open(tit_guard *guard, const tit_codes *codes, tit_i
 
 void tit_symbols_close(tit_guard *guard, tit_symbols *symbols) {
     tit_guard_free(guard, symbols->window);
-    tit_guard_free(guard, symbols->written);
+    tit_guard_free(guard, symbols->places);
     *symbols = (tit_symbols){0};
 }
 
@@ -666,8 +676,19 @@ void tit_symbols_start_copy(tit_symbols *s, uint32_t token, tit_in *in) {
 
 void tit_symbols_begin_block(tit_symbols *s, uint32_t at) {
     const uint32_t before = at % TIT_WINDOW_BLOCK;
-    memset(s->window + (at - before), 0, before * sizeof *s->window);
-    s->written[at / TIT_WINDOW_BLOCK] = 1U;
+    if (s->blocks == s->room) {
+        const uint32_t room = s->room * 2U;
+        uint32_t *window = tit_guard_grow(s->guard, s->window, (size_t)room * TIT_WINDOW_BLOCK, sizeof *window);
+        if (window == NULL) {
+            s->places[at / TIT_WINDOW_BLOCK] = 1U; /* any place will do, since nothing of this counts */
+            return;
+        }
+        s->window = window;
+        s->room = room;
+    }
+    s->blocks += 1U;
+    s->places[at / TIT_WINDOW_BLOCK] = s->blocks;
+    memset(tit_symbols_at(s, at - before), 0, before * sizeof *s->window);
 }
 
 /* How much of a stretch of the window lies in the block that it starts in. */
@@ -703,7 +724,8 @@ uint32_t tit_symbols_zeros(const tit_symbols *s, uint32_t most) {
     for (uint32_t i = 0; i < there;) {
         const uint32_t at = (s->copy_from + i) & s->mask;
         const uint32_t part = part_in_block(at, there - i);
-        const uint32_t zeros = (s->written[at / TIT_WINDOW_BLOCK] == 0U) ? part : count_zeros(s->window + at, part);
+        const bool is_there = s->places[at / TIT_WINDOW_BLOCK] != 0U;
+        const uint32_t zeros = is_there ? count_zeros(tit_symbols_at(s, at), part) : part;
         i += zeros;
         if (zeros < part) {
             return i;
@@ -718,8 +740,8 @@ void tit_symbols_skip_zeros(tit_symbols *s, uint32_t count) {
     while (count > 0U) {
         const uint32_t at = s->given & s->mask;
         const uint32_t part = part_in_block(at, count);
-        if (s->written[at / TIT_WINDOW_BLOCK] != 0U) {
-            memset(s->window + at, 0, part * sizeof *s->window);
+        if (s->places[at / TIT_WINDOW_BLOCK] != 0U) {
+            memset(tit_symbols_at(s, at), 0, part * sizeof *s->window);
         }
         s->given += part;
         count -= part;

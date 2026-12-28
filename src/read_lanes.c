@@ -17,6 +17,8 @@ enum {
     UNSET = UINT16_MAX,
     LARGEST = 510, /* samples up to this size keep all sums of the predictor within their bits */
     PARTS = 2, /* vectors for the errors of the four guesses, in pairs of 16 bits */
+    MOST_ALONE = 3, /* groups of numbers that are read sooner one by one */
+    MOST_ROUNDS_ALONE = 2,
 };
 
 /* A box of levels that lead to a node. Those of errors and slopes have a sign. */
@@ -749,7 +751,16 @@ static bool reserve_samples(tit_guard *guard, const tit_lane_plan *plan, tit_lan
     return rows != NULL;
 }
 
+bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups) {
+    return plan->numbers == NULL || groups > MOST_ALONE;
+}
+
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads) {
+    /* When threads would wait for a few batches, they had better read single groups: that takes a quarter as long. */
+    if (plan->numbers != NULL && tit_divide_up(groups, TIT_LANES) < threads &&
+        tit_divide_up(groups, threads) <= MOST_ROUNDS_ALONE) {
+        return 1U;
+    }
     /* Twice the lanes take little longer than one half, of pairs next to nothing, but they leave less for threads. */
     const uint32_t rounds = tit_divide_up(tit_divide_up(groups, TIT_LANES), threads);
     const uint32_t wide_rounds = tit_divide_up(tit_divide_up(groups, TIT_MOST_LANES), threads);
@@ -864,6 +875,12 @@ void tit_lane_plan_close(tit_guard *guard, tit_lane_plan *plan) {
 }
 
 /* Without a plan, these are not called. */
+bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups) {
+    (void)plan;
+    (void)groups;
+    return false;
+}
+
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads) {
     (void)plan;
     (void)groups;

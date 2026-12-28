@@ -136,7 +136,7 @@ titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame 
     tit_lane_batch b = {.count = count};
     tit_lane_target targets[TIT_MOST_LANES];
     titellus_status status = TITELLUS_OK;
-    if (sheet->lanes != NULL) {
+    if (sheet->lanes != NULL && tit_lane_plan_suits(sheet->lanes, count)) {
         memcpy(b.groups, groups, count * sizeof *groups);
         status = tit_lanes_read(context, sheet, sheet->lanes, &b);
         for (uint32_t i = 0; i < count; ++i) {

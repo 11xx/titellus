@@ -28,35 +28,17 @@ titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame
                                 const tit_output *output, bool is_added, tit_direct *direct);
 void tit_direct_close(tit_direct *direct);
 
-enum {
-    TIT_DIRECT_BAND = 32, /* rows that patches are put on at once */
-};
+/* Puts down the pixels that numbers stand for. False when one lies outside of the palette. */
+bool tit_direct_put_colours(const tit_direct *direct, const int32_t *numbers, uint32_t width, uint8_t *to);
 
-/* A part of a group with a palette while it is drawn. */
-typedef struct tit_direct_group {
-    const tit_direct *direct;
-    uint32_t group;
-    tit_area part; /* of the frame */
-    uint32_t top; /* of the group */
-    uint8_t *origin; /* where the first pixel of the part goes */
-    uint32_t *first; /* or null; for each band, and one more, where its part of the next list starts */
-    uint32_t *patches; /* those that touch each band, in their order */
-    uint8_t *pixels; /* of the last row, before patches */
-    uint32_t from; /* the columns of the part in which these are out of date, up to but without to */
-    uint32_t to;
-    bool puts_patches;
-    bool fits;
-} tit_direct_group;
+/* Adds the bytes of a row to those that are there. False when a sum lies outside of what 8 bits show. */
+bool tit_direct_add_row(const tit_direct *direct, const uint8_t *from, size_t count, uint8_t *to);
 
-/* The group has to be closed in any case. */
-titellus_status tit_direct_open_group(const tit_direct *direct, uint32_t group, tit_area part, tit_direct_group *g);
-void tit_direct_close_group(tit_direct_group *g);
-
-/* Writes the pixels, with all patches or without any. done stays false when the whole frame has to be drawn anew. */
-titellus_status tit_direct_draw(tit_direct_group *g, bool with_patches, bool *done);
-
-/* Puts the patches on a band of finished pixels. False when the whole frame has to be drawn anew. */
-bool tit_direct_put_patches(const tit_direct_group *g, uint32_t band);
+/*
+ * Puts what lies on an area of the frame of a patch on finished pixels, of which origin is the first one of the area.
+ * False when the whole frame has to be drawn anew.
+ */
+bool tit_direct_put_patch(const tit_direct *direct, const tit_patch *patch, tit_area area, uint8_t *origin);
 
 /* Writes the pixels of parts of up to TIT_MOST_LANES groups of a photograph. */
 titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,

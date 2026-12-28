@@ -67,6 +67,9 @@ typedef struct tit_lane_batch {
 titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_frame *frame, tit_lane_plan **plan);
 void tit_lane_plan_close(tit_guard *guard, tit_lane_plan *plan);
 
+/* Whether so many groups are read faster side by side than one after the other. */
+bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups);
+
 /* How many groups a batch should have at most when so many of them are shared among threads. */
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads);
 

@@ -164,6 +164,15 @@ TIT_AVX2 static bool put_colours_avx2(const tit_direct *d, const int32_t *number
 }
 #endif
 
+bool tit_direct_put_colours(const tit_direct *direct, const int32_t *numbers, uint32_t width, uint8_t *to) {
+#if TIT_X86
+    if (direct->has_avx2) {
+        return put_colours_avx2(direct, numbers, width, to);
+    }
+#endif
+    return put_colours(direct, numbers, width, to);
+}
+
 /* What a patch does to pixels: with how many, where from, and how. */
 typedef struct mix {
     const int16_t *from;
@@ -239,12 +248,10 @@ static tit_area area_of_patch(const tit_patches *p, const tit_patch *patch) {
     return (tit_area){.left = patch->left, .top = patch->top, .width = s->width, .height = s->height};
 }
 
-/* Puts the part of a patch that lies on a band of rows. */
-static bool put_patch(const tit_direct_group *w, const tit_patch *patch, tit_area band) {
-    const tit_direct *d = w->direct;
+bool tit_direct_put_patch(const tit_direct *d, const tit_patch *patch, tit_area area, uint8_t *origin) {
     const tit_patches *p = &d->frame->patches;
     const tit_patch_source *s = &p->sources[patch->source];
-    const tit_area a = tit_area_meet(band, area_of_patch(p, patch));
+    const tit_area a = tit_area_meet(area, area_of_patch(p, patch));
     const tit_read_frame *source = &d->frames[d->frame->slots[s->slot]];
     const uint32_t left = a.left - patch->left + s->left;
     const uint32_t top = a.top - patch->top + s->top;
@@ -260,8 +267,8 @@ static bool put_patch(const tit_direct_group *w, const tit_patch *patch, tit_are
     const mix m = {
         .from = source->mixed + ((size_t)top * source->header.width + left) * LANES,
         .from_stride = (size_t)source->header.width * LANES,
-        .to = w->origin + (ptrdiff_t)(a.top - w->part.top) * d->output->step_y +
-              (ptrdiff_t)(a.left - w->part.left) * d->output->step_x,
+        .to = origin + (ptrdiff_t)(a.top - area.top) * d->output->step_y +
+              (ptrdiff_t)(a.left - area.left) * d->output->step_x,
         .to_stride = d->output->step_y,
         .width = a.width,
         .height = a.height,
@@ -281,22 +288,6 @@ static bool put_patch(const tit_direct_group *w, const tit_patch *patch, tit_are
     }
 #endif
     return put_mix(&m, 0U, bytes);
-}
-
-/* Brings the pixels of the row up to date. False when a number lies outside of the palette. */
-static bool renew_pixels(tit_direct_group *w, const int32_t *numbers) {
-    const tit_direct *d = w->direct;
-    uint8_t *to = w->pixels + (size_t)w->from * (size_t)d->output->step_x;
-    const uint32_t width = w->to - w->from;
-    numbers += w->from;
-    w->from = w->part.width;
-    w->to = 0U;
-#if TIT_X86
-    if (d->has_avx2) {
-        return put_colours_avx2(d, numbers, width, to);
-    }
-#endif
-    return put_colours(d, numbers, width, to);
 }
 
 /* Adds the pixels of a row to those that are there. False when a sum lies outside of what 8 bits show. */
@@ -325,7 +316,7 @@ TIT_AVX2 static bool add_bytes_avx2(const uint8_t *from, size_t count, uint8_t *
 }
 #endif
 
-static bool add_row(const tit_direct *d, const uint8_t *from, size_t count, uint8_t *to) {
+bool tit_direct_add_row(const tit_direct *d, const uint8_t *from, size_t count, uint8_t *to) {
 #if TIT_X86
     if (d->has_avx2) {
         return add_bytes_avx2(from, count, to);
@@ -335,137 +326,11 @@ static bool add_row(const tit_direct *d, const uint8_t *from, size_t count, uint
     return add_bytes(from, count, to);
 }
 
-static void take_row(void *context, uint32_t y, const int32_t *row, uint32_t from, uint32_t to) {
-    tit_direct_group *w = context;
-    const tit_direct *d = w->direct;
-    const uint32_t on_frame = w->top + y;
-    const uint32_t left = w->part.left % d->frame->header.group_dim;
-    from = (from > left) ? from - left : 0U;
-    to = (to > left) ? to - left : 0U;
-    to = (to < w->part.width) ? to : w->part.width;
-    w->from = (from < w->from) ? from : w->from;
-    w->to = (to > w->to) ? to : w->to;
-    if (!w->fits || on_frame < w->part.top || on_frame >= w->part.top + w->part.height) {
-        return;
-    }
-    const uint32_t at = on_frame - w->part.top;
-    if (w->from < w->to) {
-        w->fits = renew_pixels(w, row + left);
-    }
-    uint8_t *place = w->origin + (ptrdiff_t)at * d->output->step_y;
-    const size_t bytes = (size_t)w->part.width * (size_t)d->output->step_x;
-    if (d->is_added) {
-        w->fits = add_row(d, w->pixels, bytes, place) && w->fits;
-        return;
-    }
-    memcpy(place, w->pixels, bytes);
-    if (w->puts_patches && ((at + 1U) % TIT_DIRECT_BAND == 0U || at + 1U == w->part.height)) {
-        w->fits = w->fits && tit_direct_put_patches(w, at / TIT_DIRECT_BAND);
-    }
-}
-
-bool tit_direct_put_patches(const tit_direct_group *g, uint32_t band) {
-    const uint32_t top = band * TIT_DIRECT_BAND;
-    const uint32_t rest = g->part.height - top;
-    const tit_area area = {
-        .left = g->part.left,
-        .top = g->part.top + top,
-        .width = g->part.width,
-        .height = (rest < TIT_DIRECT_BAND) ? rest : TIT_DIRECT_BAND,
-    };
-    bool fits = true;
-    for (uint32_t i = (g->first != NULL) ? g->first[band] : 0U; g->first != NULL && i < g->first[band + 1U] && fits;
-         ++i) {
-        fits = put_patch(g, &g->direct->frame->patches.items[g->patches[i]], area);
-    }
-    return fits;
-}
-
-/* Sorts the patches of a group to bands of rows, and counts them first. */
-static titellus_status sort_to_bands(tit_direct_group *w, uint32_t group) {
-    tit_guard *guard = w->direct->context->guard;
-    const tit_patches *p = &w->direct->frame->patches;
-    const uint32_t bands = tit_divide_up(w->part.height, TIT_DIRECT_BAND);
-    w->first = tit_guard_calloc(guard, (size_t)bands + 2U, sizeof *w->first);
-    if (w->first == NULL) {
-        return tit_guard_status(guard);
-    }
-    for (uint32_t round = 0; round < 2U; ++round) {
-        uint64_t work = 0;
-        for (uint32_t i = p->first[group]; i < p->first[group + 1U]; ++i) {
-            const tit_area a = tit_area_meet(w->part, area_of_patch(p, &p->items[p->touching[i]]));
-            if (tit_area_is_empty(a)) {
-                continue;
-            }
-            work += (uint64_t)a.width * a.height;
-            const uint32_t last = (a.top + a.height - 1U - w->part.top) / TIT_DIRECT_BAND;
-            for (uint32_t b = (a.top - w->part.top) / TIT_DIRECT_BAND; b <= last; ++b) {
-                if (round == 0U) {
-                    w->first[b + 2U] += 1U;
-                } else {
-                    w->patches[w->first[b + 1U]++] = p->touching[i];
-                }
-            }
-        }
-        if (round == 1U) {
-            break;
-        }
-        if (!tit_guard_spend(guard, work)) {
-            return tit_guard_status(guard);
-        }
-        for (uint32_t b = 1; b < bands; ++b) {
-            w->first[b + 1U] += w->first[b];
-        }
-        w->patches = tit_guard_alloc(guard, (size_t)w->first[bands] + w->first[bands + 1U] + 1U, sizeof *w->patches);
-        if (w->patches == NULL) {
-            return tit_guard_status(guard);
-        }
-    }
-    return TITELLUS_OK;
-}
-
 static uint8_t *output_at(const tit_direct *d, tit_area part) {
     const tit_frame_header *f = &d->frame->header;
     const tit_output *o = d->output;
     return o->origin + ((int64_t)part.left + f->left - o->area.left) * o->step_x +
            ((int64_t)part.top + f->top - o->area.top) * o->step_y;
-}
-
-titellus_status tit_direct_open_group(const tit_direct *direct, uint32_t group, tit_area part, tit_direct_group *g) {
-    tit_guard *guard = direct->context->guard;
-    const tit_patches *p = &direct->frame->patches;
-    *g = (tit_direct_group){
-        .direct = direct,
-        .group = group,
-        .part = part,
-        .top = tit_area_of_group(&direct->frame->header, group).top,
-        .origin = output_at(direct, part),
-        .pixels = tit_guard_alloc(guard, part.width, (size_t)direct->output->step_x),
-        .from = part.width,
-        .fits = true,
-    };
-    if (g->pixels == NULL) {
-        return tit_guard_status(guard);
-    }
-    return (p->count > 0U && p->first[group + 1U] > p->first[group]) ? sort_to_bands(g, group) : TITELLUS_OK;
-}
-
-void tit_direct_close_group(tit_direct_group *g) {
-    if (g->direct != NULL) {
-        tit_guard *guard = g->direct->context->guard;
-        tit_guard_free(guard, g->pixels);
-        tit_guard_free(guard, g->first);
-        tit_guard_free(guard, g->patches);
-    }
-}
-
-titellus_status tit_direct_draw(tit_direct_group *g, bool with_patches, bool *done) {
-    const tit_direct *d = g->direct;
-    const tit_row_sink sink = {.take = take_row, .context = g};
-    g->puts_patches = with_patches;
-    const titellus_status status = tit_frame_read_indices(d->context, d->frame, g->group, &sink);
-    *done = status == TITELLUS_OK && g->fits;
-    return status;
 }
 
 /* What the lanes could not read comes out of the general way. */

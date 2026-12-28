@@ -55,8 +55,11 @@ typedef struct tit_codes {
 typedef struct tit_symbols {
     const tit_codes *codes;
     uint32_t state;
-    uint32_t *window; /* the last numbers, when there are copies */
-    uint8_t *written; /* for each block of the window; the others hold zeros that were never put down */
+    uint32_t *window; /* the last numbers, when there are copies; one after the other unless the stream is sparse */
+    uint32_t *places; /* where each block of them lies in the window, plus one, or 0 for zeros never put down */
+    uint32_t blocks; /* of the window that are in use */
+    uint32_t room; /* for so many */
+    tit_guard *guard;
     uint32_t mask;
     uint32_t given;
     uint32_t copy_from;
@@ -139,7 +142,12 @@ static inline uint32_t tit_token_value(tit_uint_config c, uint32_t token, tit_in
 /* Reads a copy whose length has begun with this token, up to but without its first number. */
 void tit_symbols_start_copy(tit_symbols *s, uint32_t token, tit_in *in);
 
-/* Puts down the zeros of a block that come before its first other number. */
+/* A number of the last ones, whose block has a place. */
+static inline uint32_t *tit_symbols_at(const tit_symbols *s, uint32_t at) {
+    return s->window + (size_t)(s->places[at / TIT_WINDOW_BLOCK] - 1U) * TIT_WINDOW_BLOCK + at % TIT_WINDOW_BLOCK;
+}
+
+/* Finds room for a block, and puts down the zeros that come before its first other number. The guard notes a failure. */
 void tit_symbols_begin_block(tit_symbols *s, uint32_t at);
 
 /* Keeps a number for copies, if there may be any. */
@@ -148,18 +156,18 @@ static inline void tit_symbols_put(tit_symbols *s, uint32_t value) {
         return;
     }
     const uint32_t at = s->given++ & s->mask;
-    if (__builtin_expect(s->written[at / TIT_WINDOW_BLOCK] == 0U, 0)) {
+    if (__builtin_expect(s->places[at / TIT_WINDOW_BLOCK] == 0U, 0)) {
         if (value == 0U) {
             return;
         }
         tit_symbols_begin_block(s, at);
     }
-    s->window[at] = value;
+    *tit_symbols_at(s, at) = value;
 }
 
 static inline uint32_t tit_symbols_copy(tit_symbols *s) {
     const uint32_t at = s->copy_from++ & s->mask;
-    const uint32_t value = (s->written[at / TIT_WINDOW_BLOCK] != 0U) ? s->window[at] : 0U;
+    const uint32_t value = (s->places[at / TIT_WINDOW_BLOCK] != 0U) ? *tit_symbols_at(s, at) : 0U;
     s->copy_left -= 1U;
     tit_symbols_put(s, value);
     return value;

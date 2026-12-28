@@ -3,12 +3,12 @@
 #include <stdlib.h>
 
 #include "read_direct.h"
+#include "read_page.h"
 #include "read_sheet.h"
 
 enum {
     PIXELS_PER_THREAD = 1 << 15, /* on the general way */
     LARGE_FRONT = 1000, /* bytes in front of a frame's groups, from which another thread may as well open it */
-    PIECE_BANDS = 4,
 };
 
 /* What the kinds of groups cost, in nanoseconds for a hundred samples or bytes, and what a thread has to save. */
@@ -555,13 +555,6 @@ typedef struct batch {
     uint64_t cost; /* about, in nanoseconds */
 } batch;
 
-/* Bands of a group whose patches are put on by one thread. */
-typedef struct band_piece {
-    const tit_direct_group *group;
-    uint32_t first;
-    uint32_t last; /* the one behind */
-} band_piece;
-
 /* The work of drawing the short way. */
 typedef struct direct_job {
     tit_drawing *drawing;
@@ -571,8 +564,6 @@ typedef struct direct_job {
     int32_t base; /* the frame of that, or TIT_NO_FRAME */
     batch *batches;
     uint32_t count;
-    tit_direct_group *groups; /* those of the last frame that are drawn before their patches, or null */
-    band_piece *pieces;
     _Atomic bool failed; /* to fit the short way */
 } direct_job;
 
@@ -582,6 +573,9 @@ static uint64_t cost_of_batch(const direct_job *job, const batch *b) {
     const tit_area a = tit_area_of_group(f, b->groups[0]);
     const uint64_t area = (uint64_t)a.width * a.height;
     const uint64_t planes = tit_plane_count(&job->drawing->context.kinds);
+    if (frame->lanes != NULL && !tit_lane_plan_suits(frame->lanes, b->count)) {
+        return area * b->count * COST_NUMBERS / 100U;
+    }
     if (frame->lanes != NULL) {
         const uint64_t cost = (frame->lanes->numbers != NULL)  ? COST_NUMBER_LANES
                               : (frame->lanes->levels != NULL) ? planes * COST_LEVEL_LANES
@@ -643,8 +637,8 @@ static int compare_costs(const void *a, const void *b) {
     return (x->cost < y->cost) ? 1 : (x->cost > y->cost) ? -1 : 0;
 }
 
-/* Starts threads if there is enough to do for them, and puts the longest work first. */
-static titellus_status share_batches(direct_job *job) {
+/* Starts threads if there is enough to do for them, and puts the longest work of the first batches first. */
+static titellus_status share_batches(direct_job *job, uint32_t to_sort, uint32_t most) {
     tit_drawing *d = job->drawing;
     uint64_t cost = 0;
     for (uint32_t i = 0; i < job->count; ++i) {
@@ -653,52 +647,11 @@ static titellus_status share_batches(direct_job *job) {
     }
     uint64_t threads = 1U + cost / COST_THREAD;
     threads = (threads > d->threads) ? d->threads : threads;
-    threads = (threads > job->count) ? job->count : threads;
+    threads = (threads > most) ? most : threads;
     const titellus_status status = start_threads(d, (uint32_t)threads);
     if (status == TITELLUS_OK && d->pool != NULL) {
-        qsort(job->batches, job->count, sizeof *job->batches, compare_costs);
+        qsort(job->batches, to_sort, sizeof *job->batches, compare_costs);
     }
-    return status;
-}
-
-/* Sets the flag and never clears it, whatever other threads find at the same time. */
-static void note_fit(direct_job *job, bool fits) {
-    if (!fits) {
-        job->failed = true;
-    }
-}
-
-/* Adds what the frame below a page holds. */
-static titellus_status add_below(direct_job *job, uint32_t group, tit_area part) {
-    tit_direct_group g;
-    bool done = false;
-    titellus_status status = tit_direct_open_group(job->below, group, part, &g);
-    if (status == TITELLUS_OK) {
-        status = tit_direct_draw(&g, false, &done);
-        note_fit(job, done);
-    }
-    tit_direct_close_group(&g);
-    return status;
-}
-
-static titellus_status draw_page_group(direct_job *job, uint32_t group, tit_area part) {
-    bool done;
-    if (job->groups != NULL) {
-        tit_direct_group *g = &job->groups[group];
-        titellus_status status = tit_direct_open_group(job->direct, group, part, g);
-        if (status == TITELLUS_OK) {
-            status = tit_direct_draw(g, false, &done);
-            note_fit(job, done);
-        }
-        return status;
-    }
-    tit_direct_group g;
-    titellus_status status = tit_direct_open_group(job->direct, group, part, &g);
-    if (status == TITELLUS_OK) {
-        status = tit_direct_draw(&g, true, &done);
-        note_fit(job, done);
-    }
-    tit_direct_close_group(&g);
     return status;
 }
 
@@ -719,51 +672,11 @@ static void draw_batch(void *context, uint32_t worker, uint32_t index) {
         for (uint32_t i = 0; i < b->count; ++i) {
             parts[i] = group_part(frame, &job->needs[b->frame], b->groups[i]);
         }
-        status = (frame->lanes != NULL) ? tit_direct_draw_photo(job->direct, b->groups, parts, b->count)
-                                        : draw_page_group(job, b->groups[0], parts[0]);
-        if (status == TITELLUS_OK && job->below != NULL) {
-            status = add_below(job, b->groups[0], parts[0]);
-        }
+        status = tit_direct_draw_photo(job->direct, b->groups, parts, b->count);
     }
     if (status != TITELLUS_OK) {
         tit_guard_fail(d->context.guard, status);
     }
-}
-
-static void put_piece(void *context, uint32_t worker, uint32_t index) {
-    direct_job *job = context;
-    const band_piece *p = &job->pieces[index];
-    (void)worker;
-    for (uint32_t band = p->first; band < p->last && !job->failed; ++band) {
-        note_fit(job, tit_direct_put_patches(p->group, band));
-    }
-}
-
-/* Puts the patches on groups that were drawn without them. */
-static titellus_status put_pieces(direct_job *job, uint32_t groups) {
-    const tit_drawing *d = job->drawing;
-    uint32_t count = 0;
-    for (uint32_t round = 0; round < 2U; ++round) {
-        count = 0;
-        for (uint32_t i = 0; i < groups; ++i) {
-            const tit_direct_group *g = &job->groups[i];
-            const uint32_t bands = (g->first != NULL) ? tit_divide_up(g->part.height, TIT_DIRECT_BAND) : 0U;
-            for (uint32_t b = 0; b < bands; b += PIECE_BANDS) {
-                if (round == 1U) {
-                    const uint32_t last = b + PIECE_BANDS;
-                    job->pieces[count] = (band_piece){.group = g, .first = b, .last = (last < bands) ? last : bands};
-                }
-                count += 1U;
-            }
-        }
-        if (round == 0U) {
-            job->pieces = tit_guard_alloc(d->context.guard, (size_t)count + 1U, sizeof *job->pieces);
-            if (job->pieces == NULL) {
-                return tit_guard_status(d->context.guard);
-            }
-        }
-    }
-    return run(d, count, put_piece, job);
 }
 
 /* Makes room for all sheets that the last frame takes patches from. */
@@ -789,43 +702,41 @@ static titellus_status open_sheets(const direct_job *job, size_t *groups) {
     return TITELLUS_OK;
 }
 
-/* One thread puts patches on rows while these are in its cache; several draw sheets and the last frame side by side. */
+/* Draws the sheets and the last frame side by side. */
 static titellus_status draw_batches(direct_job *job) {
     tit_drawing *d = job->drawing;
-    tit_guard *guard = d->context.guard;
     const uint32_t last = d->count - 1U;
     size_t groups = 0;
     titellus_status status = open_sheets(job, &groups);
     if (status != TITELLUS_OK) {
         return status;
     }
-    job->batches = tit_guard_alloc(guard, groups + 1U, sizeof *job->batches);
+    job->batches = tit_guard_alloc(d->context.guard, groups + 1U, sizeof *job->batches);
     if (job->batches == NULL) {
-        return tit_guard_status(guard);
+        return tit_guard_status(d->context.guard);
     }
-    for (uint32_t i = 0; i <= last; ++i) {
+    for (uint32_t i = 0; i < last; ++i) {
         if (job->needs[i].used && (int32_t)i != job->base) {
             list_batches(job, i);
         }
     }
-    status = share_batches(job);
-    const uint32_t last_groups = tit_frame_groups(&d->frames[last].header);
-    if (status == TITELLUS_OK && d->pool != NULL && d->frames[last].patches.count > 0U) {
-        job->groups = tit_guard_calloc(guard, last_groups, sizeof *job->groups);
-        status = tit_guard_status(guard);
+    const uint32_t sheets = job->count;
+    list_batches(job, last);
+    if (d->frames[last].lanes != NULL) {
+        status = share_batches(job, job->count, job->count);
+        return (status == TITELLUS_OK) ? run(d, job->count, draw_batch, job) : status;
     }
-    if (status == TITELLUS_OK) {
-        status = run(d, job->count, draw_batch, job);
-    }
-    if (status == TITELLUS_OK && job->groups != NULL && !job->failed) {
-        status = put_pieces(job, last_groups);
-    }
-    for (uint32_t i = 0; job->groups != NULL && i < last_groups; ++i) {
-        tit_direct_close_group(&job->groups[i]);
-    }
-    tit_guard_free(guard, job->groups);
-    tit_guard_free(guard, job->pieces);
-    return status;
+    status = share_batches(job, sheets, UINT32_MAX);
+    const tit_page page = {
+        .direct = job->direct,
+        .below = job->below,
+        .area = area_on_frame(&d->frames[last].header, job->needs[last].area),
+        .prepare = draw_batch,
+        .prepare_context = job,
+        .prepare_count = sheets,
+        .failed = &job->failed,
+    };
+    return (status == TITELLUS_OK) ? tit_page_draw(&page, d->pool) : status;
 }
 
 /* The frame that the last one is added to as it is, or TIT_NO_FRAME when it is made in another way. */
