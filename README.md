@@ -44,6 +44,26 @@ Reading asks for the size first and then fills memory of the caller:
 
 [`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle out of a page of any length for about the cost of that rectangle.
 
+## How it compares
+
+On 50 pictures that the tuning never saw (screens, documents, long pages, maps and photographs), everything in memory, geometric means as multiples of titellus on one thread:
+
+| Program | Size | Writing | Reading |
+|---|---|---|---|
+| **titellus**, one thread | 1 | 1 | 1 |
+| **titellus**, eight threads | 1 | 0.68 | 0.76 |
+| jixel, slow, eight threads | 0.94 | 290 | 13.6 |
+| libwebp, level 6 | 1.26 | 17 | 1.3 |
+| zpng | 2.3 | 0.88 | 0.95 |
+| libpng, level 6 | 3.0 | 4.9 | 1.25 |
+| libjxl, effort 1, eight threads | 3.1 | 0.55 | 1.9 |
+| fast-lossless, eight threads | 3.1 | 0.29 | 1.9 |
+| qoir | 3.4 | 0.59 | 0.62 |
+| tcom | 3.6 | 0.27 | 0.51 |
+| fpnge, level 1 | 5.9 | 0.13 | 0.86 |
+
+Of the 85 other entries (programs at each of their levels and numbers of threads) none is as small and as fast to write at once. Those that write or read faster make files at least 2.3 times as large on average, and only jixel makes smaller files, in hundreds of times as long. Text gains the most. On photographs, maps and diagrams slow writers make files that are 10 to 26 percent smaller. The machine was shared and busy, so programs took turns, and the ratios count more than the times.
+
 ## What it does not do
 
 - It writes 8 bits a channel, RGB or RGBA, always lossless, and has no levels to choose from.
