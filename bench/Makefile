@@ -198,13 +198,14 @@ $(BUILD)/cut_files: tests/cut_files.c table.c raw.c bench.h raw.h $(BUILD)/titel
 	$(CC) $(CFLAGS_OWN) $(if $(HAS_TITELLUS),-DBENCH_TITELLUS) tests/cut_files.c table.c raw.c -o $@ $(RIVAL_LIBS) \
 	    -Wl,-rpath,$(LIB)
 
-# The table and the graph of the drawn pictures. The slow entries of ONLY='*' take an hour once and are kept.
+# The table and the graph of the drawn pictures. The slow entries of ONLY='*' take an hour once and are kept. A rival
+# that fails on a picture is left out there, and make names the error and goes on.
 ONLY ?= titellus,fast-lossless*,fpnge-*,libjxl-e1,libjxl-e4,libjxl-e7@8,webp-z0,webp-z3,webp-z6@1,qoi,qoir,tcom,zpng,qb3-*,mtpng-1,rotulus-*
 RESULTS := $(CACHE)/results
 graph: $(BIN)/bench $(BIN)/draw
 	mkdir -p $(CACHE)/drawn $(RESULTS)
 	$(BIN)/draw $(CACHE)/drawn
-	$(BIN)/bench --only '$(ONLY)' -o $(RESULTS)/drawn.tsv $(CACHE)/drawn/*.raw
+	-$(BIN)/bench --only '$(ONLY)' -o $(RESULTS)/drawn.tsv $(CACHE)/drawn/*.raw
 	python3 summary.py $(RESULTS)/drawn.tsv --codec titellus@8 --svg $(RESULTS)/drawn.svg
 
 $(BUILD)/count_threads: tests/count_threads.c table.c bench.h $(BUILD)/titellus.version $(RIVAL_LIBS)
