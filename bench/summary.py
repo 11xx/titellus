@@ -228,6 +228,8 @@ def draw(path, rows, pictures, measure, chosen, others):
             points.append((total(done, measure), total(done, "bytes") / 1e6, codec))
     if not points:
         sys.exit("summary: no codec did every picture, so there is nothing to draw")
+    if chosen and chosen not in (codec for _, _, codec in points):
+        sys.exit(f"summary: {chosen} did not do every picture, so there is nothing to compare the others with")
     left, right, top, bottom, width, height = 76, 40, 84, 60, 1100, 720
     x_low = max(min(p[0] for p in points), SHORTEST) / 1.3
     x_high = max(max(p[0] for p in points), SHORTEST) * 1.6

@@ -14,7 +14,10 @@ $(foreach name,CURDIR CACHE_HOME BIN BUILD ROTULUS TITELLUS_SRC,$(if $(word 2,$(
     $(error $(name) is "$($(name))", and the build cannot use a path with a space)))
 
 WARNINGS = -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wstrict-prototypes -Wmissing-prototypes \
-    -Wmissing-variable-declarations -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
+    -Wvla -Wundef -Wcast-qual -Wwrite-strings -Wformat=2 -Wimplicit-fallthrough
+# GCC knows this one from version 14 on.
+WARNINGS += $(shell $(CC) -Werror -Wmissing-variable-declarations -E -x c /dev/null >/dev/null 2>&1 && \
+                    echo -Wmissing-variable-declarations)
 CFLAGS_OWN = -std=c11 -D_GNU_SOURCE -O2 -g $(WARNINGS)
 JXL_FLAGS := $(shell pkg-config --cflags --libs libjxl libjxl_threads)
 
@@ -199,12 +202,14 @@ $(BUILD)/cut_files: tests/cut_files.c table.c raw.c bench.h raw.h $(BUILD)/titel
 	    -Wl,-rpath,$(LIB)
 
 # The table and the graph of the drawn pictures. The slow entries of ONLY='*' take an hour once and are kept. A rival
-# that fails on a picture is left out there, and make names the error and goes on.
+# that fails on a picture is left out there, and make names the error and goes on. titellus itself has to do them all,
+# and results of an earlier run are never taken for those of this one.
 ONLY ?= titellus,fast-lossless*,fpnge-*,libjxl-e1,libjxl-e4,libjxl-e7@8,webp-z0,webp-z3,webp-z6@1,qoi,qoir,tcom,zpng,qb3-*,mtpng-1,rotulus-*
 RESULTS := $(CACHE)/results
 graph: $(BIN)/bench $(BIN)/draw
 	mkdir -p $(CACHE)/drawn $(RESULTS)
 	$(BIN)/draw $(CACHE)/drawn
+	rm -f $(RESULTS)/drawn.tsv $(RESULTS)/drawn.svg
 	-$(BIN)/bench --only '$(ONLY)' -o $(RESULTS)/drawn.tsv $(CACHE)/drawn/*.raw
 	python3 summary.py $(RESULTS)/drawn.tsv --codec titellus@8 --svg $(RESULTS)/drawn.svg
 

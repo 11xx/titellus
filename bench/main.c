@@ -332,6 +332,7 @@ static void bench_list(const selection *chosen, const options *opts, tally *tota
         total->ok = false;
     } else if (total->pictures == before) {
         fprintf(stderr, "bench: %s: the list names no picture\n", opts->list);
+        total->missing += 1;
         total->ok = false;
     }
     fclose(file);

@@ -131,7 +131,8 @@ def check_ends(place, raw):
     empty = place.path / "empty.lst"
     empty.write_text("")
     expect("exit without entries", 2, place.run("-e", "nonexistent", raw)[0])
-    expect("exit with an empty list", 1, place.run("-e", "qoi", "-l", empty)[0])
+    expect("exit with an empty list", 1, place.run("-e", "qoi", "-r", 1, "-l", empty, "-o", place.out, raw)[0])
+    expect("results that tell of an empty list", True, "# missing 1 " in place.out.read_text())
     expect("exit with a directory as list", 1, place.run("-e", "qoi", "-l", place.path)[0])
     expect("exit with a full disk", 1, place.run("-e", "qoi", "-r", 1, "-o", "/dev/full", raw)[0])
     expect("exit with a long list of names", 0, place.run("-r", 1, "-e", "none," * 1000 + "qoi", raw)[0])
@@ -320,6 +321,10 @@ def check_summary(place):
     expect("exit of the graph", 0, summary(place, short, "--svg", graph)[0])
     line = re.search('<polyline points="([^"]*)"', graph.read_text())
     expect("points on the line of a graph of very short times", 3, len(line[1].split()) if line else None)
+    graph.unlink()
+    failed = [row("me"), row("me", "q", status="failed"), row("other"), row("other", "q")]
+    expect("exit of a graph without the codec it is about", False,
+           summary(place, failed, "--codec", "me@1", "--svg", graph)[0] == 0 or graph.exists())
     same = [row(codec, name, **{"class": name}) for codec in ("me", "other") for name in ("red", "map")]
     code, text = summary(place, same)
     expect("pictures with the same pixels", True, code == 0 and "all: 2 pictures" in text)
