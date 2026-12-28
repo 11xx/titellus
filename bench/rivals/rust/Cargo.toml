@@ -1,0 +1,24 @@
+[package]
+name = "bench_rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+enough = "0.4"
+imgref = "1.12"
+jixel = { version = "=0.6.0", features = ["extraslow"] }
+jpxl = "=0.5.0"
+jxl-encoder = "=0.4.1"
+mtpng = "=0.4.1"
+png = "=0.18.1"
+pnjet = "=0.2.2"
+rayon = "1.12"
+rgb = { version = "0.8", features = ["as-bytes"] }
+zenpng = "=0.2.1"
+zenwebp = "=0.5.2"
+zune-core = "0.5"
+zune-jpegxl = "=0.5.5"

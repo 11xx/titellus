@@ -1,0 +1,60 @@
+# id	address	licence
+abiword	https://gitlab.gnome.org/World/AbiWord	GPL-2.0 or later
+alacritty	https://github.com/alacritty/alacritty	Apache-2.0
+atril	https://github.com/mate-desktop/atril	GPL-2.0 or later
+audacity	https://github.com/audacity/audacity	GPL-3.0
+bat	https://github.com/sharkdp/bat	MIT or Apache-2.0
+binutils	https://sourceware.org/binutils/	GPL-3.0 or later
+breeze	https://invent.kde.org/frameworks/breeze-icons	LGPL-3.0 or later
+chromium	https://www.chromium.org/	BSD-3-Clause
+clang	https://clang.llvm.org/	Apache-2.0 with LLVM exception
+coreutils	https://www.gnu.org/software/coreutils/	GPL-3.0 or later
+dolphin	https://invent.kde.org/system/dolphin	GPL-2.0 or later
+elementary-icons	https://github.com/elementary/icons	GPL-3.0
+emacs	https://www.gnu.org/software/emacs/	GPL-3.0 or later
+firefox	https://www.firefox.com/	MPL-2.0
+galculator	https://github.com/galculator/galculator	GPL-2.0 or later
+gcc	https://gcc.gnu.org/	GPL-3.0 or later
+geany	https://github.com/geany/geany	GPL-2.0 or later
+gedit	https://gitlab.gnome.org/World/gedit/gedit	GPL-2.0 or later
+ghostty	https://github.com/ghostty-org/ghostty	MIT
+gimp	https://gitlab.gnome.org/GNOME/gimp	GPL-3.0 or later
+git	https://git-scm.com/	GPL-2.0
+glow	https://github.com/charmbracelet/glow	MIT
+gnome-calculator	https://gitlab.gnome.org/GNOME/gnome-calculator	GPL-3.0 or later
+gnome-chess	https://gitlab.gnome.org/GNOME/gnome-chess	GPL-3.0 or later
+gnome-mines	https://gitlab.gnome.org/GNOME/gnome-mines	GPL-3.0 or later
+gnumeric	https://gitlab.gnome.org/GNOME/gnumeric	GPL-2.0 or GPL-3.0
+gtk3-widget-factory	https://gitlab.gnome.org/GNOME/gtk	LGPL-2.1 or later
+helix	https://github.com/helix-editor/helix	MPL-2.0
+icewm	https://github.com/ice-wm/icewm	LGPL-2.0 or later
+inkscape	https://gitlab.com/inkscape/inkscape	GPL-3.0 or later
+kate	https://invent.kde.org/utilities/kate	LGPL-2.0 or later
+kitty	https://github.com/kovidgoyal/kitty	GPL-3.0
+konsole	https://invent.kde.org/utilities/konsole	GPL-2.0 or later
+less	https://www.greenwoodsoftware.com/less/	GPL-3.0 or later, or the Less licence
+libreoffice	https://www.libreoffice.org/	MPL-2.0
+lxterminal	https://github.com/lxde/lxterminal	GPL-2.0 or later
+materia	https://github.com/nana-4/materia-theme	GPL-2.0 or later
+matplotlib	https://matplotlib.org/	matplotlib licence (like PSF)
+mousepad	https://gitlab.xfce.org/apps/mousepad	GPL-2.0 or later
+mupdf	https://mupdf.com/	AGPL-3.0 or later
+okular	https://invent.kde.org/graphics/okular	GPL-2.0 or later
+openbox	https://github.com/danakj/openbox	GPL-2.0 or later
+papirus	https://github.com/PapirusDevelopmentTeam/papirus-icon-theme	GPL-3.0
+pcmanfm	https://github.com/lxde/pcmanfm	GPL-2.0 or later
+pluma	https://github.com/mate-desktop/pluma	GPL-2.0 or later
+poppler	https://poppler.freedesktop.org/	GPL-2.0 or GPL-3.0
+qt-designer	https://code.qt.io/cgit/qt/qttools.git	GPL-3.0
+ripgrep	https://github.com/BurntSushi/ripgrep	MIT or Unlicense
+sqlitebrowser	https://github.com/sqlitebrowser/sqlitebrowser	GPL-3.0 or MPL-2.0
+thunar	https://gitlab.xfce.org/xfce/thunar	GPL-2.0 or later
+tig	https://github.com/jonas/tig	GPL-2.0 or later
+tokei	https://github.com/XAMPPRocky/tokei	MIT or Apache-2.0
+vim	https://www.vim.org/	Vim licence
+xfce4-panel	https://gitlab.xfce.org/xfce/xfce4-panel	GPL-2.0 or later
+xfce4-terminal	https://gitlab.xfce.org/apps/xfce4-terminal	GPL-2.0 or later
+xfwm4	https://gitlab.xfce.org/xfce/xfwm4	GPL-2.0 or later
+xournalpp	https://github.com/xournalpp/xournalpp	GPL-2.0 or later
+xterm	https://invisible-island.net/xterm/	MIT
+zathura	https://github.com/pwmt/zathura	Zlib

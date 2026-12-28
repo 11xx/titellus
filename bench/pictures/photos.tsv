@@ -1,0 +1,23 @@
+# set	name	width	height	mode	file	photographer	licence
+material	tune-photo	0	0	scaled	Good Morning From the International Space Station.jpg	Scott Kelly, NASA	public domain
+tune	photo-goose	1024	1024	scaled	Egyptian goose 2025 09 12.jpg	Alexis Lours	CC BY 4.0
+tune	photo-ship	2560	1440	scaled	CAPTAIN BADR (ship, 1978). Sète cf01.jpg	Christian Ferrer	CC BY 4.0
+tune	photo-river	2560	1440	scaled	Desna Sosonka 2026 G9.jpg	George Chernilevsky	CC BY 4.0
+tune	photo-gallery	2560	1440	scaled	Galerie Colbert.jpg	Benh Lieu Song	CC BY 3.0
+tune	photo-table	1024	1024	scaled	Table for Badnjak celebration (2026 Christmas Eve, Serbian Christmas celebrations).jpg	Petar Milošević	CC BY 4.0
+tune	photo-toad-decoded	2560	1440	decoded	Bufo-alvarius-coloradokröte.jpg	Holger Krisp	CC BY 3.0
+material	check-photo	0	0	scaled	Lake Agnes im Banff National Park.jpg	Florian Fuchs	CC BY 3.0
+check	photo-reservoir	2560	1440	scaled	Reftinsky reservoir of Sverdlovsk region.jpg	Vasily Iakovlev	CC BY 4.0
+check	photo-salzburg	2560	1440	scaled	2018 - May - Salzach River at night in Salzburg.jpg	Max Dawncat	CC BY 2.0
+check	photo-butterfly	1024	1024	preview	Unidentified Papilio larva Stratford Butterfly Farm (1).jpg	William Warby	CC BY 2.0
+check	photo-study	1024	1024	preview	Abbotsford House Study Room.jpg	Michael D Beckwith	CC0
+material	held-wide-3	0	0	preview	Zorza polarna, Lucim-01.jpg	Aneta p	CC BY 4.0
+held	photo-01	1920	1080	preview	GVR DBR 1254 and DC 4818 crossing the Makatote Viaduct.jpg	Kabelleger	CC BY 4.0
+held	photo-02	1920	1080	preview	Caucasus, Ingushetia, Ингушские боевые и смотровые башни, горы Кавказа.jpg	Vyacheslav Argenberg	CC BY 4.0
+held	photo-03	1920	1080	preview	Light trails in Centro de Gramado at night (25415341663).jpg	Felipe Valduga	CC BY 2.0
+held	photo-04	1024	1024	preview	Autumnal Retreat in Old Quebec- A Canvas of Fading Reds and Vibrant Oranges.jpg	Wilfredo Rodríguez	CC0
+held	photo-05	1024	1024	preview	Bald eagle in Alaska 2016-3.jpg	Andy Morffew	CC BY 2.0
+held	photo-06	1920	1080	preview	Royal Air Force Panavia Tornado GR4 ZA607 EB-X Corris Corner 2018 01.jpg	Julian Herzog	CC BY 4.0
+held	photo-07-decoded	2560	1440	decoded	ARD-Hauptstadtstudio, Berlin-Mitte, Fassade, 170117, ako.jpg	Ansgar Koreng	CC BY 4.0
+material	held-wide-1	0	0	preview	Bald eagle in Alaska 2016-3.jpg	Andy Morffew	CC BY 2.0
+material	held-wide-2	0	0	preview	Light trails in Centro de Gramado at night (25415341663).jpg	Felipe Valduga	CC BY 2.0

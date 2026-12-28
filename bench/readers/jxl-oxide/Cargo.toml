@@ -1,0 +1,9 @@
+[package]
+name = "read_jxl_oxide"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jxl-oxide = "=0.12.6"
+reader-common = { path = "../common" }

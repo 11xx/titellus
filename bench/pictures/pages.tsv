@@ -1,0 +1,55 @@
+# set	name	class	browser	width	height	scale	theme	length	fonts	url	licence	organisation
+# The width and the height are in CSS pixels. The length is view, all, or a limit in CSS pixels.
+tune	wikipedia-en-photos	web	firefox	1920	1080	1	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://en.wikipedia.org/wiki/Kingfisher	CC BY-SA 4.0	wikimedia
+tune	wikipedia-de-text	web	chromium	1440	900	2	dark	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://de.wikipedia.org/wiki/Geschichte_der_Schrift	CC BY-SA 4.0	wikimedia
+tune	wikipedia-ja	web	chromium	1920	1080	1	light	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://ja.wikipedia.org/wiki/京都市	CC BY-SA 4.0	wikimedia
+tune	wikipedia-ar	web	firefox	1440	900	1.25	light	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://ar.wikipedia.org/wiki/القاهرة	CC BY-SA 4.0	wikimedia
+tune	wikipedia-hi	web	firefox	1920	1080	2	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://hi.wikipedia.org/wiki/भारत	CC BY-SA 4.0	wikimedia
+tune	wikivoyage-photos	web	chromium	2560	1440	1	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://en.wikivoyage.org/wiki/Lisbon	CC BY-SA 4.0	wikimedia
+tune	commons-gallery	web	firefox	2560	1440	1	dark	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://commons.wikimedia.org/wiki/Commons:Featured_pictures/Places/Architecture/Bridges	CC BY-SA 4.0	wikimedia
+tune	python-docs	web	chromium	1920	1080	1	light	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://docs.python.org/3/library/itertools.html	PSF licence	python
+tune	python-docs-dark	web	firefox	1440	900	1.5	dark	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://docs.python.org/3/library/struct.html	PSF licence	python
+tune	debian-intro	web	chromium	1440	900	1	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://www.debian.org/intro/why_debian	MIT (Expat)	debian
+tune	debian-packages	web	firefox	1920	1080	1	light	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://packages.debian.org/stable/graphics/	MIT (Expat)	debian
+tune	osm-wiki	web	firefox	1920	1080	2	light	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://wiki.openstreetmap.org/wiki/Map_features	CC BY-SA 2.0	openstreetmap
+tune	github-source	web	chromium	1920	1080	1	dark	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://github.com/jqlang/jq/blob/master/src/jv_print.c	MIT	github jq
+tune	nasa-photos	web	chromium	1920	1080	1	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://science.nasa.gov/mission/hubble/	public domain (NASA)	nasa
+tune	long-wikipedia-photos	long	firefox	1920	1080	1	light	30000	Noto Sans;Noto Serif;Hack;hintslight;none	https://en.wikipedia.org/wiki/Solar_System	CC BY-SA 4.0	wikimedia
+tune	long-python-text	long	firefox	1200	1080	1	light	all	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://docs.python.org/3/library/stdtypes.html	PSF licence	python
+tune	long-debian-text	long	chromium	1440	1080	1	dark	24000	Noto Sans;Noto Serif;Hack;hintslight;none	https://www.debian.org/doc/manuals/debian-reference/ch02.en.html	GPL-2.0 or later	debian
+tune	long-wikipedia-table	long	firefox	1600	1080	1	dark	16000	Noto Sans;Noto Serif;Hack;hintslight;none	https://en.wikipedia.org/wiki/List_of_countries_by_population_(United_Nations)	CC BY-SA 4.0	wikimedia
+tune	jupyter	interface	chromium	1920	1080	1	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://jupyterlite.github.io/demo/lab/index.html?path=python.ipynb	BSD-3-Clause	jupyter
+tune	diagram-cell	diagram	chromium	1600	1200	1	light	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://upload.wikimedia.org/wikipedia/commons/4/48/Animal_cell_structure_en.svg	public domain, LadyofHats	wikimedia
+tune	clear-tux	diagram	chromium	800	900	1	clear	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://upload.wikimedia.org/wikipedia/commons/3/35/Tux.svg	attribution: Larry Ewing (lewing@isc.tamu.edu) and The GIMP; Simon Budig: free with the notice in http://www.home.unix-ag.org/simon/penguin/README; Garrett LeSage: CC0	wikimedia
+tune	diagram-islands	diagram	firefox	2560	1990	1	light	view	DejaVu Sans;DejaVu Serif;DejaVu Sans Mono;hintmedium;none	https://upload.wikimedia.org/wikipedia/commons/4/4e/Falkland_Islands_topographic_map-en.svg	CC BY-SA 3.0, Eric Gaba	wikimedia
+tune	clear-compass	diagram	chromium	1050	1160	1	clear	view	Noto Sans;Noto Serif;Hack;hintslight;none	https://upload.wikimedia.org/wikipedia/commons/c/c4/Compass_rose_Cantino.svg	CC BY-SA 3.0, Joaquim Alves Gaspar	wikimedia
+check	rust-book	web	chromium	1920	1080	1	dark	view	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html	MIT or Apache-2.0	rust
+check	kernel-docs	web	firefox	1440	900	1	light	view	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://docs.kernel.org/admin-guide/mm/concepts.html	GPL-2.0	linux-kernel
+check	gutenberg-photos	web	chromium	1440	900	1.5	light	view	Open Sans;FreeSerif;Fira Code;hintslight;none	https://www.gutenberg.org/	public domain texts; Project Gutenberg	project-gutenberg
+check	rust-book-ja	web	firefox	1920	1080	1	light	view	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://doc.rust-jp.rs/book-ja/ch04-01-what-is-ownership.html	MIT or Apache-2.0	rust
+check	fws-photos	web	firefox	2560	1440	1	light	view	Open Sans;FreeSerif;Fira Code;hintslight;none	https://www.fws.gov/refuge/arctic	public domain (U.S. Fish and Wildlife Service)	fish-and-wildlife-service
+check	cgit-source	web	chromium	1920	1080	1	light	view	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://git.zx2c4.com/wireguard-tools/tree/src/config.c	GPL-2.0	wireguard
+check	kubernetes-zh	web	chromium	1920	1080	2	light	view	Open Sans;FreeSerif;Fira Code;hintslight;none	https://kubernetes.io/zh-cn/docs/concepts/overview/components/	CC BY 4.0	kubernetes
+check	long-novel	long	firefox	1200	1080	1	light	40000	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://www.gutenberg.org/cache/epub/1342/pg1342-images.html	public domain	project-gutenberg
+check	long-kernel-text	long	chromium	1440	1080	1	light	20000	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://docs.kernel.org/process/coding-style.html	GPL-2.0	linux-kernel
+check	excalidraw	interface	chromium	1440	900	2	light	view	Open Sans;FreeSerif;Fira Code;hintslight;none	https://excalidraw.com/	MIT	excalidraw
+check	diagram-graph	diagram	chromium	1600	1200	1	light	view	Liberation Sans;Liberation Serif;Liberation Mono;hintslight;none	https://graphviz.org/Gallery/directed/unix.svg	EPL-1.0	graphviz
+held	web-01	web	chromium	1920	1080	1	dark	view	Adwaita Sans;Nimbus Roman;Adwaita Mono;hintnone;none	https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout/Basic_concepts	CC BY-SA 2.5	mozilla
+held	web-15	web	firefox	1920	1080	1	light	view	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://nixos.org/manual/nixpkgs/stable/	MIT	nixos
+held	web-03	web	firefox	1440	900	2	light	view	Adwaita Sans;Nimbus Roman;Adwaita Mono;hintnone;none	https://docs.freebsd.org/en/books/handbook/zfs/	FreeBSD Documentation License	freebsd
+held	web-04	web	chromium	1920	1080	1	light	view	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://docs.blender.org/manual/zh-hans/latest/interface/window_system/areas.html	CC BY-SA 4.0	blender
+held	web-05	web	firefox	2560	1440	1	light	view	Inter;C059;JetBrains Mono;hintmedium;none	https://www.nps.gov/yell/index.htm	public domain (National Park Service)	national-park-service
+held	web-06	web	chromium	1440	900	1.25	light	view	Inter;C059;JetBrains Mono;hintmedium;none	https://www.sqlite.org/lang_select.html	public domain	sqlite
+held	web-07	web	chromium	1920	1080	1	dark	view	Inter;C059;JetBrains Mono;hintmedium;none	https://docs.godotengine.org/en/stable/tutorials/2d/2d_lights_and_shadows.html	CC BY 3.0	godot
+held	web-14	web	firefox	1920	1080	1	light	view	Adwaita Sans;Nimbus Roman;Adwaita Mono;hintnone;none	https://docs.blender.org/manual/ar/latest/interface/window_system/introduction.html	CC BY-SA 4.0	blender
+held	web-09	web	chromium	2560	1440	1	light	view	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://www.weather.gov/	public domain (National Weather Service)	noaa
+held	web-10	web	firefox	1920	1080	2	dark	view	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://docs.godotengine.org/ja/4.x/getting_started/introduction/index.html	CC BY 3.0	godot
+held	web-11	web	chromium	1440	900	1	light	view	Adwaita Sans;Nimbus Roman;Adwaita Mono;hintnone;none	https://www.postgresql.org/docs/current/functions-string.html	PostgreSQL licence	postgresql
+held	web-12	web	firefox	1440	900	1.5	light	view	Inter;C059;JetBrains Mono;hintmedium;none	https://www.noaa.gov/education/resource-collections/marine-life/coral-reef-ecosystems	public domain (NOAA)	noaa
+held	web-13	web	chromium	1920	1080	1	light	view	Inter;C059;JetBrains Mono;hintmedium;none	https://searchfox.org/mozilla-central/source/gfx/2d/Blur.cpp	MPL-2.0	mozilla
+held	long-01	long	chromium	1200	1080	1	light	36000	Adwaita Sans;Nimbus Roman;Adwaita Mono;hintnone;none	https://www.postgresql.org/docs/current/libpq-exec.html	PostgreSQL licence	postgresql
+held	long-02	long	firefox	1600	1080	1	light	all	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://www.nps.gov/yell/learn/nature/geology.htm	public domain (National Park Service)	national-park-service
+held	long-03	long	firefox	1440	1080	1	dark	16000	Inter;C059;JetBrains Mono;hintmedium;none	https://docs.godotengine.org/en/stable/tutorials/3d/standard_material_3d.html	CC BY 3.0	godot
+held	long-04	long	chromium	1920	1080	1	light	24000	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://docs.freebsd.org/en/books/handbook/network/	FreeBSD Documentation License	freebsd
+held	interface-01	interface	chromium	1920	1080	1	light	view	IBM Plex Sans;IBM Plex Serif;IBM Plex Mono;hintslight;none	https://gchq.github.io/CyberChef/#recipe=To_Hexdump(16,false,false,false)&input=V2hlbiBpbiB0aGUgQ291cnNlIG9mIGh1bWFuIGV2ZW50cywgaXQgYmVjb21lcyBuZWNlc3NhcnkgZm9yIG9uZSBwZW9wbGUgdG8gZGlzc29sdmUgdGhlIHBvbGl0aWNhbCBiYW5kcyB3aGljaCBoYXZlIGNvbm5lY3RlZCB0aGVtIHdpdGggYW5vdGhlciwgYW5kIHRvIGFzc3VtZSBhbW9uZyB0aGUgcG93ZXJzIG9mIHRoZSBlYXJ0aCwgdGhlIHNlcGFyYXRlIGFuZCBlcXVhbCBzdGF0aW9uIHRvIHdoaWNoIHRoZSBMYXdzIG9mIE5hdHVyZSBhbmQgb2YgTmF0dXJlJ3MgR29kIGVudGl0bGUgdGhlbSwgYSBkZWNlbnQgcmVzcGVjdCB0byB0aGUgb3BpbmlvbnMgb2YgbWFua2luZCByZXF1aXJlcyB0aGF0IHRoZXkgc2hvdWxkIGRlY2xhcmUgdGhlIGNhdXNlcyB3aGljaCBpbXBlbCB0aGVtIHRvIHRoZSBzZXBhcmF0aW9uLgoKV2UgaG9sZCB0aGVzZSB0cnV0aHMgdG8gYmUgc2VsZi1ldmlkZW50LCB0aGF0IGFsbCBtZW4gYXJlIGNyZWF0ZWQgZXF1YWwsIHRoYXQgdGhleSBhcmUgZW5kb3dlZCBieSB0aGVpciBDcmVhdG9yIHdpdGggY2VydGFpbiB1bmFsaWVuYWJsZSBSaWdodHMsIHRoYXQgYW1vbmcgdGhlc2UgYXJlIExpZmUsIExpYmVydHkgYW5kIHRoZSBwdXJzdWl0IG9mIEhhcHBpbmVzcy4	Apache-2.0	cyberchef
+held	interface-02	interface	firefox	1440	900	2	dark	view	Inter;C059;JetBrains Mono;hintmedium;none	https://squoosh.app/	Apache-2.0	squoosh

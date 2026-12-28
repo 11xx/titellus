@@ -1,0 +1,9 @@
+# set	name	program	pages	dpi	file	source	licence	organisation
+tune	manual-poppler	poppler	60,61	110	tune-manual.pdf	https://www.debian.org/doc/manuals/debian-reference/	GPL-2.0 or later	debian
+tune	report-mupdf	mupdf	12	200	tune-guide.pdf	https://ntrs.nasa.gov/citations/20170001809	public domain (NASA)	nasa
+tune	paper-mupdf	mupdf	5,6	150	tune-paper.pdf	https://doi.org/10.1371/journal.pone.0185809	CC BY 4.0	plos
+check	isa-poppler	poppler	23,24	130	check-isa.pdf	https://github.com/riscv/riscv-isa-manual/releases/tag/riscv-isa-release-2c95522-2026-12-21	CC BY 4.0	risc-v
+check	standard-mupdf	mupdf	15	220	check-paper.pdf	https://doi.org/10.6028/NIST.FIPS.180-4	public domain (NIST)	nist
+held	document-01	poppler	20,21,30,31	150	held-manual.pdf	https://ctan.org/pkg/beamer	GFDL 1.3 or later, or LPPL 1.3c or later	beamer
+held	document-02	mupdf	1,3	140	held-paper.pdf	https://doi.org/10.21105/joss.03021	CC BY 4.0	joss
+held	document-03	poppler	1	200	held-report.pdf	https://pubs.usgs.gov/publication/fs20223046	public domain (USGS)	usgs

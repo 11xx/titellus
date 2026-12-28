@@ -1,0 +1,11 @@
+[package]
+name = "reader-common"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jxl-oxide = "=0.12.6"
+
+[build-dependencies]
+cc = "1.16"

@@ -1,0 +1,10 @@
+[package]
+name = "read_jxl_rs"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jxl = "=0.8.0"
+rayon = "1.12"
+reader-common = { path = "../common" }

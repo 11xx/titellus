@@ -1,0 +1,8 @@
+[workspace]
+members = ["common", "jxl-oxide", "jxl-rs"]
+resolver = "3"
+
+[profile.release]
+debug = false
+lto = "fat"
+codegen-units = 1

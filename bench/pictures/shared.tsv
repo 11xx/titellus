@@ -1,0 +1,8 @@
+# identifier	why it may be in more than one set
+firefox	browser engine: only two are to be had, and most real screens are drawn by them
+chromium	browser engine, as above
+poppler	engine that draws PDF files, also inside most viewers
+mupdf	engine that draws PDF files
+# Toolkits (GTK with Adwaita, Qt), fonts and generators of web pages (Sphinx) have no
+# identifier. Toolkits and generators are shared; the fonts chosen for a set are its own,
+# but scripts such as Chinese and Arabic fall back to Noto everywhere.
