@@ -65,7 +65,8 @@ typedef struct pairs_job {
     uint32_t columns;
     uint32_t count; /* of groups */
     uint32_t probes; /* groups that are probed, spread over the picture */
-    uint32_t probe_rows; /* of each of them */
+    uint32_t probe_rows; /* of each of them that is as high as the highest; lower ones have fewer */
+    uint32_t highest;
     size_t room; /* bytes of each stream of a group, at most */
     bool plain;
     bool always; /* whatever the other way would make of it */
@@ -211,7 +212,8 @@ static void probe_group(void *context, uint32_t worker, uint32_t index) {
     const uint32_t start = (uint32_t)((uint64_t)index * job->count / job->probes);
     const uint32_t span = (uint32_t)((index + 1ULL) * job->count / job->probes) - start;
     const tit_photo_group g = open_group(job, w, start + scatter(index, span));
-    const uint32_t count = (job->probe_rows < g.height) ? job->probe_rows : g.height;
+    const uint32_t share = (uint32_t)(((uint64_t)job->probe_rows * g.height + job->highest - 1U) / job->highest);
+    const uint32_t count = (share < g.height) ? share : g.height;
     uint32_t far = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t top = i * g.height / count;
@@ -608,6 +610,7 @@ tit_pairs_result tit_photo_code_pairs(tit_photo *photo, tit_pool *pool, const ti
         .count = columns * rows,
         .probes = probes,
         .probe_rows = (probe_rows == 0U) ? 1U : probe_rows,
+        .highest = highest,
         .room = (size_t)widest * highest * WORD_BYTES + HEADER_BYTES,
         .plain = plain,
         .always = always,

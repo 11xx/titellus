@@ -347,14 +347,20 @@ typedef enum trap {
     TRAP_BANDS, /* two kinds of groups take turns */
     TRAP_STRIP, /* the lists of all groups take more room than their pixels */
     TRAP_LATE_NOISE, /* rows that are not looked at need a longer list */
+    TRAP_FOOT, /* low groups below high ones are of another kind, but matter little */
 } trap;
 
 static uint32_t draw_trap(trap kind, uint32_t x, uint32_t y, uint32_t *random) {
-    const uint32_t green = 16U + (next_random(random) >> 7U) % 224U;
+    const bool is_calm = kind == TRAP_FOOT && y < 256U;
+    const uint32_t dots = next_random(random) >> 7U;
+    const uint32_t green = is_calm ? 60U + x / 8U + dots % 4U : 16U + dots % 224U;
     const uint32_t noise = next_random(random) >> 7U;
     uint32_t red = green + noise % 7U - 3U;
     uint32_t blue = green + noise / 7U % 7U - 3U;
-    if (kind == TRAP_ZIGZAG) {
+    if (is_calm) {
+        red = green + noise % 2U;
+        blue = green + noise / 8U % 2U;
+    } else if (kind == TRAP_ZIGZAG || kind == TRAP_FOOT) {
         red = green + (((x ^ y) & 1U) != 0U ? 1U : UINT32_MAX);
     } else if (kind == TRAP_BANDS && (x / TIT_MAX_GROUP_DIM) % 2U != 0U) {
         red = green + 11U;
@@ -454,6 +460,7 @@ int main(void) {
     check_trap(many, TRAP_BANDS, 2048U, 512U, TIT_MAX_GROUP_DIM);
     check_trap(many, TRAP_STRIP, 1U, 262145U, 256U);
     check_trap(many, TRAP_LATE_NOISE, 600U, 600U, TIT_MAX_GROUP_DIM);
+    check_trap(many, TRAP_FOOT, 1024U, 288U, 256U);
     tit_pool_close(many);
     tit_pool_close(one);
     free(rgba);
