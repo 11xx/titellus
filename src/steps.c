@@ -28,6 +28,9 @@ typedef struct group_writer {
     uint32_t height;
     row_view *rows;
     uint64_t next; /* the pixel of the group behind the last one written */
+    uint32_t y; /* the row that was looked at last, and the steps there and above */
+    const tit_step *here;
+    const tit_step *above;
 } group_writer;
 
 /* What stands around a pixel. */
@@ -42,29 +45,38 @@ static uint32_t context_of(const around *a) {
     return TIT_PALETTE_CONTEXTS + tit_pixel_kind(a->left, a->up, a->up_left, a->up_right, 0U);
 }
 
-static uint32_t colour_at(const row_view *row, uint32_t x) {
-    const tit_step *low = row->at;
-    const tit_step *high = row->end;
-    while (high - low > 1) {
-        const tit_step *middle = low + (high - low) / 2;
-        if (middle->x <= x) {
-            low = middle;
-        } else {
-            high = middle;
-        }
+/* The last step that is not behind a column, from one that is not. */
+static const tit_step *step_at(const tit_step *from, const tit_step *end, uint32_t x) {
+    while (from + 1 < end && from[1].x <= x) {
+        from += 1;
     }
-    return low->colour;
+    return from;
 }
 
-static uint32_t context_at(const group_writer *w, uint64_t pixel) {
+/* What stands around a pixel, which may not lie before the last one asked for. */
+static uint32_t context_at(group_writer *w, uint64_t pixel) {
     const uint32_t x = (uint32_t)(pixel % w->width);
     const uint32_t y = (uint32_t)(pixel / w->width);
     const uint32_t at = w->x0 + x;
-    around a;
-    a.up = (y > 0U) ? colour_at(&w->rows[y - 1U], at) : (x > 0U) ? colour_at(&w->rows[y], at - 1U) : 0U;
-    a.left = (x > 0U) ? colour_at(&w->rows[y], at - 1U) : a.up;
-    a.up_left = (x > 0U && y > 0U) ? colour_at(&w->rows[y - 1U], at - 1U) : a.left;
-    a.up_right = (x + 1U < w->width && y > 0U) ? colour_at(&w->rows[y - 1U], at + 1U) : a.up;
+    const uint32_t before = (x > 0U) ? at - 1U : at;
+    if (w->y != y || w->here == NULL) {
+        w->y = y;
+        w->here = w->rows[y].at;
+        w->above = w->rows[(y > 0U) ? y - 1U : 0U].at;
+    }
+    w->here = step_at(w->here, w->rows[y].end, before);
+    if (y == 0U) {
+        const uint32_t left = (x > 0U) ? w->here->colour : 0U;
+        return context_of(&(around){.left = left, .up = left, .up_left = left, .up_right = left});
+    }
+    const tit_step *end = w->rows[y - 1U].end;
+    w->above = step_at(w->above, end, before);
+    const tit_step *up = step_at(w->above, end, at);
+    around a = {.up = up->colour, .up_left = w->above->colour, .up_right = up->colour};
+    a.left = (x > 0U) ? w->here->colour : a.up;
+    if (x + 1U < w->width) {
+        a.up_right = step_at(up, end, at + 1U)->colour;
+    }
     return context_of(&a);
 }
 
