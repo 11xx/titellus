@@ -13,6 +13,7 @@ enum {
     CLASSES = 160,
     PAGE = 1 << 21, /* a large page, which the system clears when it is first touched */
     PART = 1 << 18, /* what a worker takes of a page at a time */
+    STEP = 1 << 12, /* sizes of larger blocks are rounded up to */
     TOUCHED_PAGES = 8, /* of a large block, by the thread that asks for it */
 };
 
@@ -165,20 +166,24 @@ static void touch(uint8_t *memory, size_t size) {
     }
 }
 
-/* Takes one or more parts of a page. */
-static uint8_t *take_parts(tit_heap *heap, size_t size) {
+/* Takes a part of a page. When it does not fit into the one in use, the one with more room left is used from then on. */
+static uint8_t *take_part(tit_heap *heap, size_t size) {
     pthread_mutex_lock(&heap->lock);
-    if ((size_t)(heap->end - heap->at) < size) {
-        heap->at = heap->ready;
-        heap->ready = NULL;
-        if (heap->at == NULL) {
-            heap->at = reserve(heap, PAGE);
-            touch(heap->at, PAGE);
-        }
-        heap->end = (heap->at != NULL) ? heap->at + PAGE : NULL;
-    }
     uint8_t *memory = heap->at;
-    heap->at += (memory != NULL) ? size : 0U;
+    if ((size_t)(heap->end - heap->at) >= size) {
+        heap->at += size;
+    } else {
+        memory = heap->ready;
+        heap->ready = NULL;
+        if (memory == NULL) {
+            memory = reserve(heap, PAGE);
+            touch(memory, PAGE);
+        }
+        if (memory != NULL && PAGE - size > (size_t)(heap->end - heap->at)) {
+            heap->at = memory + size;
+            heap->end = memory + PAGE;
+        }
+    }
     pthread_mutex_unlock(&heap->lock);
     return memory;
 }
@@ -232,10 +237,10 @@ static void *take(tit_heap_worker *w, size_t size, bool *is_new) {
         touch(pages, whole);
         b = (block *)(void *)pages;
     } else if (whole > PART) {
-        b = (block *)(void *)take_parts(w->heap, (whole + PART - 1U) & ~((size_t)PART - 1U));
+        b = (block *)(void *)take_part(w->heap, (whole + STEP - 1U) & ~((size_t)STEP - 1U));
     } else {
         if ((size_t)(w->end - w->at) < whole) {
-            w->at = take_parts(w->heap, PART);
+            w->at = take_part(w->heap, PART);
             w->end = (w->at != NULL) ? w->at + PART : NULL;
         }
         b = (block *)(void *)w->at;
