@@ -6,7 +6,7 @@
 
 /*
  * The dictionary at the beginning of a frame that says which boxes of earlier sheets are put where. Colours are added
- * to what the frame itself holds; alpha is left as it is.
+ * to what the frame itself holds.
  */
 typedef struct tit_spot {
     uint32_t x;
@@ -23,8 +23,15 @@ typedef struct tit_patch {
     uint32_t count; /* at least 1 */
 } tit_patch;
 
+/* What patches do to the alpha of the frame. */
+typedef enum tit_patch_alpha {
+    TIT_PATCH_NO_ALPHA, /* there is none */
+    TIT_PATCH_KEEP_ALPHA,
+    TIT_PATCH_ADD_ALPHA,
+} tit_patch_alpha;
+
 /* Starts the section with the dictionary. */
 bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, uint32_t count, const tit_spot *spots,
-                     bool has_alpha);
+                     tit_patch_alpha alpha);
 
 #endif

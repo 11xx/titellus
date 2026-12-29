@@ -23,6 +23,11 @@ enum {
     PLACE_BITS = 18, /* of a colour in the palette */
     COSTLY = 1000,
     DENSE = 16, /* uneven pixels for each colour, which only drawings and grey pictures have */
+    ECHO_WIDTH = 8, /* pixels that have to come again */
+    ECHO_SHARE_BITS = 4, /* one in 16 places is looked at */
+    ECHO_SLOT_BITS = 14,
+    LARGEST_ICON = 1 << 21, /* pixels */
+    ECHO_LEAST = 7, /* one in so many places has come before, at least, in what repeats itself */
     MAX_SHIFT = 2 * TILE, /* pixels that a side moves at most */
     SPOT = 64, /* pixels of a row, and rows, that one spot of a quick look stands for */
     NOISY = SPOT / 2, /* pixels in it unlike their left and unlike the one above */
@@ -355,6 +360,66 @@ bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view
     sorter s = {.regions = regions, .view = view};
     tit_pool_run(pool, regions->count, sort_one, &s);
     return !atomic_load(&s.failed);
+}
+
+/* Counts in a row the places where pixels change that are looked at, and those that have come before. */
+static void count_echoes(const uint32_t *row, const uint32_t *above, uint32_t width, uint32_t *seen, uint32_t *looks,
+                         uint32_t *echoes) {
+    for (uint32_t x = 1; x + ECHO_WIDTH <= width; ++x) {
+        const bool is_even = row[x] == row[x - 1U] || (row[x] == above[x] && row[x - 1U] == above[x - 1U]);
+        const uint32_t pair = (row[x] ^ row[x - 1U] * 0x85EBCA77U) * 0x9E3779B1U;
+        if (is_even || pair >> (32U - ECHO_SHARE_BITS) != 0U) {
+            continue; /* the pixels themselves say which places are looked at, so that all that are alike are */
+        }
+        uint64_t hash = pair;
+        for (uint32_t i = 1; i < ECHO_WIDTH; ++i) {
+            hash = (hash ^ row[x + i]) * UINT64_C(0x9E3779B97F4A7C15);
+            hash ^= hash >> 32U;
+        }
+        uint32_t *slot = &seen[hash >> (64U - ECHO_SLOT_BITS)];
+        const uint32_t mark = (uint32_t)hash | 1U;
+        *echoes += (*slot == mark) ? 1U : 0U;
+        *looks += 1U;
+        *slot = mark;
+    }
+}
+
+/* Whether so much of a picture is clear as it is around an icon, but not around a window and its shadow. */
+static bool is_mostly_around(const tit_view *view) {
+    enum { STEP = 8, SHARE = 4 };
+    uint32_t clear = 0;
+    uint32_t pixels = 0;
+    for (uint32_t y = STEP / 2U; y < view->height; y += STEP) {
+        const uint8_t *alpha = view->pixels + y * view->stride + 3U;
+        for (uint32_t x = 0; x < view->width; ++x) {
+            clear += (alpha[(size_t)x * view->bytes] == 0U) ? 1U : 0U;
+        }
+        pixels += view->width;
+    }
+    return clear > pixels / SHARE;
+}
+
+bool tit_is_icon(const tit_view *view, bool *is_icon) {
+    *is_icon = (uint64_t)view->width * view->height <= LARGEST_ICON && is_mostly_around(view);
+    if (!*is_icon) {
+        return true;
+    }
+    uint32_t *seen = tit_new_zeroed((size_t)1U << ECHO_SLOT_BITS, sizeof *seen);
+    uint32_t *rows = tit_new(2U * (size_t)view->width * sizeof *rows);
+    uint32_t looks = 0;
+    uint32_t echoes = 0;
+    const bool ok = seen != NULL && rows != NULL;
+    for (uint32_t y = 0; ok && y < view->height; ++y) {
+        uint32_t *row = rows + (size_t)(y % 2U) * view->width;
+        tit_load_pixels(view, 0U, y, view->width, row);
+        if (y > 0U) {
+            count_echoes(row, rows + (size_t)(1U - y % 2U) * view->width, view->width, seen, &looks, &echoes);
+        }
+    }
+    *is_icon = echoes * ECHO_LEAST < looks;
+    tit_drop(seen);
+    tit_drop(rows);
+    return ok;
 }
 
 bool tit_is_all_photo(const tit_view *view, bool *is_photo) {

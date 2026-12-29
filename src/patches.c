@@ -41,7 +41,7 @@ static void push(patch_list *s, uint32_t context, uint32_t value) {
     }
 }
 
-static void push_patch(patch_list *s, const tit_patch *p, const tit_spot *spots, bool has_alpha) {
+static void push_patch(patch_list *s, const tit_patch *p, const tit_spot *spots, tit_patch_alpha alpha) {
     push(s, SLOT, p->slot);
     push(s, PLACE_IN_SHEET, p->x);
     push(s, PLACE_IN_SHEET, p->y);
@@ -58,20 +58,20 @@ static void push_patch(patch_list *s, const tit_patch *p, const tit_spot *spots,
             push(s, NEXT_SPOT, tit_pack_signed((int32_t)spot->y - (int32_t)spot[-1].y));
         }
         push(s, MODE, MODE_ADD);
-        if (has_alpha) {
-            push(s, MODE, MODE_KEEP);
+        if (alpha != TIT_PATCH_NO_ALPHA) {
+            push(s, MODE, (alpha == TIT_PATCH_ADD_ALPHA) ? MODE_ADD : MODE_KEEP);
         }
     }
 }
 
 /* Lists the patches in one of the ways, and says how many bits that takes: infinitely many if it does not fit. */
 static float list_patches(patch_list *s, uint32_t way, const tit_patch *patches, uint32_t count, const tit_spot *spots,
-                          bool has_alpha) {
+                          tit_patch_alpha alpha) {
     s->config = ways[way];
     s->fits = true;
     push(s, PATCH_COUNT, count);
     for (uint32_t i = 0; i < count; ++i) {
-        push_patch(s, &patches[i], spots, has_alpha);
+        push_patch(s, &patches[i], spots, alpha);
     }
     float bits = (float)s->extra_bits;
     for (uint32_t c = 0; c < CONTEXTS; ++c) {
@@ -95,7 +95,7 @@ static bool put_list(tit_bits *out, tit_pool *pool, const patch_list *s) {
 }
 
 bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, uint32_t count, const tit_spot *spots,
-                     bool has_alpha) {
+                     tit_patch_alpha alpha) {
     patch_list lists[WAYS] = {{.fits = false}};
     tit_counts *counts = tit_new_zeroed(WAYS, sizeof *counts);
     size_t room = 1U + count * 6U;
@@ -108,7 +108,7 @@ bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, ui
     for (uint32_t w = 0; w < WAYS && ok; ++w) {
         lists[w].symbols.counts = &counts[w];
         ok = tit_symbols_reserve(&lists[w].symbols, room);
-        const float bits = ok ? list_patches(&lists[w], w, patches, count, spots, has_alpha) : INFINITY;
+        const float bits = ok ? list_patches(&lists[w], w, patches, count, spots, alpha) : INFINITY;
         best = (bits < least) ? w : best;
         least = (bits < least) ? bits : least;
     }

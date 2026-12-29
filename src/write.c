@@ -233,7 +233,7 @@ static bool has_few_patches(const writer *w) {
 }
 
 /* The whole picture in one frame. Without a region that is sorted already, or with alpha, this sorts it. */
-static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool has_alpha) {
+static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool has_alpha, bool is_icon) {
     tit_region all = {.width = w->view.width, .height = w->view.height};
     w->view.ignored = has_alpha ? 0U : w->view.ignored;
     if (sorted != NULL && !has_alpha) {
@@ -241,7 +241,7 @@ static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool 
     } else if (!tit_sort_region(&all, &w->view)) {
         return false;
     }
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, is_icon);
 }
 
 /* How many pixels of a region are not opaque. */
@@ -286,7 +286,7 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     }
     p.sheets.is_wide = p.sheets.is_wide || p.layer.is_wide;
     if (ok && (w->words.is_tangled || !p.layer.fits || p.sheets.is_refused || !has_few_patches(w))) {
-        return put_whole(w, file, NULL, has_alpha);
+        return put_whole(w, file, NULL, has_alpha, false);
     }
     ok = ok && (!has_alpha || tit_add_indexed(&p.sheets, &p.alpha, NULL));
     tit_count_frame(&p.sheets, w->view.width, w->view.height);
@@ -299,7 +299,7 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     const bool is_table = w->is_ruled && tit_file_size(&p.sheets) < size / 2U; /* its rules cost more than alpha */
     if (ok && has_alpha && !is_table && is_like_icon(w, size)) {
         tit_file whole = {0};
-        ok = put_whole(w, &whole, NULL, true);
+        ok = put_whole(w, &whole, NULL, true, false);
         *file = (ok && tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;
     }
     return ok;
@@ -351,7 +351,7 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = FLT_MAX};
     tit_pool_widen(w->pool);
     w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, false);
 }
 
 static bool put_all(writer *w, bool has_alpha, tit_file *file) {
@@ -372,7 +372,11 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     }
     const bool translucent = has_alpha && !tit_is_opaque(w->pool, v);
     if (translucent && (uint64_t)v->width * v->height <= ICON_PIXELS) {
-        return put_whole(w, file, NULL, true);
+        return put_whole(w, file, NULL, true, false);
+    }
+    bool is_icon = false; /* which is folded, and that is only done with pixels that are the caller's */
+    if (translucent && v->deep == NULL && !tit_is_icon(v, &is_icon)) {
+        return false;
     }
     w->is_translucent = translucent;
     w->view.ignored = 0xFF000000U; /* alpha is written apart from the page */
@@ -383,10 +387,13 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     if (is_photo) {
         return put_photo(w, translucent, file);
     }
+    if (is_icon) {
+        return put_whole(w, file, NULL, true, true);
+    }
     if (!read_page(w, !translucent)) {
         return false;
     }
-    return is_filled(w) ? put_whole(w, file, w->regions.items, translucent) : put_picture(w, file, translucent);
+    return is_filled(w) ? put_whole(w, file, w->regions.items, translucent, false) : put_picture(w, file, translucent);
 }
 
 /* What the header will say. False when it cannot, or when the bits do not go with the layout. */

@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 
 #include "drawing.h"
+#include "folded.h"
 #include "memory.h"
 #include "photo.h"
 #include "photo_deep.h"
@@ -108,22 +109,40 @@ static bool finish(candidate *c, const whole *w, const tit_file *frames) {
     return true;
 }
 
+static bool add_candidate(tit_file *file, const candidate *c) {
+    return tit_add_bits(file, &c->header) && tit_add_parts(file, c->frames->parts, c->frames->count);
+}
+
 /*
- * Where the sample leaves it open what suits a picture best, both ways are tried. As a drawing takes a while, there is
- * time for the slower way with photographs too, but for large pictures that are not opaque.
+ * Where the sample leaves it open what suits a picture best, both ways are tried. That is seldom so without alpha, and a
+ * drawing is chosen in doubt, as it is read much faster. What is clear often repeats, which the sample does not see, and
+ * a drawing takes a while, so there is time for the slower way with photographs too, but for large pictures.
  */
-bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const tit_region *all, bool has_alpha) {
+bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const tit_region *all, bool has_alpha,
+                   bool is_icon) {
     whole w = {.view = view, .pool = pool, .has_alpha = has_alpha};
+    const float open_from = has_alpha ? 0.8F : 1.05F;
+    const float shaded_from = 1.2F;
+    const float open_to = has_alpha ? 2.0F : shaded_from;
+    const bool is_small = (uint64_t)view->width * view->height <= UNHURRIED_PIXELS;
+    if (is_icon && all->map_cost > shaded_from) {
+        tit_file frames = {0};
+        candidate folded;
+        bool fits = false;
+        if (!tit_add_folded(&frames, pool, view, is_small, &fits)) {
+            return false;
+        }
+        if (fits) {
+            return finish(&folded, &w, &frames) && add_candidate(file, &folded);
+        }
+    }
     bool ok = true;
-    const float open_from = 0.8F;
-    const float open_to = has_alpha ? 2.0F : 1.2F; /* what is clear often repeats, which the sample does not see */
     if (all->map_cost > open_to) {
         ok = add_photo(&w, false);
     } else if (all->map_cost < open_from) {
         ok = add_drawing(&w, 0U) && (w.drawing_fits || add_photo(&w, false));
     } else {
-        const uint64_t area = (uint64_t)view->width * view->height;
-        ok = add_photo(&w, !has_alpha || area <= UNHURRIED_PIXELS) && add_drawing(&w, tit_file_size(&w.as_photo));
+        ok = add_photo(&w, has_alpha && is_small) && add_drawing(&w, tit_file_size(&w.as_photo));
     }
     candidate drawing;
     candidate photo;
@@ -131,6 +150,5 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
         return false;
     }
     const bool draw = w.drawing_fits && (w.as_photo.count == 0U || drawing.size < photo.size);
-    const candidate *best = draw ? &drawing : &photo;
-    return tit_add_bits(file, &best->header) && tit_add_parts(file, best->frames->parts, best->frames->count);
+    return add_candidate(file, draw ? &drawing : &photo);
 }

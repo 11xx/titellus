@@ -516,7 +516,8 @@ static bool put_patches(sheet_work *w) {
     tit_patch *list = tit_new((m->cut_count + 1U) * sizeof *list);
     tit_spot *spots = tit_new((m->place_count + 1U) * sizeof *spots);
     const bool ok = list != NULL && spots != NULL && list_patches(m, w->sheets[0].corners, list, spots) &&
-                    tit_put_patches(w->patches, w->pool, list, m->cut_count, spots, w->has_alpha);
+                    tit_put_patches(w->patches, w->pool, list, m->cut_count, spots,
+                                    w->has_alpha ? TIT_PATCH_KEEP_ALPHA : TIT_PATCH_NO_ALPHA);
     tit_drop(list);
     tit_drop(spots);
     return ok;
