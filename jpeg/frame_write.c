@@ -139,7 +139,7 @@ static bool put_first_section(writer *w, tit_bits *out) {
     }
     tit_put_u32(out, &tij_scale_field, TIJ_SCALE_ONE);
     tit_put_u32(out, &tij_low_scale_field, 1U);
-    if (!tij_ac_put_contexts(&w->ac, out, &w->scratch) || !tit_bits_reserve(out, FRONT_BYTES)) {
+    if (!tij_ac_put_contexts(&w->ac, out, w->pool, &w->scratch) || !tit_bits_reserve(out, FRONT_BYTES)) {
         return false;
     }
     tit_put(out, 0U, 1U); /* not the usual factors between channels, which are not 0 */

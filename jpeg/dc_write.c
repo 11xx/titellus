@@ -46,28 +46,36 @@ uint32_t tij_low_group_count(const tij_channels *ch) {
     return tij_divide_up(ch->columns, TIJ_LOW_GROUP_BLOCKS) * tij_divide_up(ch->rows, TIJ_LOW_GROUP_BLOCKS);
 }
 
-/* Asks for the class of an error, from the first class up to but without the end. */
-static uint32_t ask_class(tit_tree *tree, uint32_t plane, uint32_t first, uint32_t end) {
+/*
+ * Asks for the class of an error, from the first class up to but without the end. leaves holds one for each code, so
+ * that questions whose answers do not matter are left out.
+ */
+static uint32_t ask_class(tit_tree *tree, const uint8_t *codes, const uint32_t *leaves, uint32_t first, uint32_t end) {
     if (end - first == 1U) {
-        return tit_add_leaf(tree, TIT_PREDICT_WEIGHTED, 0, (uint8_t)(plane * ERROR_CLASSES + first));
+        return leaves[codes[first]];
     }
     const uint32_t middle = (first + end) / 2U;
-    const uint32_t below = ask_class(tree, plane, first, middle);
-    const uint32_t above = ask_class(tree, plane, middle, end);
+    const uint32_t below = ask_class(tree, codes, leaves, first, middle);
+    const uint32_t above = ask_class(tree, codes, leaves, middle, end);
     return tit_ask(tree, TIT_WEIGHTED_ERROR, class_ends[middle - 1U], below, above);
 }
 
-static void make_tree(tit_tree *t, uint32_t low_groups, bool has_factors) {
+static void make_tree(tit_tree *t, const tit_codes *codes, uint32_t low_groups, bool has_factors) {
     t->count = 0;
     const uint32_t root = tit_add_question(t, TIT_STREAM, (int32_t)low_groups);
     const uint32_t rest = tit_add_question(t, TIT_STREAM, (int32_t)(3U * low_groups));
-    const uint32_t blocks = tit_add_leaf(t, TIT_PREDICT_ZERO, 0, BLOCKS_CONTEXT);
-    const uint32_t factors = tit_add_leaf(t, TIT_PREDICT_LEFT, 0, FACTORS_CONTEXT);
+    const uint32_t blocks = tit_add_leaf(t, TIT_PREDICT_ZERO, 0, codes->map[BLOCKS_CONTEXT]);
+    const uint32_t factors = tit_add_leaf(t, TIT_PREDICT_LEFT, 0, codes->map[FACTORS_CONTEXT]);
     const uint32_t about = has_factors ? tit_ask(t, TIT_CHANNEL, 1, factors, blocks) : blocks;
-    const uint32_t quants = tit_add_leaf(t, TIT_PREDICT_LEFT, 0, QUANT_CONTEXT);
-    uint32_t planes = ask_class(t, 2U, 0U, ERROR_CLASSES);
+    const uint32_t quants = tit_add_leaf(t, TIT_PREDICT_LEFT, 0, codes->map[QUANT_CONTEXT]);
+    uint32_t leaves[TIT_MAX_CONTEXTS];
+    for (uint32_t i = 0; i < codes->count; ++i) {
+        leaves[i] = tit_add_leaf(t, TIT_PREDICT_WEIGHTED, 0, (uint8_t)i);
+    }
+    uint32_t planes = ask_class(t, codes->map + (size_t)2U * ERROR_CLASSES, leaves, 0U, ERROR_CLASSES);
     for (uint32_t p = 2; p-- > 0U;) {
-        planes = tit_ask(t, TIT_CHANNEL, (int32_t)p, ask_class(t, p, 0U, ERROR_CLASSES), planes);
+        const uint32_t own = ask_class(t, codes->map + (size_t)p * ERROR_CLASSES, leaves, 0U, ERROR_CLASSES);
+        planes = tit_ask(t, TIT_CHANNEL, (int32_t)p, own, planes);
     }
     t->nodes[root].data.question.below = (uint16_t)planes;
     t->nodes[root].data.question.above = (uint16_t)rest;
@@ -223,7 +231,6 @@ bool tij_dc_open(tij_dc *dc, tit_pool *pool, const tij_channels *channels, const
     if (dc->groups_of == NULL || dc->factors_of == NULL || w.counts == NULL) {
         return false;
     }
-    make_tree(&dc->tree, dc->groups, factors->of[0] != NULL);
     tit_pool_run(pool, dc->groups, code_piece, &w);
     for (uint32_t i = 1; i < w.sums; ++i) {
         tit_add_counts(&w.counts[0], &w.counts[i], CONTEXTS);
@@ -231,7 +238,11 @@ bool tij_dc_open(tij_dc *dc, tit_pool *pool, const tij_channels *channels, const
     /* All that is told of the blocks is 0. A code that knows nothing else takes no bits for it. */
     w.counts[0].of[BLOCKS_CONTEXT][0] = 1U;
     dc->quants.counts = w.counts;
-    return !atomic_load(&w.failed) && code_quants(dc) && tit_group_contexts(&dc->codes, w.counts, CONTEXTS, true);
+    if (atomic_load(&w.failed) || !code_quants(dc) || !tit_group_contexts(&dc->codes, w.counts, CONTEXTS, true)) {
+        return false;
+    }
+    make_tree(&dc->tree, &dc->codes, dc->groups, factors->of[0] != NULL);
+    return true;
 }
 
 void tij_dc_close(tij_dc *dc) {
@@ -249,20 +260,17 @@ void tij_dc_close(tij_dc *dc) {
 }
 
 bool tij_dc_put_codes(tij_dc *dc, tit_bits *out, tit_pool *pool, tit_code_scratch *scratch) {
-    uint8_t *leaf_contexts = tit_new(TIT_TREE_LEAVES);
+    uint8_t *leaf_codes = tit_new(TIT_TREE_LEAVES);
     uint32_t leaves = 0;
-    if (leaf_contexts == NULL || !tit_bits_reserve(out, 16U)) {
-        tit_drop(leaf_contexts);
+    if (leaf_codes == NULL || !tit_bits_reserve(out, 16U)) {
+        tit_drop(leaf_codes);
         return false;
     }
     tit_put(out, 1U, 1U); /* there is a tree that streams may use */
-    bool ok = tit_put_tree(out, &dc->tree, leaf_contexts, &leaves, scratch);
-    for (uint32_t i = 0; i < leaves; ++i) {
-        leaf_contexts[i] = dc->codes.map[leaf_contexts[i]];
-    }
-    const tit_stream_kind kind = {.map = leaf_contexts, .contexts = leaves, .config = number_config};
+    bool ok = tit_put_tree(out, &dc->tree, leaf_codes, &leaves, scratch);
+    const tit_stream_kind kind = {.map = leaf_codes, .contexts = leaves, .config = number_config};
     ok = ok && tit_put_codes(out, pool, &dc->codes, dc->counts, CONTEXTS, &kind, scratch);
-    tit_drop(leaf_contexts);
+    tit_drop(leaf_codes);
     return ok;
 }
 

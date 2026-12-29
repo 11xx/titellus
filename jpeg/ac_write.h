@@ -41,7 +41,7 @@ bool tij_ac_open(tij_ac *ac, tit_pool *pool, const tij_channels *channels);
 void tij_ac_close(tij_ac *ac);
 
 /* Append what the format wants before all groups: the contexts of blocks, and the orders and codes. */
-bool tij_ac_put_contexts(const tij_ac *ac, tit_bits *out, tit_code_scratch *scratch);
+bool tij_ac_put_contexts(const tij_ac *ac, tit_bits *out, tit_pool *pool, tit_code_scratch *scratch);
 bool tij_ac_put_codes(tij_ac *ac, tit_bits *out, tit_pool *pool, tit_code_scratch *scratch);
 
 /* Appends the coefficients of up to TIT_STREAMS_AT_ONCE groups, each to an output of its own. */

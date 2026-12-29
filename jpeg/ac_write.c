@@ -4,6 +4,7 @@
 
 #include "block_mask.h"
 #include "cluster.h"
+#include "map_write.h"
 #include "memory.h"
 
 enum {
@@ -255,7 +256,7 @@ void tij_ac_close(tij_ac *ac) {
     tit_free_codes(&ac->codes);
 }
 
-bool tij_ac_put_contexts(const tij_ac *ac, tit_bits *out, tit_code_scratch *scratch) {
+bool tij_ac_put_contexts(const tij_ac *ac, tit_bits *out, tit_pool *pool, tit_code_scratch *scratch) {
     const tij_block_contexts *b = &ac->contexts;
     if (!tit_bits_reserve(out, 512U)) {
         return false;
@@ -272,7 +273,7 @@ bool tij_ac_put_contexts(const tij_ac *ac, tit_bits *out, tit_code_scratch *scra
     for (uint32_t i = 0; i < TIJ_CHANNELS; ++i) {
         memcpy(map + (size_t)i * TIJ_BLOCK_KINDS * b->low_contexts, b->of[tij_channel_order[i]], b->low_contexts);
     }
-    return tit_put_context_map(out, map, TIJ_CHANNELS * TIJ_BLOCK_KINDS * b->low_contexts, scratch);
+    return tij_map_write(map, TIJ_CHANNELS * TIJ_BLOCK_KINDS * b->low_contexts, out, pool, scratch);
 }
 
 /* Lists an order as the format does: each place by its rank among those that are left. */
@@ -332,7 +333,7 @@ bool tij_ac_put_codes(tij_ac *ac, tit_bits *out, tit_pool *pool, tit_code_scratc
         return false;
     }
     tit_put(out, 0U, 1U); /* no copies */
-    if (!tit_put_context_map(out, ac->map, contexts, scratch) || !tit_bits_reserve(out, 16U)) {
+    if (!tij_map_write(ac->map, contexts, out, pool, scratch) || !tit_bits_reserve(out, 16U)) {
         return false;
     }
     tit_put(out, 0U, 1U); /* not prefix codes */
