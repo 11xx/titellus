@@ -8,7 +8,7 @@
 
 enum {
     PLACES = 4,
-    LANE_ROWS = 128, /* of one lane that are stored before they are packed, while they are in the cache */
+    LANE_ROWS = 256, /* of one lane at a time that are stored before they are packed; each turn looks up its colours */
     SHARED_ROWS = 32, /* the same for all lanes at once, when these have the same colours */
     BATCH_ROWS = 8, /* and when they hold samples */
     ROWS_AHEAD = 2, /* that are asked for before they are written */
@@ -167,23 +167,41 @@ static void split_row(const int16_t *from, uint32_t width, uint32_t bytes, uint8
 }
 
 #if TIT_X86
-/* Sixteen bytes are written for four pixels, so the last ones are left to the plain way. */
-TIT_AVX2 static void split_row_avx2(const int16_t *from, uint32_t width, uint32_t bytes, uint8_t *low, uint8_t *high) {
-    enum { STEP = 4 };
-    const __m128i all = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+/* The bytes of eight pixels, which stand in 16 bits each; with 3 bytes for a pixel, the last 8 bytes are of no use. */
+TIT_AVX2 static inline __attribute__((always_inline)) __m256i join_bytes(__m256i first, __m256i second,
+                                                                         uint32_t bytes) {
+    const __m256i joined = _mm256_permute4x64_epi64(_mm256_packus_epi16(first, second), 0xD8);
+    if (bytes == 4U) {
+        return joined;
+    }
     const __m128i close = _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1);
-    const __m128i order = (bytes == 3U) ? close : all;
+    const __m256i closed = _mm256_shuffle_epi8(joined, _mm256_broadcastsi128_si256(close));
+    return _mm256_permutevar8x32_epi32(closed, _mm256_setr_epi32(0, 1, 2, 4, 5, 6, 7, 7));
+}
+
+/* Writes 32 bytes for eight pixels, so the last pixels of a row are left to the plain way. */
+TIT_AVX2 static inline __attribute__((always_inline)) void split_row_by(const int16_t *from, uint32_t width,
+                                                                        uint32_t bytes, uint8_t *low, uint8_t *high) {
+    enum { STEP = 8, WRITTEN = 32 };
     const __m256i least = _mm256_set1_epi16(UINT8_MAX);
     size_t x = 0;
-    for (; x + 2U * STEP <= width; x += STEP) {
-        const __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(from + x * PLACES));
-        const __m256i split = _mm256_packus_epi16(_mm256_and_si256(v, least), _mm256_srli_epi16(v, 8));
-        const __m256i halves = _mm256_permute4x64_epi64(split, 0xD8);
-        _mm_storeu_si128((__m128i *)(void *)(low + x * bytes), _mm_shuffle_epi8(_mm256_castsi256_si128(halves), order));
-        _mm_storeu_si128((__m128i *)(void *)(high + x * bytes),
-                         _mm_shuffle_epi8(_mm256_extracti128_si256(halves, 1), order));
+    for (; x * bytes + WRITTEN <= (size_t)width * bytes; x += STEP) {
+        const __m256i first = _mm256_loadu_si256((const __m256i *)(const void *)(from + x * PLACES));
+        const __m256i second = _mm256_loadu_si256((const __m256i *)(const void *)(from + (x + STEP / 2U) * PLACES));
+        _mm256_storeu_si256((__m256i *)(void *)(low + x * bytes),
+                            join_bytes(_mm256_and_si256(first, least), _mm256_and_si256(second, least), bytes));
+        _mm256_storeu_si256((__m256i *)(void *)(high + x * bytes),
+                            join_bytes(_mm256_srli_epi16(first, 8), _mm256_srli_epi16(second, 8), bytes));
     }
     split_row(from + x * PLACES, width - (uint32_t)x, bytes, low + x * bytes, high + x * bytes);
+}
+
+TIT_AVX2 static void split_row_avx2(const int16_t *from, uint32_t width, uint32_t bytes, uint8_t *low, uint8_t *high) {
+    if (bytes == 4U) {
+        split_row_by(from, width, 4U, low, high);
+    } else {
+        split_row_by(from, width, 3U, low, high);
+    }
 }
 #endif
 
