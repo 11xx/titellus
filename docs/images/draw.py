@@ -169,6 +169,9 @@ def draw_letters(theme, narrow, serif, regular, bold):
     return picture
 
 
+TIME = "time to save + time to open"
+
+
 def draw_speed(theme, narrow, serif, regular, bold):
     width, height = (400, 400) if narrow else (840, 440)
     left, right, top, bottom = (44, 4, 14, 50) if narrow else (78, 4, 18, 54)
@@ -192,7 +195,7 @@ def draw_speed(theme, narrow, serif, regular, bold):
     for ms, name in ((10, "10 ms"), (100, "100 ms"), (1000, "1 second")):
         picture.add(f'<path stroke="{colour["quiet"]}" d="M{across(ms):.1f} {down(0):.1f}v5"/>')
         picture.text(regular, name, across(ms), down(0) + 20, small, colour["quiet"], "middle")
-    picture.text(regular, "time to save and open a picture", width - right, height - 8, small, colour["quiet"], "end")
+    picture.text(regular, TIME, width - right, height - 8, label, colour["ink"], "end")
     if narrow:
         picture.text(regular, "size in kB", 0, height - 8, small, colour["quiet"])
 
@@ -231,13 +234,14 @@ def draw_speed(theme, narrow, serif, regular, bold):
 
 def draw_long_page(theme, narrow, serif, regular, bold):
     width, row, top = 400 if narrow else 840, 34 if narrow else 42, 8
-    height = top + row * len(LONG_PAGE) + 4
+    rows = top + row * len(LONG_PAGE) + 4
+    height = rows + (24 if narrow else 28)
     name_size, size, thick = (12, 11.5, 16) if narrow else (15, 14, 20)
     left, room = (130, 118) if narrow else (186, 170)
     picture = Picture(width, height, theme)
     colour = picture.colour
 
-    page = (height - 8, (height - 8) * 1920 / 20958)   # to scale
+    page = (rows - 8, (rows - 8) * 1920 / 20958)   # to scale
     lengths = random.Random(4)
     lines, y = "", 8
     while y < page[0]:
@@ -255,6 +259,7 @@ def draw_long_page(theme, narrow, serif, regular, bold):
         picture.bar(left, y - thick / 2, long, thick, colour["red" if own else "pale"])
         picture.text(font, f"{kb:,} kB", left + long + 8, y + 5, size, colour["ink"])
         picture.text(font, time, width - 2, y + 5, size, colour["ink" if own else "quiet"], "end")
+    picture.text(regular, TIME, width - 2, height - 8, size, colour["ink"], "end")
     return picture
 
 
