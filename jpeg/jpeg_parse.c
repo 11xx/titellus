@@ -22,6 +22,7 @@ typedef struct parser {
     uint8_t quant_slots[TIJ_COMPONENTS]; /* as the frame names them */
     bool is_progressive;
     bool has_frame;
+    uint8_t next_bits[TIJ_COMPONENTS][TIJ_COEFFICIENTS]; /* one more than the bit that the last scan ended with, or 0 */
 } parser;
 
 static uint32_t read_big(const uint8_t *p) {
@@ -169,6 +170,23 @@ static titellus_status read_quants(parser *p, const uint8_t *s, size_t size) {
     return TITELLUS_OK;
 }
 
+/*
+ * Whether a scan brings bits of coefficients that come right behind those that are known. Files that bring some twice
+ * cannot be made again from what the last scan leaves.
+ */
+static bool adds_bits(parser *p, const tij_scan *scan) {
+    for (uint32_t i = 0; i < scan->count; ++i) {
+        uint8_t *next = p->next_bits[scan->parts[i].component];
+        for (uint32_t k = scan->first; k <= scan->last; ++k) {
+            if (next[k] != ((scan->high == 0U) ? 0U : scan->high + 1U)) {
+                return false;
+            }
+            next[k] = (uint8_t)(scan->low + 1U);
+        }
+    }
+    return true;
+}
+
 static bool is_scan_sound(const parser *p, const tij_scan *scan) {
     if (!p->is_progressive) {
         return scan->first == 0U && scan->last == TIJ_COEFFICIENTS - 1U && scan->high == 0U && scan->low == 0U;
@@ -210,7 +228,10 @@ static titellus_status read_scan(parser *p, const uint8_t *s, size_t size) {
     scan->last = last[1];
     scan->high = last[2] >> 4U;
     scan->low = last[2] & 15U;
-    return is_scan_sound(p, scan) ? TITELLUS_OK : TITELLUS_DAMAGED;
+    if (!is_scan_sound(p, scan)) {
+        return TITELLUS_DAMAGED;
+    }
+    return adds_bits(p, scan) ? TITELLUS_OK : TITELLUS_UNSUPPORTED;
 }
 
 /* Reads a segment, which starts behind its marker. */
