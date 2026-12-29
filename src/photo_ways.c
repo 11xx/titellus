@@ -1,8 +1,8 @@
 #include "photo_ways.h"
 
-#include <math.h>
 #include <stdatomic.h>
 
+#include "logarithm.h"
 #include "memory.h"
 #include "photo_plan.h"
 
@@ -133,11 +133,11 @@ static float bits_of(const uint32_t *counts, const uint8_t *extra_bits) {
     for (uint32_t t = 0; t < TIT_PHOTO_TOKENS; ++t) {
         if (counts[t] > 0U) {
             const float count = (float)counts[t];
-            bits += count * ((float)extra_bits[t] - log2f(count));
+            bits += count * ((float)extra_bits[t] - tit_log2(counts[t]));
             total += counts[t];
         }
     }
-    return (total > 0U) ? bits + (float)total * log2f((float)total) : 0.0F;
+    return (total > 0U) ? bits + (float)total * tit_log2(total) : 0.0F;
 }
 
 /* What is counted of a channel takes this much in the usual way, and this in the light one. */
