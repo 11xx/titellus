@@ -394,7 +394,9 @@ void make_put_stream(maker *m, tit_bits *w, const make_codes *codes, const make_
         CHECK(tit_tail_reserve(&tail, 4U));
         for (uint32_t t = tokens_of(codes, &list->steps[k], tokens); t-- > 0U;) {
             const tit_token v = tokens[t].token;
-            tit_tail_add_symbol(&tail, codes->codes[tokens[t].code].ans, v.token, v.extra, v.extra_bits);
+            uint32_t sent;
+            tail.state = tit_ans_step(codes->codes[tokens[t].code].ans, v.token, tail.state, &sent);
+            tit_tail_add(&tail, (uint64_t)v.extra << (sent >> 16U) | (sent & 0xFFFFU), v.extra_bits + (sent >> 16U));
             tit_tail_flush(&tail);
         }
     }

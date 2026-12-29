@@ -12,7 +12,7 @@ enum {
 };
 
 typedef struct tit_ans_symbol {
-    uint64_t reciprocal; /* rounds up, for an exact division of any state */
+    uint64_t reciprocal; /* rounds up, for an exact division of any state that has sent its bits */
     uint32_t freq;
     uint32_t first; /* where its places start in the code's list */
 } tit_ans_symbol;
@@ -56,16 +56,15 @@ static inline void tit_tail_flush(tit_tail *t) {
     t->count &= 7U;
 }
 
-/* Puts a symbol and the raw bits that follow it, 16 bits more than those at most. */
-static inline void tit_tail_add_symbol(tit_tail *t, const tit_ans_code *code, uint32_t symbol, uint32_t extra,
-                                       uint32_t extra_bits) {
+/* The state before a symbol. sent gets the 16 lowest bits of the old one and above them how many count: all or none. */
+static inline uint32_t tit_ans_step(const tit_ans_code *code, uint32_t symbol, uint32_t state, uint32_t *sent) {
     const tit_ans_symbol *s = &code->symbols[symbol];
-    const uint32_t is_full = (uint32_t)(t->state >> (32 - TIT_ANS_LOG_SCALE) >= s->freq);
+    const uint32_t is_full = (uint32_t)(state >> (32 - TIT_ANS_LOG_SCALE) >= s->freq);
     const uint32_t shift = is_full << 4U; /* no branch, because nobody could foresee it */
-    tit_tail_add(t, (uint64_t)extra << shift | (t->state & (0U - is_full) & 0xFFFFU), extra_bits + shift);
-    const uint32_t state = t->state >> shift;
+    *sent = (state & (0U - is_full) & 0xFFFFU) | shift << 16U;
+    state >>= shift;
     const uint32_t turns = (uint32_t)((state * s->reciprocal) >> (32 + TIT_ANS_LOG_SCALE));
-    t->state = (turns << TIT_ANS_LOG_SCALE) + code->places[s->first + state - turns * s->freq];
+    return (turns << TIT_ANS_LOG_SCALE) + code->places[s->first + state - turns * s->freq];
 }
 
 /* Puts the state that a reader of this code begins with. */

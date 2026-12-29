@@ -8,6 +8,7 @@
 
 enum {
     LOG_ALPHABET = 8,
+    TURNS = 128, /* symbols of a stream whose states are found before their bits are put */
     CODE_BITS = 10, /* about what a code takes besides its frequencies */
     LANES = 8,
     FEW = 64, /* numbers in a context that is never worth a code of its own */
@@ -315,27 +316,40 @@ typedef struct stream_end {
     size_t left; /* symbols */
 } stream_end;
 
-/* Writes steps symbols of each stream in turns. The copies are the loop's own and can stay in registers. */
-static inline __attribute__((always_inline)) void add_in_turns(stream_end *restrict streams, uint32_t count,
-                                                               size_t steps, const tit_ans_code *const *code_of) {
-    stream_end own[TIT_STREAMS_AT_ONCE];
+/*
+ * Writes up to TURNS symbols of each stream. The states come first and take turns, since each waits for memory that the
+ * others do not wait for; what they send is put between the raw bits afterwards, one stream at a time.
+ */
+static inline __attribute__((always_inline)) void add_in_turns(stream_end *streams, uint32_t count, uint32_t steps,
+                                                               const tit_ans_code *const *code_of) {
+    uint32_t sent[TIT_STREAMS_AT_ONCE][TURNS]; /* 16 bits, and how many of them count above */
+    uint32_t states[TIT_STREAMS_AT_ONCE];
+    const tit_symbol *items[TIT_STREAMS_AT_ONCE];
     for (uint32_t k = 0; k < count; ++k) {
-        own[k] = streams[k];
+        states[k] = streams[k].tail.state;
+        streams[k].left -= steps;
+        items[k] = streams[k].items + streams[k].left;
     }
-    for (; steps > 0U; --steps) {
+    for (uint32_t i = steps; i-- > 0U;) {
         for (uint32_t k = 0; k < count; ++k) {
-            const tit_symbol s = own[k].items[--own[k].left];
-            tit_tail_add_symbol(&own[k].tail, code_of[tit_symbol_context(s)], tit_symbol_token(s), s.extra,
-                                tit_symbol_bits(s));
-            tit_tail_flush(&own[k].tail);
+            const tit_symbol s = items[k][i];
+            states[k] = tit_ans_step(code_of[tit_symbol_context(s)], tit_symbol_token(s), states[k], &sent[k][i]);
         }
     }
     for (uint32_t k = 0; k < count; ++k) {
-        streams[k] = own[k];
+        tit_tail tail = streams[k].tail; /* a copy that can stay in registers */
+        for (uint32_t i = steps; i-- > 0U;) {
+            const tit_symbol s = items[k][i];
+            const uint32_t shift = sent[k][i] >> 16U;
+            tit_tail_add(&tail, (uint64_t)s.extra << shift | (sent[k][i] & 0xFFFFU), tit_symbol_bits(s) + shift);
+            tit_tail_flush(&tail);
+        }
+        tail.state = states[k];
+        streams[k].tail = tail;
     }
 }
 
-static inline __attribute__((always_inline)) void add_steps(stream_end *streams, uint32_t count, size_t steps,
+static inline __attribute__((always_inline)) void add_steps(stream_end *streams, uint32_t count, uint32_t steps,
                                                             const tit_ans_code *const *code_of) {
     switch (count) {
     case 4U:
@@ -353,7 +367,7 @@ static inline __attribute__((always_inline)) void add_steps(stream_end *streams,
 }
 
 #if TIT_X86
-TIT_AVX2 static void add_steps_avx2(stream_end *streams, uint32_t count, size_t steps,
+TIT_AVX2 static void add_steps_avx2(stream_end *streams, uint32_t count, uint32_t steps,
                                     const tit_ans_code *const *code_of) {
     add_steps(streams, count, steps, code_of);
 }
@@ -361,17 +375,21 @@ TIT_AVX2 static void add_steps_avx2(stream_end *streams, uint32_t count, size_t 
 
 /* Writes the same number of symbols of each stream, as many as the shortest one has left. */
 static void add_symbols(stream_end *streams, uint32_t count, const tit_ans_code *const *code_of) {
-    size_t steps = streams[0].left;
+    size_t left = streams[0].left;
     for (uint32_t k = 1; k < count; ++k) {
-        steps = (streams[k].left < steps) ? streams[k].left : steps;
+        left = (streams[k].left < left) ? streams[k].left : left;
     }
+    while (left > 0U) {
+        const uint32_t steps = (left < TURNS) ? (uint32_t)left : (uint32_t)TURNS;
+        left -= steps;
 #if TIT_X86
-    if (tit_cpu_has_avx2()) {
-        add_steps_avx2(streams, count, steps, code_of);
-        return;
-    }
+        if (tit_cpu_has_avx2()) {
+            add_steps_avx2(streams, count, steps, code_of);
+            continue;
+        }
 #endif
-    add_steps(streams, count, steps, code_of);
+        add_steps(streams, count, steps, code_of);
+    }
 }
 
 bool tit_put_streams(tit_bits *const *out, const tit_codes *codes, const tit_symbols *const *symbols, uint32_t count) {
