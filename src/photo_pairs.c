@@ -70,6 +70,7 @@ typedef struct pairs_job {
     size_t room; /* bytes of each stream of a group, at most */
     bool plain;
     bool always; /* whatever the other way would make of it */
+    uint8_t tokens[TIT_PAIRS]; /* of the order's pairs, by their places */
     uint32_t threads;
     pairs_worker **workers;
     tit_pair_plan *plan;
@@ -196,12 +197,6 @@ static void probe_group(void *context, uint32_t worker, uint32_t index) {
     if (w == NULL) {
         return;
     }
-    uint8_t tokens[TIT_PAIRS];
-    int16_t order[2][TIT_PAIRS];
-    tit_pair_list(order[0], order[1]);
-    for (uint32_t i = 0; i < TIT_PAIRS; ++i) {
-        tokens[tit_pair_place(order[0][i], order[1][i])] = (uint8_t)tit_tokenize(tit_pair_config, i).token;
-    }
     const tit_photo_group g = open_group(job, w, tit_photo_sampled_group(index, job->probes, job->count));
     const uint32_t count = tit_photo_sampled_rows(job->probe_rows, g.height, job->highest);
     uint32_t far = 0;
@@ -211,7 +206,7 @@ static void probe_group(void *context, uint32_t worker, uint32_t index) {
             load_row(w, &g, row, job->plain);
         }
         describe_row(w, g.width, y, job->plain);
-        far += count_row(w, tokens, g.width);
+        far += count_row(w, job->tokens, g.width);
         for (uint32_t c = 0; c < CHANNELS; ++c) {
             int16_t *up = sample_row(w, c, (y > 0U) ? y - 1U : 1U);
             tit_fixed_describe(&w->fixed_row, sample_row(w, c, y), up, y == 0U, g.width, job->plain);
@@ -314,7 +309,8 @@ static bool put_other(const pairs_job *job, pairs_worker *w, tit_forward *f, uin
     return true;
 }
 
-static bool put_pairs(const pairs_job *job, pairs_worker *w, tit_forward *f, uint32_t from, uint32_t to) {
+static inline __attribute__((always_inline)) bool put_pairs(const pairs_job *job, pairs_worker *w, tit_forward *f,
+                                                            uint32_t from, uint32_t to) {
     for (uint32_t x = from; x < to; ++x) {
         const uint32_t word = job->plan->pairs[w->row.places[x]];
         if (word != TIT_WORD_RARE) {
@@ -348,7 +344,8 @@ static inline __attribute__((always_inline)) uint32_t put_words(tit_forward *f, 
     return x;
 }
 
-static bool put_row(const pairs_job *job, pairs_worker *w, tit_forward streams[2], uint32_t width) {
+static inline __attribute__((always_inline)) bool put_numbers(const pairs_job *job, pairs_worker *w,
+                                                              tit_forward streams[2], uint32_t width) {
     enum { SLOWLY = 3 }; /* at a time, where there is a rare word or less than a step */
     const tit_pair_plan *plan = job->plan;
     for (uint32_t x = 0; x < width;) {
@@ -367,6 +364,22 @@ static bool put_row(const pairs_job *job, pairs_worker *w, tit_forward streams[2
         x = end;
     }
     return true;
+}
+
+#if TIT_X86
+/* Shifts by numbers in registers take fewer instructions here. */
+TIT_AVX2 static bool put_row_avx2(const pairs_job *job, pairs_worker *w, tit_forward streams[2], uint32_t width) {
+    return put_numbers(job, w, streams, width);
+}
+#endif
+
+static bool put_row(const pairs_job *job, pairs_worker *w, tit_forward streams[2], uint32_t width) {
+#if TIT_X86
+    if (!job->plain) {
+        return put_row_avx2(job, w, streams, width);
+    }
+#endif
+    return put_numbers(job, w, streams, width);
 }
 
 /*
@@ -566,6 +579,11 @@ static tit_pairs_result run_job(pairs_job *job, tit_pool *pool) {
     photo->group_bits = tit_new_zeroed(job->count, sizeof *photo->group_bits);
     if (job->workers == NULL || photo->groups == NULL || photo->group_bits == NULL) {
         return TIT_PAIRS_NO_MEMORY;
+    }
+    int16_t order[2][TIT_PAIRS];
+    tit_pair_list(order[0], order[1]);
+    for (uint32_t i = 0; i < TIT_PAIRS; ++i) {
+        job->tokens[tit_pair_place(order[0][i], order[1][i])] = (uint8_t)tit_tokenize(tit_pair_config, i).token;
     }
     tit_pool_run(pool, job->probes, probe_group, job);
     if (atomic_load(&job->failed)) {

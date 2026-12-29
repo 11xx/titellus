@@ -28,6 +28,12 @@ typedef struct lane_words {
     uint16_t of[LANES];
 } __attribute__((aligned(32))) lane_words;
 
+/* Levels of sizes, from tables for their lowest four bits and for those above. */
+typedef struct level_tables {
+    uint8_t low[16];
+    uint8_t high[16];
+} level_tables;
+
 struct tit_pairs_work {
     const tit_pairs_plan *plan;
     tit_guard *guard;
@@ -39,6 +45,8 @@ struct tit_pairs_work {
     uint32_t width; /* of the widest group */
     uint32_t height;
     size_t stride; /* numbers from one row to the next */
+    level_tables slopes;
+    level_tables errors;
     uint8_t *spare; /* a row of zeros, and copies of streams that end near the end of the file */
     int16_t *kept; /* the first channel, with the levels of pairs */
     int16_t *rows; /* at work */
@@ -138,12 +146,6 @@ TIT_LANE_INLINE __m256i gap(__m256i a, __m256i b) {
     return _mm256_abs_epi16(_mm256_sub_epi16(a, b));
 }
 
-/* Levels of sizes, from tables for their lowest four bits and for those above. */
-typedef struct level_tables {
-    uint8_t low[16];
-    uint8_t high[16];
-} level_tables;
-
 static uint8_t level_of(uint32_t size, const uint8_t limits[TIT_PAIR_LEVELS - 1]) {
     uint8_t level = 0;
     for (uint32_t i = 0; i < TIT_PAIR_LEVELS - 1U; ++i) {
@@ -165,12 +167,10 @@ TIT_LANE_INLINE __m256i broadcast(const void *from) {
 }
 
 /* Where the codes of the first channel begin, from the rows above. */
-TIT_AVX2 static __attribute__((noinline)) void find_places(uint32_t *places, const int16_t *up, const int16_t *over,
-                                                           uint32_t count) {
-    level_tables t;
-    fill_levels(&t, tit_pair_slope_limits);
-    const __m256i low = broadcast(t.low);
-    const __m256i high = broadcast(t.high);
+TIT_AVX2 static __attribute__((noinline)) void find_places(uint32_t *places, const level_tables *levels,
+                                                           const int16_t *up, const int16_t *over, uint32_t count) {
+    const __m256i low = broadcast(levels->low);
+    const __m256i high = broadcast(levels->high);
     const __m256i nibble = _mm256_set1_epi16(15);
     const __m256i top = _mm256_set1_epi16(32);
     const __m256i unused = _mm256_set1_epi16((int16_t)0x8000); /* nothing, for the upper half of each number */
@@ -225,9 +225,7 @@ typedef struct pair_run {
 /* Samples of the first channel, which are also kept with the level that they give to pairs. */
 TIT_AVX2 static __attribute__((noinline)) void finish_first(tit_pairs_work *w, int16_t *row, const int16_t *up,
                                                             int16_t *kept, const pair_run *run) {
-    level_tables t;
-    fill_levels(&t, tit_pair_error_limits);
-    const __m256i levels = broadcast(t.low);
+    const __m256i levels = broadcast(w->errors.low);
     const __m256i one = _mm256_set1_epi16(1);
     const __m256i top = _mm256_set1_epi16(15);
     const __m256i unused = _mm256_set1_epi16((int16_t)0x8000);
@@ -393,6 +391,8 @@ static void clear_rows(const tit_pairs_work *w) {
 
 TIT_AVX2 static titellus_status read_first(tit_pairs_work *w) {
     clear_rows(w);
+    fill_levels(&w->slopes, tit_pair_slope_limits);
+    fill_levels(&w->errors, tit_pair_error_limits);
     for (uint32_t y = 0; y < w->height; ++y) {
         int16_t *row = row_at(w, y % KEPT_ROWS);
         const int16_t *up = row_at(w, (y + KEPT_ROWS - 1U) % KEPT_ROWS);
@@ -406,7 +406,7 @@ TIT_AVX2 static titellus_status read_first(tit_pairs_work *w) {
         for (uint32_t x = 0; x < widest;) {
             const pair_run run = next_run(w, widths, x);
             const size_t at = (size_t)x * LANES;
-            find_places(w->places, up + at, over + at, run.count);
+            find_places(w->places, &w->slopes, up + at, over + at, run.count);
             take_first(w->streams, w->plan->first, w->places, w->taken, run.count, run.both);
             finish_first(w, row + at, up + at, kept + at, &run);
             x += run.count;
