@@ -561,12 +561,70 @@ static titellus_status read_rows(tit_guard *guard, const quick_plane *q, const t
     return TITELLUS_OK;
 }
 
+/* Whether a tree asks for nothing but the column, and guesses the sample to the left. */
+static bool are_columns(const tit_read_tree *tree) {
+    enum { MOST_NODES = 31 }; /* so that the walks cost little */
+    if (tree->earlier != 0U || tree->asked != 1U << TIT_COLUMN || tree->predictors != 1U << TIT_PREDICT_LEFT ||
+        tree->count > MOST_NODES) {
+        return false;
+    }
+    for (uint32_t i = 0; i < tree->count; ++i) {
+        const tit_read_node *n = &tree->nodes[i];
+        if (n->property == TIT_READ_LEAF && (n->value != 0 || n->multiplier != 1U)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Finds the leaf of a column, and the first column behind it that has another one. */
+static const tit_read_node *leaf_of_column(const tit_read_tree *tree, uint32_t x, uint32_t *end) {
+    const tit_read_node *n = tree->nodes;
+    while (n->property != TIT_READ_LEAF) {
+        const bool is_above = (int64_t)x > n->value;
+        if (!is_above && (uint32_t)n->value < *end) {
+            *end = (uint32_t)n->value + 1U;
+        }
+        n = &tree->nodes[n->next + (is_above ? 0U : 1U)];
+    }
+    return n;
+}
+
+/* Reads a single row with such a tree, as the palettes of large drawings have it. */
+static titellus_status read_columns(const quick_plane *q, const tit_read_tree *tree, int32_t *row) {
+    tit_symbols *s = q->symbols;
+    cursor c = open_cursor(q, 0);
+    for (uint32_t x = 0; x < q->width;) {
+        uint32_t end = q->width;
+        const size_t first = (size_t)leaf_of_column(tree, x, &end)->next << q->coding->codes.log_alphabet;
+        for (; x < end; ++x) {
+            uint32_t value;
+            if (s->copy_left > 0U) {
+                value = tit_symbols_copy(s);
+            } else if (next_number(q->coding, first, &c.state, &c.in, &value)) {
+                tit_symbols_put(s, value);
+            } else {
+                start_copy(s, value, &c.state, &c.in);
+                value = tit_symbols_copy(s);
+            }
+            c.left = add(c.left, tit_unpack_signed(value));
+            row[x] = c.left;
+        }
+    }
+    close_cursor(q, &c);
+    return tit_in_failed(q->in) ? TITELLUS_DAMAGED : TITELLUS_OK;
+}
+
 titellus_status tit_quick_read(tit_guard *guard, tit_in *in, const tit_plane *plane, const tit_coding *coding,
                                const tit_read_tree *tree, tit_symbols *symbols, const tit_row_sink *sink, bool *done) {
     quick_plane q = {.coding = coding, .symbols = symbols, .in = in, .width = plane->width};
     *done = false;
     if (coding->quick_slots == NULL || (uint64_t)plane->width * plane->height < LEAST_SAMPLES) {
         return TITELLUS_OK;
+    }
+    if (plane->height == 1U && sink == NULL && are_columns(tree)) {
+        *done = true;
+        return read_columns(&q, tree, plane->data);
     }
     bool fits;
     titellus_status status = open_plane(guard, &q, tree, &fits);

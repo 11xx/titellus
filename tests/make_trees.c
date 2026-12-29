@@ -111,6 +111,22 @@ static idea pick_question(maker *m, make_tree_style style) {
     return q;
 }
 
+/* Questions about the column alone, as large palettes have them. */
+static uint32_t add_columns(maker *m, idea_tree *t, uint32_t depth) {
+    const uint32_t at = t->count++;
+    if (depth == DEEPEST || make_chance(m, 4U)) {
+        t->items[at] = (idea){.property = TIT_READ_LEAF, .leaf = t->leaves++, .predictor = TIT_PREDICT_LEFT};
+        return at;
+    }
+    idea q = {.property = TIT_COLUMN, .second = TIT_READ_LEAF, .is_one_sided = true};
+    q.limit = (int32_t)(make_chance(m, 2U) ? (1U << make_pick(m, 11U)) - 1U : make_pick(m, 700U));
+    q.near = t->count++;
+    t->items[q.near] = (idea){.property = TIT_READ_LEAF, .leaf = t->leaves++, .predictor = TIT_PREDICT_LEFT};
+    q.far = add_columns(m, t, depth + 1U);
+    t->items[at] = q;
+    return at;
+}
+
 static uint32_t add_idea(maker *m, idea_tree *t, make_tree_style style, uint8_t only, uint32_t depth) {
     const uint32_t at = t->count++;
     if (depth == DEEPEST || t->count + 2U > MOST_IDEAS - depth || make_chance(m, 4U)) {
@@ -123,7 +139,11 @@ static uint32_t add_idea(maker *m, idea_tree *t, make_tree_style style, uint8_t 
     }
     q.far = add_idea(m, t, style, only, depth + 1U);
     const bool ends = q.property == TIT_CHANNEL && style == MAKE_TREE_NUMBERS;
-    q.near = add_idea(m, t, style, only, ends ? DEEPEST : depth + 1U);
+    if (ends && t->count + 2U * DEEPEST < MOST_IDEAS && make_chance(m, 2U)) {
+        q.near = add_columns(m, t, depth);
+    } else {
+        q.near = add_idea(m, t, style, only, ends ? DEEPEST : depth + 1U);
+    }
     t->items[at] = q;
     return at;
 }

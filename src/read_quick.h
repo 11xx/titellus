@@ -6,7 +6,8 @@
 /*
  * A quick way for planes whose tree asks only for the row, the samples to the left and above, and slopes with at most
  * two limits each, and whose leaves predict simply: this library writes the numbers of palettes so. What a sample is
- * predicted by and coded with comes out of one table then, instead of a walk through the tree.
+ * predicted by and coded with comes out of one table then, instead of a walk through the tree. The palettes of large
+ * drawings, which are single rows whose tree asks only for the column, are read from leaf to leaf.
  */
 
 /* Packs the codes so that a number takes two looks. Does nothing for codes that the quick way cannot read. */
