@@ -136,4 +136,4 @@ Text gains the most: for code in editors and terminals, the files of the faster 
 
 ## Licence
 
-Released into the public domain under the [Unlicense](UNLICENSE).
+Released into the public domain under the [Unlicense](UNLICENSE), with one exception in `libtitellus-jpeg`. JPEG XL packs the notes in a JPEG file with Brotli, whose readers all share a list of common words. That list, `jpeg/brotli_words.c`, comes from the Brotli Authors under the [MIT licence](jpeg/LICENSE.brotli), so a program that is linked with `libtitellus-jpeg` has to come with that notice. titellus itself and `libtitellus-convert` do not contain it.

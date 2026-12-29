@@ -1,4 +1,8 @@
-/* The static dictionary and the transforms of Brotli, as RFC 7932 lists them in its appendices A and B. */
+/*
+ * The static dictionary and the transforms of Brotli, as RFC 7932 lists them in its appendices A and B. Every reader of
+ * Brotli has to know them. They are the work of the Brotli Authors and not in the public domain: LICENSE.brotli holds
+ * their terms, those of MIT.
+ */
 #include "brotli_words.h"
 
 #include <string.h>
