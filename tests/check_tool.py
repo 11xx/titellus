@@ -27,35 +27,36 @@ def chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def png(path, *extra, pixels=None):
-    """An RGB picture with these chunks before its pixels."""
-    pixels = pixels or bytes(i * 7 % 256 for i in range(WIDTH * HEIGHT * 3))
-    rows = b"".join(b"\0" + pixels[y * WIDTH * 3:(y + 1) * WIDTH * 3] for y in range(HEIGHT))
-    head = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+def png(path, *extra, pixels=None, kind=2, depth=8):
+    """A picture with these chunks before its pixels, of RGB unless its kind is another one."""
+    stride = WIDTH * {0: 1, 2: 3, 4: 2, 6: 4}[kind] * depth // 8
+    pixels = pixels or bytes(i * 7 % 256 for i in range(stride * HEIGHT))
+    rows = b"".join(b"\0" + pixels[y * stride:(y + 1) * stride] for y in range(HEIGHT))
+    head = struct.pack(">IIBBBBB", WIDTH, HEIGHT, depth, kind, 0, 0, 0)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + b"".join(chunk(*e) for e in extra)
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
     return path
 
 
 def pixels_of(path):
-    """The pixels of an RGB picture that libpng wrote, with its filters undone, and the names of its chunks."""
-    data, at, names, packed = path.read_bytes(), 8, [], b""
+    """The pixels of a picture that libpng wrote, with its filters undone, and its chunks by their names."""
+    data, at, chunks = path.read_bytes(), 8, {}
     while at < len(data):
         size, kind = struct.unpack(">I4s", data[at:at + 8])
-        names.append(kind)
-        packed += data[at + 8:at + 8 + size] if kind == b"IDAT" else b""
+        chunks[kind] = chunks.get(kind, b"") + data[at + 8:at + 8 + size]
         at += size + 12
-    raw, stride, before, out = zlib.decompress(packed), WIDTH * 3, bytes(WIDTH * 3), b""
+    step = {0: 1, 2: 3, 4: 2, 6: 4}[chunks[b"IHDR"][9]] * chunks[b"IHDR"][8] // 8
+    raw, stride, before, out = zlib.decompress(chunks[b"IDAT"]), WIDTH * step, bytes(WIDTH * step), b""
     for y in range(HEIGHT):
         way, row = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
         for x in range(stride):
-            left, up, corner = row[x - 3] if x > 2 else 0, before[x], before[x - 3] if x > 2 else 0
+            left, up, corner = row[x - step] if x >= step else 0, before[x], before[x - step] if x >= step else 0
             guess = left + up - corner
             nearest = min((abs(guess - left), 0, left), (abs(guess - up), 1, up), (abs(guess - corner), 2, corner))[2]
             row[x] = (row[x] + (0, left, up, (left + up) // 2, nearest)[way]) % 256
         before = bytes(row)
         out += before
-    return out, names
+    return out, chunks
 
 
 def run(*args, **more):
@@ -68,9 +69,9 @@ def check_round_trip(place):
     source, file, back = png(place / "plain.png"), place / "plain.jxl", place / "back.png"
     expect("a plain picture is written", run("write", "-j", 2, source, file) == (0, "", ""))
     expect("and read", run("read", file, back) == (0, "", ""))
-    pixels, names = pixels_of(back)
+    pixels, chunks = pixels_of(back)
     expect("with the same pixels", pixels == pixels_of(source)[0])
-    expect("and marked as sRGB", b"sRGB" in names)
+    expect("and marked as sRGB", b"sRGB" in chunks)
     expect("info names the size", run("info", file) == (0, f"{WIDTH}x{HEIGHT}\n", ""))
 
 
@@ -86,10 +87,10 @@ def check_colours(place):
     other = {
         "another gamma": [(b"gAMA", struct.pack(">I", 100000))],
         "other primaries": [(b"gAMA", struct.pack(">I", 45455)), points(P3_POINTS)],
-        "the code of Display P3": [(b"cICP", bytes((12, 13, 0, 1)))],
+        "a code without a name": [(b"cICP", bytes((3, 13, 0, 1)))],
+        "a code of video samples": [(b"cICP", bytes((9, 16, 0, 0)))],
         "a profile that is too long": [(b"iCCP", b"long\0\0" + zlib.compress(bytes(9_000_000)))],
         "a profile that is broken": [(b"iCCP", b"broken\0\0" + b"not packed")],
-        "a code beside a mark of sRGB": [(b"cICP", bytes((9, 16, 0, 1))), (b"sRGB", b"\0")],
     }
     file = place / "colours.jxl"
     for name, chunks in same.items():
@@ -102,31 +103,48 @@ def check_colours(place):
         file.unlink()
 
 
-def name_colours(source):
-    """A file of the library with Display P3 in the place of sRGB, which a single bit stands for in its header."""
-    at = 16 + 1 + 11 + 3 + 11 + 2 + 3 + 1 + 2 + 1  # what comes before, for a small picture without alpha
-    end = (at + 1 + 3 + 7) // 8  # three more bits, and then whole bytes
-    bits = [source[i // 8] >> i % 8 & 1 for i in range(end * 8)]
-    assert bits[at] == 1
-    fields = ((0, 1), (0, 1), (0, 2), (1, 2), (2, 2), (9, 4), (0, 1), (2, 2), (11, 4), (1, 2))  # value and width
-    named = [value >> i & 1 for value, width in fields for i in range(width)]
-    bits = bits[:at] + named + bits[at + 1:at + 4]
-    bits += [0] * (-len(bits) % 8)
-    return bytes(sum(bits[i + k] << k for k in range(8)) for i in range(0, len(bits), 8)) + source[end:]
+def make_profile(space):
+    """As much of a colour profile as libpng asks for: a header, and the white point as its only part."""
+    white = struct.pack(">III", 0xF6D6, 0x10000, 0xD32D)
+    head = struct.pack(">I4sI4s4s4s12s4s28s12s48s", 164, b"none", 0x02100000, b"mntr", space, b"XYZ ", b"", b"acsp",
+                       b"", white, b"")
+    return head + struct.pack(">I4sII4sI", 1, b"wtpt", 144, 20, b"XYZ ", 0) + white
 
 
-def check_other_files(place):
-    """What a file says about its colours is told, and not lost."""
-    ordinary, file, back = place / "plain.jxl", place / "p3.jxl", place / "p3.png"
-    source = ordinary.read_bytes()
-    expect("a plain file has no container", source[:2] == b"\xff\x0a")
-    back.unlink(missing_ok=True)
-    file.write_bytes(name_colours(source))
-    expect("info tells other colours", "other colours than sRGB" in run("info", file)[1])
-    status, _, said = run("read", file, back)
-    expect("other colours are not read for sRGB", status == 1 and "-s" in said and not back.exists())
-    expect("but with -s", run("read", "-s", file, back) == (0, "", ""))
-    expect("with the same pixels", back.exists() and pixels_of(back)[0] == pixels_of(place / "plain.png")[0])
+def check_kept(place):
+    """Depth, grey and the names of colours come back as they were."""
+    file, back = place / "kept.jxl", place / "kept.png"
+    ten = b"".join(struct.pack(">H", (i * 7 % 1024 * 65535 + 511) // 1023) for i in range(WIDTH * HEIGHT * 3))
+    cases = {
+        "grey": ((), {"kind": 0}, ", grey"),
+        "grey with alpha": ((), {"kind": 4}, ", grey, alpha"),
+        "16 bits": ((), {"depth": 16}, ", 16 bits"),
+        "16 bits with alpha": ((), {"kind": 6, "depth": 16}, ", alpha, 16 bits"),
+        "16 bits of grey": ((), {"kind": 0, "depth": 16}, ", grey, 16 bits"),
+        "10 bits": (((b"sBIT", b"\x0a" * 3),), {"depth": 16, "pixels": ten}, ", 10 bits"),
+        "10 bits that are more": (((b"sBIT", b"\x0a" * 3),), {"depth": 16}, ", 16 bits"),
+        "Display P3": (((b"cICP", bytes((12, 13, 0, 1))),), {},
+                       ", other colours than sRGB (primaries 12, transfer 13)"),
+        "a code beside a mark of sRGB": (((b"cICP", bytes((9, 16, 0, 1))), (b"sRGB", b"\0")), {"depth": 16},
+                                         ", 16 bits, other colours than sRGB (primaries 9, transfer 16)"),
+        "a profile": (((b"iCCP", b"some\0\0" + zlib.compress(make_profile(b"RGB "), 0)),), {}, ", a colour profile"),
+        "a profile of grey": (((b"iCCP", b"some\0\0" + zlib.compress(make_profile(b"GRAY"), 0)),), {"kind": 0},
+                              ", grey, a colour profile"),
+    }
+    for name, (chunks, form, told) in cases.items():
+        source = png(place / "source.png", *chunks, **form)
+        expect(f"{name} is written", run("write", source, file) == (0, "", ""))
+        expect(f"{name} is told", run("info", file) == (0, f"{WIDTH}x{HEIGHT}{told}\n", ""))
+        expect(f"{name} is read", run("read", file, back) == (0, "", ""))
+        (pixels, found), (wanted, asked) = pixels_of(back), pixels_of(source)
+        expect(f"{name} is the same", pixels == wanted and found[b"IHDR"] == asked[b"IHDR"])
+        if b"iCCP" in asked and b"iCCP" in found:
+            unpacked = [zlib.decompress(c[b"iCCP"].split(b"\0", 1)[1][1:]) for c in (found, asked)]
+            expect(f"{name} stays to the byte", unpacked[0] == unpacked[1])
+        expect(f"{name} has the same kind of name", (b"iCCP" in found) == (b"iCCP" in asked))
+        expect(f"{name} has the same code", found.get(b"cICP") == asked.get(b"cICP"))
+        expect(f"{name} is taken with -s", run("read", "-s", file, back) == (0, "", ""))
+        expect(f"{name} is sRGB then", b"sRGB" in pixels_of(back)[1])
 
 
 def check_streams(place):
@@ -193,7 +211,7 @@ def main():
         place = pathlib.Path(directory)
         check_round_trip(place)
         check_colours(place)
-        check_other_files(place)
+        check_kept(place)
         check_streams(place)
         check_old_files(place)
         check_troubles(place)

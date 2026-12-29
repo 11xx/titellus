@@ -66,21 +66,25 @@ static bool save_file(const char *path, const uint8_t *data, size_t size) {
 }
 
 static int write_jxl(const arguments *a) {
-    titellus_picture picture = {0};
-    uint8_t *pixels = NULL;
-    const char *error = load_png(a->from, a->any_colours, &picture, &pixels);
-    if (error != NULL) {
-        return complain(a->from, error);
-    }
+    png_picture png = {0};
     buffer file = {0};
-    const titellus_status status = titellus_write(&picture, &a->options, &file.data, &file.size);
-    free(pixels);
-    if (status != TITELLUS_OK) {
-        return complain(a->from, titellus_status_text(status));
+    int result = 0;
+    const char *error = load_png(a->from, a->any_colours, &png);
+    if (error != NULL) {
+        result = complain(a->from, error);
+    } else {
+        const titellus_status status = titellus_write(&png.picture, &a->options, &file.data, &file.size);
+        if (status == TITELLUS_BAD_ARGUMENT && png.picture.colour != NULL) {
+            result = complain(a->from, "has colours that cannot be kept; -s takes them for sRGB");
+        } else if (status != TITELLUS_OK) {
+            result = complain(a->from, titellus_status_text(status));
+        } else if (!save_file(a->to, file.data, file.size)) {
+            result = complain(a->to, "cannot be written");
+        }
     }
-    const bool saved = save_file(a->to, file.data, file.size);
     titellus_free(file.data);
-    return saved ? 0 : complain(a->to, "cannot be written");
+    close_png(&png);
+    return result;
 }
 
 /* Reads the part that was asked for, or everything. */
@@ -98,46 +102,88 @@ static titellus_status read_pixels(const arguments *a, const buffer *file, titel
     return status;
 }
 
-static int read_jxl(const arguments *a, const buffer *file, const titellus_info *info) {
-    if (info->has_other_colours && !a->any_colours) {
-        return complain(a->from, "names other colours than sRGB, or carries a profile; -s takes them for sRGB");
+/* Asks the file for its colours. Returns null, or what a PNG cannot say of them. */
+static const char *find_colours(const buffer *file, const titellus_info *info, png_picture *out) {
+    if (!info->has_other_colours) {
+        return NULL;
     }
+    out->picture.colour = &out->colour;
+    out->colour = (titellus_colour){.primaries = info->primaries, .transfer = info->transfer};
+    if (!info->has_profile) {
+        return (info->primaries != 2U && info->transfer != 2U)
+                   ? NULL
+                   : "has colours that a PNG has no numbers for; -s takes them for sRGB";
+    }
+    const titellus_status status =
+        titellus_read_profile(file->data, file->size, &out->profile, &out->colour.profile_size);
+    out->colour.profile = out->profile;
+    return (status == TITELLUS_OK) ? NULL : titellus_status_text(status);
+}
+
+static int read_jxl(const arguments *a, const buffer *file, const titellus_info *info) {
+    static const titellus_layout layouts[2][2][2] = {
+        {{TITELLUS_RGB, TITELLUS_RGBA}, {TITELLUS_RGB16, TITELLUS_RGBA16}},
+        {{TITELLUS_GREY, TITELLUS_GREY_ALPHA}, {TITELLUS_GREY16, TITELLUS_GREY_ALPHA16}},
+    };
     const titellus_rectangle all = {.width = info->width, .height = info->height};
     const titellus_rectangle part = (a->part.width != 0U) ? a->part : all;
     if (part.left > info->width || part.width > info->width - part.left || part.top > info->height ||
         part.height > info->height - part.top) {
         return complain(a->from, "does not reach that far");
     }
-    const size_t bytes = info->has_alpha ? 4U : 3U;
-    const size_t stride = part.width * bytes;
-    uint8_t *pixels = (part.height <= SIZE_MAX / stride) ? malloc(stride * part.height) : NULL;
-    if (pixels == NULL) {
-        return complain(a->from, "is too large");
+    if (!info->can_read) {
+        return complain(a->from, titellus_status_text(TITELLUS_UNSUPPORTED));
     }
-    const titellus_picture picture = {
-        .pixels = pixels,
-        .stride = stride,
-        .width = part.width,
-        .height = part.height,
-        .layout = info->has_alpha ? TITELLUS_RGBA : TITELLUS_RGB,
+    if (info->is_multiplied) {
+        return complain(a->from, "has alpha multiplied into its colours, which a PNG cannot have");
+    }
+    const bool is_deep = info->bits > 8U;
+    const size_t bytes = ((info->is_grey ? 1U : 3U) + (info->has_alpha ? 1U : 0U)) * (is_deep ? 2U : 1U);
+    png_picture png = {
+        .picture = {.stride = part.width * bytes,
+                    .width = part.width,
+                    .height = part.height,
+                    .layout = layouts[info->is_grey ? 1 : 0][is_deep ? 1 : 0][info->has_alpha ? 1 : 0],
+                    .bits = is_deep ? info->bits : 0U},
     };
+    const char *error = a->any_colours ? NULL : find_colours(file, info, &png);
+    if (error == NULL) {
+        const size_t stride = png.picture.stride;
+        png.pixels = (part.height <= SIZE_MAX / stride) ? malloc(stride * part.height) : NULL;
+        png.picture.pixels = png.pixels;
+        error = (png.pixels == NULL) ? "is too large" : NULL;
+    }
+    if (error == NULL) {
+        const titellus_status status = read_pixels(a, file, part, png.picture.layout, png.pixels, png.picture.stride);
+        error = (status == TITELLUS_OK) ? NULL : titellus_status_text(status);
+    }
     int result = 0;
-    const titellus_status status = read_pixels(a, file, part, picture.layout, pixels, stride);
-    if (status != TITELLUS_OK) {
-        result = complain(a->from, titellus_status_text(status));
+    if (error != NULL) {
+        result = complain(a->from, error);
     } else {
-        const char *error = save_png(a->to, &picture);
+        error = save_png(a->to, &png.picture);
         result = (error != NULL) ? complain(a->to, error) : 0;
     }
-    free(pixels);
+    close_png(&png);
     return result;
 }
 
 static int print_info(const titellus_info *info) {
-    const bool ok = printf("%ux%u%s%s%s\n", info->width, info->height, info->has_alpha ? ", alpha" : "",
-                           info->has_other_colours ? ", names other colours than sRGB or carries a profile" : "",
-                           info->can_read ? "" : ", not supported") > 0;
-    return (fflush(stdout) == 0 && ok) ? 0 : complain("standard output", "cannot be written");
+    const char *alpha = info->is_multiplied ? ", alpha multiplied into the colours" : info->has_alpha ? ", alpha" : "";
+    (void)printf("%ux%u%s%s", info->width, info->height, info->is_grey ? ", grey" : "", alpha);
+    if (info->bits > 8U) {
+        (void)printf(", %u bits", info->bits);
+    }
+    if (info->has_profile) {
+        (void)printf(", a colour profile");
+    } else if (info->has_other_colours) {
+        (void)printf(", other colours than sRGB");
+    }
+    if (!info->has_profile && info->has_other_colours && info->primaries != 2U && info->transfer != 2U) {
+        (void)printf(" (primaries %u, transfer %u)", info->primaries, info->transfer);
+    }
+    (void)printf("%s\n", info->can_read ? "" : ", not supported");
+    return (fflush(stdout) == 0 && ferror(stdout) == 0) ? 0 : complain("standard output", "cannot be written");
 }
 
 static int use_jxl(const arguments *a) {
