@@ -123,7 +123,7 @@ format:
 
 install: all
 	install -d $(DESTDIR)$(INCLUDEDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR)
-	install -m 644 include/titellus.h include/titellus-convert.h $(DESTDIR)$(INCLUDEDIR)/
+	install -m 644 include/titellus.h include/titellus-recording.h include/titellus-convert.h $(DESTDIR)$(INCLUDEDIR)/
 	install -m 644 $(OUT)/libtitellus.a $(OUT)/libtitellus-convert.a $(DESTDIR)$(LIBDIR)/
 	install -m 644 $(OUT)/titellus.pc $(OUT)/titellus-convert.pc $(DESTDIR)$(PKGCONFIGDIR)/
 

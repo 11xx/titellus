@@ -39,7 +39,8 @@ struct titellus_player {
     uint64_t at; /* the next one */
     uint64_t time; /* when it is shown */
     bool is_at_end;
-    bool is_lost; /* the stage was left half done */
+    bool is_lost; /* the stage was left half done, and has to be made anew for the time that is wanted */
+    uint64_t wanted;
 };
 
 static size_t add_sizes(size_t a, size_t b) {
@@ -369,6 +370,7 @@ static titellus_status seek(titellus_player *p, uint64_t time) {
 }
 
 titellus_status titellus_player_seek(titellus_player *p, uint64_t time) {
+    p->wanted = time;
     const titellus_status status = seek(p, time);
     p->is_lost = p->is_lost || status != TITELLUS_OK;
     tit_stage_forget_shown(&p->stage);
@@ -380,7 +382,7 @@ titellus_status titellus_player_next(titellus_player *p, uint8_t *pixels, size_t
         return TITELLUS_BAD_ARGUMENT;
     }
     if (p->is_lost) {
-        const titellus_status status = titellus_player_seek(p, p->time);
+        const titellus_status status = titellus_player_seek(p, p->wanted);
         if (status != TITELLUS_OK) {
             return status;
         }
@@ -391,6 +393,7 @@ titellus_status titellus_player_next(titellus_player *p, uint8_t *pixels, size_t
     }
     const uint64_t start = p->time;
     const uint64_t at = p->at;
+    p->wanted = start;
     uint32_t ticks = 0;
     bool is_last = false;
     titellus_status status = draw_moment(p, &ticks, &is_last);
@@ -400,7 +403,6 @@ titellus_status titellus_player_next(titellus_player *p, uint8_t *pixels, size_t
         status = (status == TITELLUS_OK) ? draw_moment(p, &ticks, &is_last) : status;
     }
     if (status != TITELLUS_OK) {
-        p->time = start;
         return status;
     }
     tit_area changed;
