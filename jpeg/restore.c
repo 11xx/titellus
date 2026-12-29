@@ -132,7 +132,7 @@ static titellus_status read_parts(tit_guard *guard, tit_pool *pool, const tit_co
         (profile == NULL || !tij_recipe_place(jpeg, store, TIJ_APP_PROFILE, profile, profile_size))) {
         status = TITELLUS_DAMAGED;
     }
-    tit_guard_free(guard, profile);
+    free(profile);
     return status;
 }
 

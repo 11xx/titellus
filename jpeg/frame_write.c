@@ -5,7 +5,7 @@
 #include "ac_write.h"
 #include "dc_write.h"
 #include "memory.h"
-#include "profile_write.h"
+#include "profile.h"
 
 enum {
     GROUP_SIDE = 256,
@@ -77,7 +77,7 @@ static bool put_picture_header(writer *w, tit_bits *out) {
     }
     tit_put(out, 0U, 2U); /* no extensions */
     tit_put(out, 1U, 1U); /* default transform data */
-    if (has_profile && !tij_profile_write(w->about->profile.data, w->about->profile.size, out, w->pool, &w->scratch)) {
+    if (has_profile && !tit_put_profile(out, w->pool, w->about->profile.data, w->about->profile.size)) {
         return false;
     }
     if (!tit_bits_reserve(out, FRONT_BYTES)) {

@@ -15,6 +15,7 @@
 enum {
     BOX_HEADER = 8,
     LARGE_BOX_HEADER = 16,
+    MOST_PROFILE = 1 << 22, /* bytes that readers of usual files have to take */
     LEVEL5_MOST_PIXELS = 1 << 28,
 };
 
@@ -60,15 +61,9 @@ static bool begins_with(tij_bytes segment, uint32_t marker, const uint8_t *name,
     return segment.size >= 3U + size && segment.data[0] == marker && memcmp(segment.data + 3, name, size) == 0;
 }
 
-/* Whether a profile is one that readers can be expected to take, for a picture with these components. */
-static bool is_profile_sound(const uint8_t *p, size_t size, uint32_t components) {
-    return size > TIJ_PROFILE_HEADER && size <= TIJ_PROFILE_MOST && read_number(p, 4U, false) == size &&
-           memcmp(p + 36, "acsp", 4) == 0 && memcmp(p + 16, (components == 1U) ? "GRAY" : "RGB ", 4) == 0;
-}
-
 /*
- * Puts the parts of a colour profile together. When they are not all there in their order, they stay plain segments, and
- * the picture is shown as sRGB.
+ * Puts the parts of a colour profile together. When they are not all there in their order, or make no profile that
+ * readers can be expected to take, they stay plain segments, and the picture is shown as sRGB.
  */
 static titellus_status find_profile(tit_guard *guard, tij_jpeg *j, surroundings *s) {
     uint32_t parts = 0;
@@ -109,7 +104,7 @@ static titellus_status find_profile(tit_guard *guard, tij_jpeg *j, surroundings 
             memcpy(s->profile + at, b.data + TIJ_PROFILE_FRONT, b.size - TIJ_PROFILE_FRONT);
             at += b.size - TIJ_PROFILE_FRONT;
         }
-        if (pass == 0U && !is_profile_sound(s->profile, size, j->component_count)) {
+        if (pass == 0U && (size > MOST_PROFILE || !tit_is_profile(s->profile, size, j->component_count == 1U))) {
             return TITELLUS_OK;
         }
     }

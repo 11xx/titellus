@@ -5,8 +5,8 @@
 #include "ac_read.h"
 #include "cpu.h"
 #include "follow.h"
-#include "profile_read.h"
 #include "read_header.h"
+#include "read_profile.h"
 #include "read_transform.h"
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -138,7 +138,12 @@ static titellus_status read_headers(reader *r, uint8_t **profile, size_t *profil
         return TITELLUS_UNSUPPORTED;
     }
     if (picture.has_profile) {
-        status = tij_profile_read(r->guard, &in, profile, profile_size);
+        tit_coded_profile coded = {0};
+        status = tit_profile_skip(r->guard, &in, &coded);
+        if (status == TITELLUS_OK) {
+            status = tit_profile_decode(r->guard, &coded, profile, profile_size);
+        }
+        tit_guard_free(r->guard, coded.bytes);
         if (status != TITELLUS_OK || !tit_in_align(&in)) {
             return (status != TITELLUS_OK) ? status : fault(&in);
         }
