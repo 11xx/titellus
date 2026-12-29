@@ -12,12 +12,17 @@
 #include "packing.h"
 #include "photo.h"
 #include "photo_deep.h"
+#include "recut.h"
 #include "sort.h"
 
 enum {
     ROWS_AT_ONCE = 64,
     TALL = 1 << 16, /* rows of a sheet, about, from where on it becomes wider instead */
     MOST_PACKED = 4096, /* pieces for which a place is looked for with care */
+    SPARSE_FILL = 3, /* so many of */
+    SPARSE_SHEET = 4, /* so many pixels are covered at least on a sheet that needs no more care */
+    LEAST_RECUT = 1 << 14, /* pixels of a sheet that is worth it */
+    PLACE_PIXELS = 64, /* that take as long as one more place, about */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
 
@@ -63,8 +68,9 @@ static void fill_shelves(sheet *s, const uint64_t *keys, uint32_t count, uint32_
     s->height = y + shelf;
 }
 
-/* Fills the sheet more densely, which takes longer: what is left empty costs time to write and to read. */
+/* Fills the sheet more densely below what is there, which takes longer: what is left empty costs time for all. */
 static bool fill_densely(sheet *s, const uint64_t *keys, uint32_t count, uint32_t limit) {
+    const uint32_t top = s->height;
     tit_box *boxes = tit_new((size_t)count * sizeof *boxes);
     if (boxes == NULL) {
         return false;
@@ -76,11 +82,33 @@ static bool fill_densely(sheet *s, const uint64_t *keys, uint32_t count, uint32_
     const bool ok = tit_pack_boxes(boxes, count, limit);
     for (uint32_t k = 0; ok && k < count; ++k) {
         const tit_box *b = &boxes[k];
-        s->corners[(uint32_t)keys[k]] = (tit_spot){.x = b->x, .y = b->y};
+        s->corners[(uint32_t)keys[k]] = (tit_spot){.x = b->x, .y = top + b->y};
         s->width = (b->x + b->width > s->width) ? b->x + b->width : s->width;
-        s->height = (b->y + b->height > s->height) ? b->y + b->height : s->height;
+        s->height = (top + b->y + b->height > s->height) ? top + b->y + b->height : s->height;
     }
     tit_drop(boxes);
+    return ok;
+}
+
+/* The same for each class behind the other. */
+static bool fill_classes_densely(sheet *s, const uint64_t *keys, uint32_t count, uint32_t limit) {
+    s->width = 0;
+    s->height = 0;
+    s->classes = 0;
+    bool ok = true;
+    for (uint32_t first = 0; ok && first < count;) {
+        const uint32_t pixel_class = s->matches->pieces[(uint32_t)keys[first]].pixel_class;
+        uint32_t end = first + 1U;
+        while (end < count && s->matches->pieces[(uint32_t)keys[end]].pixel_class == pixel_class) {
+            end += 1U;
+        }
+        ok = fill_densely(s, keys + first, end - first, limit);
+        if (end < count) {
+            s->stretches[s->classes] = (tit_stretch){.end = s->height, .pixel_class = s->classes};
+            s->classes += 1U;
+        }
+        first = end;
+    }
     return ok;
 }
 
@@ -110,6 +138,10 @@ static bool arrange(sheet *s) {
         ok = fill_densely(s, keys, own, limit);
     } else {
         fill_shelves(s, keys, own, limit);
+        const bool is_sparse = (uint64_t)s->width * s->height * SPARSE_FILL > area * SPARSE_SHEET;
+        if (s->kind == TIT_LETTERS && own <= MOST_PACKED && is_sparse) {
+            ok = fill_classes_densely(s, keys, own, limit);
+        }
     }
     s->stretches[s->classes] = (tit_stretch){.end = s->height, .pixel_class = s->classes};
     s->classes += 1U;
@@ -498,6 +530,96 @@ static void do_job(void *context, uint32_t worker, uint32_t index) {
     }
 }
 
+/* The pixels of a sheet with all pieces of a kind when these are cut every so many rows. False when memory runs out. */
+static bool measure_recut(const tit_matches *m, tit_sheet_kind kind, uint32_t rows, uint64_t *pixels) {
+    uint32_t count = 0;
+    *pixels = UINT64_MAX;
+    for (uint32_t i = 0; i < m->piece_count; ++i) {
+        count += (m->pieces[i].sheet == kind) ? (m->pieces[i].height - 1U) / rows + 1U : 0U;
+        if (count > MOST_PACKED) {
+            return true;
+        }
+    }
+    uint64_t *keys = tit_new((2U * (size_t)count + 1U) * sizeof *keys);
+    tit_box *boxes = tit_new((count + 1U) * sizeof *boxes);
+    bool ok = keys != NULL && boxes != NULL;
+    uint32_t limit = TIT_PHOTO_WIDTH;
+    uint32_t at = 0;
+    for (uint32_t i = 0; ok && i < m->piece_count; ++i) {
+        const tit_piece *p = &m->pieces[i];
+        for (uint32_t y = 0; p->sheet == kind && y < p->height; y += rows) {
+            const uint32_t height = (p->height - y < rows) ? p->height - y : rows;
+            keys[at++] = (uint64_t)(rows - height) << 32U | p->width;
+            limit = (p->width > limit) ? p->width : limit;
+        }
+    }
+    if (ok) {
+        tit_sort_keys(keys, keys + count, count, 32U, 52U);
+        for (uint32_t i = 0; i < count; ++i) {
+            boxes[i] = (tit_box){.width = (uint32_t)keys[i], .height = rows - (uint32_t)(keys[i] >> 32U)};
+        }
+        ok = tit_pack_boxes(boxes, count, limit);
+    }
+    uint64_t width = 0;
+    uint64_t height = 0;
+    for (uint32_t i = 0; ok && i < count; ++i) {
+        width = (boxes[i].x + boxes[i].width > width) ? boxes[i].x + boxes[i].width : width;
+        height = (boxes[i].y + boxes[i].height > height) ? boxes[i].y + boxes[i].height : height;
+    }
+    *pixels = width * height;
+    tit_drop(keys);
+    tit_drop(boxes);
+    return ok;
+}
+
+/* Cuts the pieces of the sheet for photographs where a few tall ones leave much of it empty. */
+static bool cut_tall_pieces(sheet_work *w) {
+    sheet *s = &w->sheets[TIT_PHOTOS];
+    const uint64_t now = (uint64_t)s->width * s->height;
+    uint64_t area = 0;
+    for (uint32_t i = 0; i < w->matches->piece_count; ++i) {
+        const tit_piece *p = &w->matches->pieces[i];
+        area += (p->sheet == TIT_PHOTOS) ? (uint64_t)p->width * p->height : 0U;
+    }
+    if (now < LEAST_RECUT || now * SPARSE_FILL <= area * SPARSE_SHEET) {
+        return true;
+    }
+    enum { MOST_ROWS = 128, LEAST_ROWS = 16, LEAST_SAVED = 5 /* one pixel in so many */ };
+    uint32_t best = 0;
+    uint64_t least = now - now / LEAST_SAVED;
+    for (uint32_t rows = MOST_ROWS; rows >= LEAST_ROWS; rows /= 2U) {
+        uint64_t pixels = 0;
+        if (rows >= s->height) {
+            continue;
+        }
+        if (!measure_recut(w->matches, TIT_PHOTOS, rows, &pixels)) {
+            return false;
+        }
+        const uint64_t places = tit_recut_places(w->matches, TIT_PHOTOS, rows) * PLACE_PIXELS;
+        if (pixels < least && places < least - pixels) {
+            least = pixels + places;
+            best = rows;
+        }
+    }
+    if (best == 0U) {
+        return true;
+    }
+    if (!tit_recut(w->matches, TIT_PHOTOS, best)) {
+        return false;
+    }
+    tit_spot *corners = tit_resize(s->corners, (w->matches->piece_count + 1U) * sizeof *corners);
+    if (corners == NULL) {
+        return false;
+    }
+    for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
+        w->sheets[kind].corners = corners;
+    }
+    s->width = 0;
+    s->height = 0;
+    s->classes = 0;
+    return arrange(s);
+}
+
 /* What has to be known before the sheets can be written, and what the patches need besides. */
 static void do_first_job(void *context, uint32_t worker, uint32_t index) {
     sheet_work *w = context;
@@ -532,7 +654,8 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
     bool ok = corners != NULL;
     if (ok) {
         tit_pool_run(pool, 2U, do_first_job, &w);
-        ok = !atomic_load(&w.failed);
+        ok = !atomic_load(&w.failed) && cut_tall_pieces(&w);
+        corners = w.sheets[0].corners;
     }
     if (ok) {
         tit_pool_run(pool, TIT_SHEETS + 1U, do_job, &w);
