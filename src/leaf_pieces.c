@@ -358,13 +358,11 @@ static bool add_atoms(merge *m, uint32_t index) {
         const uint32_t top = place->y - (word << WORD_SHIFT);
         uint32_t left = (g->x > place->x) ? g->x : place->x;
         uint32_t right = (g->x + g->width < place->x + box->width) ? g->x + g->width : place->x + box->width;
-        /* The columns of the piece that lie on column 0 of the word, and on those behind it. */
-        const tit_column *columns =
-            m->words.columns + m->words.words[piece->word].columns + piece->x + box->x - (size_t)place->x;
-        while (left < right && columns[left].end == 0U) {
+        const tit_column *columns = m->words.columns + m->words.words[piece->word].columns + piece->x + box->x;
+        while (left < right && columns[left - place->x].end == 0U) {
             left += 1U;
         }
-        while (left < right && columns[right - 1U].end == 0U) {
+        while (left < right && columns[right - 1U - place->x].end == 0U) {
             right -= 1U;
         }
         if (left >= right) {
@@ -372,7 +370,7 @@ static bool add_atoms(merge *m, uint32_t index) {
         }
         uint32_t upper = 0;
         uint32_t lower = 0;
-        tit_find_column_rows(columns + left, right - left, &upper, &lower);
+        tit_find_column_rows(columns + (left - place->x), right - left, &upper, &lower);
         const uint32_t box_top = piece->y + box->y;
         const uint32_t first = (upper > box_top) ? upper : box_top;
         const uint32_t end = (lower < box_top + box->height) ? lower : box_top + box->height;
@@ -386,7 +384,7 @@ static bool add_atoms(merge *m, uint32_t index) {
         l->atoms = atoms;
         known->count += 1U;
         for (uint32_t x = left; x < right; ++x) {
-            known->ink += columns[x].ink;
+            known->ink += columns[x - place->x].ink;
         }
         atoms[l->atom_room.count++] = (tit_atom){
             .cut = {.piece = m->pieces[box->piece],

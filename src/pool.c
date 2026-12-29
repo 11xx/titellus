@@ -25,7 +25,7 @@ struct tit_pool {
     uint32_t idle; /* helpers that wait */
     uint32_t wanted; /* threads, the caller's among them */
     uint32_t begun; /* threads that run or are about to */
-    bool is_last; /* no other run follows those that are there */
+    _Atomic bool is_last; /* no other run follows those that are there; written under the lock */
     tit_heap *heap;
     tit_heap_worker *former; /* where the owner took its memory from before */
     bool owns_heap;

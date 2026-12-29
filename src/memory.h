@@ -50,7 +50,10 @@ void tit_heap_leave(tit_heap_worker *former);
  */
 bool tit_ask_caller(bool (*cancelled)(void *context), void *context);
 
-/* As malloc, calloc, realloc and free, for memory that comes from here and that any thread may give back. */
+/*
+ * As malloc, calloc, realloc and free. Any thread of the same heap may give memory back or change its size; one without
+ * a heap leaves it until the heap is closed, and one of another heap may not touch it.
+ */
 void *tit_new(size_t size);
 
 /* As tit_new, for large memory that several threads fill: each has the system clear what it is the first to touch. */

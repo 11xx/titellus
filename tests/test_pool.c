@@ -83,6 +83,10 @@ static void take_block(void *context, uint32_t worker, uint32_t index) {
 static void check_memory(uint32_t threads) {
     tit_pool *pool = tit_pool_open(threads, threads, NULL);
     CHECK(pool != NULL);
+    for (uint32_t bits = 47U; bits < sizeof(size_t) * 8U; ++bits) { /* more than any machine has */
+        CHECK(tit_new(((size_t)1 << bits) + 1U) == NULL);
+        CHECK(tit_new_zeroed(((size_t)1 << (bits - 4U)) + 1U, 16U) == NULL);
+    }
     for (uint32_t round = 0; round < 4U; ++round) {
         uint8_t *blocks[BLOCKS];
         tit_pool_run(pool, BLOCKS, take_block, blocks);

@@ -28,6 +28,10 @@ enum {
 };
 
 #define NO_CLASS UINT32_MAX /* of a block that comes from malloc */
+#define WATCHED_CLASS (UINT32_MAX - 1U) /* of one that does and that its heap keeps in a list */
+
+/* The largest size that every sum here can bear and that has a class. */
+#define MOST_SIZE ((SIZE_MAX / 4U < UINT64_C(1) << 46U) ? SIZE_MAX / 4U : (size_t)(UINT64_C(1) << 46U))
 
 /* Large enough that calloc gets it from the system, which hands out zeros without touching them. Limits lower it. */
 static const size_t RESERVATION = (size_t)1 << 27U;
@@ -35,7 +39,7 @@ static const size_t RESERVATION = (size_t)1 << 27U;
 /* Lies in the UNIT before the memory of a block. */
 typedef struct block {
     struct block *next; /* in a list of free ones, or of all where they are watched */
-    struct block **link; /* what points to a watched one, null for one outside the heap */
+    struct block **link; /* what points to a watched one; guarded by the lock of its heap */
     size_t size; /* of its memory */
     uint32_t size_class;
 } block;
@@ -183,13 +187,18 @@ static uint32_t class_of(size_t *size) {
     return (whole - 2U) * STEPS + (uint32_t)((units - ((size_t)1 << whole)) / step) + STEPS - 1U;
 }
 
+/* Whether the next so many bytes of whole pages reach into the one that a thread touches. The lock is held. */
+static bool is_in_use(const tit_heap *heap, size_t size) {
+    return heap->is_preparing && heap->reservations->used + size >= heap->reservations->touched;
+}
+
 /*
  * Takes whole pages, all zeros unless the heap has been reset, from the reservation, and tells how much at their start
  * has been touched. The lock is held, but let go of while one of these pages is being touched.
  */
 static uint8_t *reserve(tit_heap *heap, size_t size, size_t *touched) {
     size = (size + PAGE - 1U) & ~((size_t)PAGE - 1U);
-    while (heap->is_preparing && heap->reservations->used + size >= heap->reservations->touched) {
+    while (is_in_use(heap, size)) {
         pthread_cond_wait(&heap->prepared, &heap->lock);
     }
     reservation *r = heap->reservations;
@@ -227,16 +236,24 @@ static void touch(uint8_t *memory, size_t touched, size_t size) {
     }
 }
 
+/* The bytes from one place to another, both of which may be null. */
+static size_t room_between(const uint8_t *at, const uint8_t *end) {
+    return (at != NULL) ? (size_t)(end - at) : 0U;
+}
+
 /* Takes a part of a page. If the one in use has no room for it, the one with more room left is used from then on. */
 static uint8_t *take_part(tit_heap *heap, size_t size) {
     pthread_mutex_lock(&heap->lock);
-    if ((size_t)(heap->end - heap->at) < size) {
+    while (room_between(heap->at, heap->end) < size && is_in_use(heap, PAGE)) { /* another may bring a page meanwhile */
+        pthread_cond_wait(&heap->prepared, &heap->lock);
+    }
+    if (room_between(heap->at, heap->end) < size) {
         size_t touched = 0;
         uint8_t *page = reserve(heap, PAGE, &touched);
         touch(page, touched, PAGE);
         if (page != NULL && page == heap->end) { /* right behind the one in use, so nothing of that is lost */
             heap->end += PAGE;
-        } else if (page != NULL && PAGE - size > (size_t)(heap->end - heap->at)) {
+        } else if (page != NULL && PAGE - size > room_between(heap->at, heap->end)) {
             heap->at = page;
             heap->end = page + PAGE;
         } else {
@@ -315,12 +332,12 @@ static void *take(tit_heap_worker *w, size_t size, bool touches, bool *is_new) {
     } else if (whole > PART) {
         b = (block *)(void *)take_part(w->heap, (whole + STEP - 1U) & ~((size_t)STEP - 1U));
     } else {
-        if ((size_t)(w->end - w->at) < whole) {
+        if (room_between(w->at, w->end) < whole) {
             w->at = take_part(w->heap, PART);
             w->end = (w->at != NULL) ? w->at + PART : NULL;
         }
         b = (block *)(void *)w->at;
-        w->at += (b != NULL) ? whole : 0U;
+        w->at = (b != NULL) ? w->at + whole : NULL;
     }
     if (b == NULL) {
         return NULL;
@@ -330,11 +347,6 @@ static void *take(tit_heap_worker *w, size_t size, bool touches, bool *is_new) {
     return memory_of(b);
 }
 
-/* The largest size that every sum here can bear. */
-static bool is_too_large(size_t size) {
-    return size > SIZE_MAX / 4U;
-}
-
 static void *take_plain(tit_heap *heap, size_t size, bool zeroed) {
     uint8_t *memory = zeroed ? calloc(1, size + UNIT) : malloc(size + UNIT);
     if (memory == NULL) {
@@ -342,8 +354,7 @@ static void *take_plain(tit_heap *heap, size_t size, bool zeroed) {
     }
     block *b = (block *)(void *)memory;
     b->size = size;
-    b->size_class = NO_CLASS;
-    b->link = NULL;
+    b->size_class = (heap != NULL) ? WATCHED_CLASS : NO_CLASS;
     if (heap != NULL) {
         pthread_mutex_lock(&heap->lock);
         b->next = heap->watched;
@@ -358,7 +369,7 @@ static void *take_plain(tit_heap *heap, size_t size, bool zeroed) {
 }
 
 static void *new_plain(size_t size, bool touches) {
-    if (is_too_large(size) || (own_heap != NULL && tit_heap_is_stopped(own_heap->heap))) {
+    if (size > MOST_SIZE || (own_heap != NULL && tit_heap_is_stopped(own_heap->heap))) {
         return NULL;
     }
     if (own_heap == NULL || TIT_WATCHED) {
@@ -378,7 +389,7 @@ void *tit_new_untouched(size_t size) {
 }
 
 void *tit_new_zeroed(size_t count, size_t size) {
-    if (size != 0U && count > SIZE_MAX / 4U / size) {
+    if (size != 0U && count > MOST_SIZE / size) {
         return NULL;
     }
     if (own_heap != NULL && tit_heap_is_stopped(own_heap->heap)) {
@@ -420,19 +431,18 @@ void tit_drop(void *memory) {
     }
     block *b = block_of(memory);
     if (b->size_class == NO_CLASS) {
-        if (b->link != NULL) {
-            if (own_heap == NULL) {
-                return; /* its heap is about to be closed */
-            }
-            pthread_mutex_lock(&own_heap->heap->lock);
-            *b->link = b->next;
-            if (b->next != NULL) {
-                b->next->link = b->link;
-            }
-            pthread_mutex_unlock(&own_heap->heap->lock);
-        }
         free(b);
-    } else if (own_heap != NULL) { /* or else its heap is about to be closed */
+    } else if (own_heap == NULL) {
+        return; /* its heap is about to be closed */
+    } else if (b->size_class == WATCHED_CLASS) {
+        pthread_mutex_lock(&own_heap->heap->lock);
+        *b->link = b->next;
+        if (b->next != NULL) {
+            b->next->link = b->link;
+        }
+        pthread_mutex_unlock(&own_heap->heap->lock);
+        free(b);
+    } else {
         b->next = own_heap->free_blocks[b->size_class];
         own_heap->free_blocks[b->size_class] = b;
     }

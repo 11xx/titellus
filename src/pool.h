@@ -19,8 +19,9 @@ typedef void (*tit_task)(void *context, uint32_t worker, uint32_t index);
 /*
  * Starts one helper at once, which starts others while the caller goes on: up to at_first threads with the calling one,
  * which is two or more, or up to threads when that is fewer. Null when memory runs out; a thread that does not start is
- * done without. The threads take the memory of memory.h from the heap, which has as many workers and outlives the pool.
- * Without one the pool has its own, for the calling thread too, and what was taken from it goes with the pool.
+ * done without. The helpers take the memory of memory.h from the heap, which has as many workers and outlives the pool;
+ * the calling thread has entered it as worker 0. Without one the pool has its own, for the calling thread too, and what
+ * was taken from it goes with the pool.
  */
 tit_pool *tit_pool_open(uint32_t threads, uint32_t at_first, tit_heap *heap);
 
@@ -36,7 +37,7 @@ void tit_pool_want(tit_pool *pool, uint32_t threads);
 void tit_pool_widen(tit_pool *pool);
 void tit_pool_close(tit_pool *pool);
 
-/* Takes back all memory that the threads took from the pool's own heap, to give it out anew. No work may be going on. */
+/* Takes back all memory that was taken from the pool's heap, to give it out anew. No work may be going on. */
 void tit_pool_reset(tit_pool *pool);
 
 uint32_t tit_pool_threads(const tit_pool *pool);
@@ -55,16 +56,17 @@ static inline uint32_t tit_pool_sum_of(uint32_t sums, uint32_t tasks, uint32_t w
 }
 
 /*
- * Returns when task has been called once for each index below count, in no fixed order. A task can call it too: threads
+ * Returns when task has been called once for each index below count, which is at most 1 << 31, in no fixed order. A task can call it too: threads
  * without work help wherever pieces are left.
  */
 void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context);
 
 /*
  * The same for the last run of a pool: helpers that find nothing left to do end while the others go on, so that closing
- * the pool need not wait for them. Whatever is run afterwards falls to the caller.
+ * the pool need not wait for them. Whatever is run afterwards may find no helper left. The other function tells that this
+ * has been called, and is false for a pool without helpers.
  */
-bool tit_pool_is_over(const tit_pool *pool); /* after that */
+bool tit_pool_is_over(const tit_pool *pool);
 void tit_pool_run_last(tit_pool *pool, uint32_t count, tit_task task, void *context);
 
 /* Pieces that helpers do while the caller goes on. It stays where it is until it has ended; the pool fills it in. */
