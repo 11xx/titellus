@@ -15,7 +15,6 @@
 enum {
     BOX_HEADER = 8,
     LARGE_BOX_HEADER = 16,
-    MOST_SIDE = 65535,
     LEVEL5_MOST_PIXELS = 1 << 28,
 };
 
