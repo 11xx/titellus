@@ -366,6 +366,27 @@ static void set_before(plane_reader *r, const tit_modular *m, uint32_t plane, ui
     }
 }
 
+/* Whether all samples are the same and take no bits: one leaf that asks no neighbour, with a code of one symbol. */
+static bool is_plane_flat(const plane_reader *r, int32_t *value) {
+    const tit_read_node *leaf = &r->tree->nodes[0];
+    const tit_codes *codes = r->symbols->codes;
+    if (r->tree->count != 1U || leaf->predictor != (uint8_t)TIT_PREDICT_ZERO || codes->copies) {
+        return false;
+    }
+    const int32_t symbol = codes->lone[leaf->next];
+    if (symbol < 0 || symbol >= 1 << codes->configs[leaf->next].split) {
+        return false;
+    }
+    *value = shorten((int64_t)tit_unpack_signed((uint32_t)symbol) * leaf->multiplier + leaf->value);
+    return true;
+}
+
+static void fill_row(int32_t *row, uint32_t width, int32_t value) {
+    for (uint32_t x = 0; x < width; ++x) {
+        row[x] = value;
+    }
+}
+
 /* Where the next row goes. When rows are handed on, those that it depends on move back to the start of the memory. */
 static int32_t *next_row(const plane_reader *r, int32_t *row) {
     const tit_plane *p = r->plane;
@@ -384,12 +405,16 @@ static titellus_status read_rows(tit_guard *guard, plane_reader *r, const tit_mo
     if (has_runs) {
         r->predictor = (tit_predictor)__builtin_ctz(r->tree->predictors);
     }
+    int32_t value = 0;
+    const bool is_flat = is_plane_flat(r, &value);
     int32_t *row = r->plane->data;
     for (uint32_t y = 0; y < r->plane->height; ++y) {
         if (r->before_count > 0U) {
             set_before(r, m, plane, y);
         }
-        if (has_runs) {
+        if (is_flat) {
+            fill_row(row, r->plane->width, value);
+        } else if (has_runs) {
             read_row_runs(r, y, row);
         } else if (weighted) {
             tit_weighted_next_row(&r->weighted);
