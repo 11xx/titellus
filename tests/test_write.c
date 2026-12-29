@@ -179,7 +179,7 @@ static void check_table(void) {
     titellus_free(file);
 }
 
-/* Patterns that repeat, where one mark or a few pixels tell all: dotted paper, tiles of a noisy ramp, and rows of their own. */
+/* Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own. */
 static void check_patterns(void) {
     enum { SIDE = 512, APART = 16, ACROSS = 32, DOWN = 32, ODD = 17, DOTS = 0, RAMP, ROWS, KINDS };
     static const size_t enough[KINDS] = {600, 14000, 40000};

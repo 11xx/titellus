@@ -1,6 +1,7 @@
 #include "photo.h"
 #include "photo_pairs.h"
 #include "photo_quick.h"
+#include "photo_rows.h"
 
 #include <string.h>
 
@@ -236,6 +237,8 @@ static void check_signed_cells(tit_pool *one, tit_pool *many, uint32_t width, ui
     free(cells);
 }
 
+enum { PROBED_ROWS = 4 }; /* of each group in a sheet like the next one */
+
 /*
  * A sheet whose last group, which is not probed, has the largest changes there are in every pixel, on a level where the
  * others have made their code as long as codes get.
@@ -245,12 +248,18 @@ static int32_t change_at(uint32_t group, uint32_t x, uint32_t y) {
     if (group == 32U) {
         return ((x ^ y) & 1U) == 0U ? 510 : -510;
     }
-    const uint32_t row = (y + 256U - group * 89U % 256U) % 64U;
+    bool is_probed = false;
+    bool is_above = false; /* the row above one that is */
+    for (uint32_t i = 0; i < PROBED_ROWS; ++i) {
+        const uint32_t row = tit_photo_sampled_row(group, i, PROBED_ROWS, 256U);
+        is_probed = is_probed || y == row;
+        is_above = is_above || y + 1U == row;
+    }
     const int32_t large = (x & 1U) != 0U ? -200 : 200;
-    if (row == 63U) {
+    if (is_above && !is_probed) {
         return large;
     }
-    if (row != 0U) {
+    if (!is_probed) {
         return (y & 1U) != 0U ? large : -large;
     }
     if (y != 0U && group == 1U && x == 1U) {
@@ -263,6 +272,7 @@ static void check_long_numbers(tit_pool *one, tit_pool *many) {
     enum {
         SIDE = 256,
         GROUPS = 33,
+        LONGEST = 25, /* bits of a number: a code of 15 and 10 behind it */
     };
     uint32_t *cells = malloc((size_t)GROUPS * SIDE * SIDE * sizeof *cells);
     const uint32_t *rows[SIDE];
@@ -279,6 +289,10 @@ static void check_long_numbers(tit_pool *one, tit_pool *many) {
     }
     const tit_pixels p = {.cells = rows, .width = GROUPS * SIDE, .height = SIDE};
     check_quick(one, many, &p, SIDE);
+    tit_photo quick;
+    CHECK(tit_photo_code_quickly(&quick, one, &p, SIDE, true));
+    CHECK(quick.groups[GROUPS - 1].size > (size_t)SIDE * SIDE * (LONGEST - 1U) / 8U); /* all but the first ones */
+    tit_photo_release(&quick);
     free(cells);
 }
 
