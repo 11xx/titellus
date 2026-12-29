@@ -78,15 +78,17 @@ static uint32_t use_class(uint32_t uses) {
 }
 
 /* Red before green before blue, whether a value holds 8 bits a channel or a word's 9. */
-static uint64_t colour_key(uint32_t value, uint32_t bits) {
+static uint64_t colour_key(uint32_t value, uint32_t bits, bool is_swapped) {
     const uint32_t mask = (1U << bits) - 1U;
+    const uint32_t red = value >> (is_swapped ? 2U * bits : 0U) & mask;
     const uint32_t green = value >> bits & mask;
-    const uint32_t blue = value >> (2U * bits) & mask;
+    const uint32_t blue = value >> (is_swapped ? 0U : 2U * bits) & mask;
     const uint32_t rest = (uint32_t)((uint64_t)value >> (3U * bits));
-    return (uint64_t)rest << 27U | (value & mask) << 18U | green << 9U | blue;
+    return (uint64_t)rest << 27U | red << 18U | green << 9U | blue;
 }
 
-bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t count, uint32_t bits, uint32_t *rank) {
+bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t count, uint32_t bits, bool is_swapped,
+                      uint32_t *rank) {
     uint64_t *keys = tit_new((2U * (size_t)count + 1U) * sizeof *keys);
     if (keys == NULL) {
         return false;
@@ -102,7 +104,7 @@ bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t cou
         uint32_t end = first;
         for (; end < count && use_class(uses[(uint32_t)keys[end]]) == class; ++end) {
             const uint32_t i = (uint32_t)keys[end];
-            keys[end] = colour_key(values[i], bits) << 24U | i;
+            keys[end] = colour_key(values[i], bits, is_swapped) << 24U | i;
         }
         tit_sort_keys(keys + first, scratch, end - first, 24U, 60U);
         for (uint32_t k = first; k < end; ++k) {

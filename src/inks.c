@@ -184,6 +184,7 @@ typedef struct part {
 typedef struct layout {
     const tit_inks *inks;
     const tit_colours *colours;
+    bool is_swapped; /* blue comes first */
     part parts[TIT_MAX_CLASSES];
     _Atomic bool failed;
 } layout;
@@ -223,13 +224,13 @@ static void choose_colours(void *context, uint32_t worker, uint32_t index) {
             p->uses[p->count++] = own;
         }
     }
-    if (!tit_rank_colours(p->values, p->uses, p->count, 9U, p->rank)) {
+    if (!tit_rank_colours(p->values, p->uses, p->count, 9U, l->is_swapped, p->rank)) {
         atomic_store(&l->failed, true);
     }
 }
 
 /* Puts the parts one behind the other. */
-static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t channels, bool is_swapped) {
+static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t channels) {
     const uint32_t colours = l->colours->count;
     const uint32_t classes = l->inks->classes;
     const size_t all = (size_t)colours * classes;
@@ -247,7 +248,7 @@ static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t chann
         const part *p = &l->parts[c];
         for (uint32_t i = 0; i < p->count; ++i) {
             const uint32_t place = palette->starts[c] + p->rank[i];
-            const uint32_t cell = is_swapped ? tit_swap_cell(p->values[i]) : p->values[i];
+            const uint32_t cell = l->is_swapped ? tit_swap_cell(p->values[i]) : p->values[i];
             for (uint32_t channel = 0; channel < 3U; ++channel) { /* the fourth one, alpha, is 0 throughout */
                 palette->values[(size_t)channel * palette->count + place] = (int16_t)tit_cell_channel(cell, channel);
             }
@@ -265,9 +266,9 @@ static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t chann
 
 bool tit_lay_out_inks(tit_ink_palette *palette, tit_pool *pool, const tit_inks *inks, const tit_pieces *pieces,
                       uint32_t channels) {
-    layout l = {.inks = inks, .colours = &pieces->colours};
+    layout l = {.inks = inks, .colours = &pieces->colours, .is_swapped = pieces->words->view->is_swapped};
     tit_pool_run(pool, inks->classes, choose_colours, &l);
-    const bool ok = !atomic_load(&l.failed) && join_parts(palette, &l, channels, pieces->words->view->is_swapped);
+    const bool ok = !atomic_load(&l.failed) && join_parts(palette, &l, channels);
     for (uint32_t c = 0; c < TIT_MAX_CLASSES; ++c) {
         tit_drop(l.parts[c].numbers);
     }

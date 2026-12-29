@@ -97,7 +97,8 @@ static int16_t *settle_colours(layer *l, uint32_t channels, uint32_t *count) {
     if (ok) {
         rank = tit_new((all.count + 1U) * sizeof *rank);
         palette = tit_new((size_t)all.count * channels * sizeof *palette);
-        ok = rank != NULL && palette != NULL && tit_rank_colours(all.values, all.uses, all.count, 8U, rank);
+        ok = rank != NULL && palette != NULL &&
+             tit_rank_colours(all.values, all.uses, all.count, 8U, l->view->is_swapped, rank);
     }
     if (ok) {
         for (uint32_t b = 0; b < l->band_count; ++b) {
