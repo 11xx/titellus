@@ -375,6 +375,30 @@ static void check_others(void) {
           TITELLUS_OK);
 }
 
+/* Streams that no writer here makes: notes at the very end, and bits that fill up the last byte. */
+static void check_ends(void) {
+    static const struct {
+        uint8_t data[4];
+        uint32_t size;
+        titellus_status status;
+    } streams[] = {
+        {{0x06U}, 1U, TITELLUS_OK}, /* an empty last block */
+        {{0x1AU}, 1U, TITELLUS_OK}, /* the last block has notes of no bytes */
+        {{0x5AU, 0x00U, 0x58U}, 3U, TITELLUS_OK}, /* and of one */
+        {{0x5AU, 0x00U}, 2U, TITELLUS_CUT_OFF},
+        {{0x86U}, 1U, TITELLUS_DAMAGED}, /* a bit behind the end is set */
+    };
+    for (uint32_t i = 0; i < sizeof streams / sizeof *streams; ++i) {
+        tit_guard guard;
+        tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+        tit_guard_start(&guard, UINT64_MAX);
+        bytes got = {0};
+        CHECK(tij_brotli_read(&guard, streams[i].data, streams[i].size, 9U, &got.data, &got.size) == streams[i].status);
+        CHECK(got.size == 0U);
+        tit_guard_free(&guard, got.data);
+    }
+}
+
 /* Bytes that repeat in many ways are packed and unpacked. */
 static void check_packing(void) {
     enum { MOST = 70000, KINDS = 6 };
@@ -424,6 +448,7 @@ int main(int count, char **arguments) {
         return 0;
     }
     check_packing();
+    check_ends();
     check_refusals();
     check_repeated_scan();
     check_intervals();

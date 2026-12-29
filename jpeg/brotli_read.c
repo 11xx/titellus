@@ -661,7 +661,7 @@ static titellus_status read_meta_block(reader *r, bool *is_last) {
     }
     const uint32_t nibbles = tit_in_read(&r->in, 2U) + 4U;
     if (nibbles == 7U) {
-        return *is_last ? fault(r) : skip_notes(r);
+        return skip_notes(r);
     }
     const uint32_t length = tit_in_read(&r->in, 4U * nibbles);
     if (nibbles > 4U && length >> 4U * (nibbles - 1U) == 0U) {
@@ -710,6 +710,9 @@ titellus_status tij_brotli_read(tit_guard *guard, const uint8_t *data, size_t si
     for (bool is_last = false; !is_last && status == TITELLUS_OK;) {
         status = read_meta_block(&r, &is_last);
         status = (status == TITELLUS_OK && tit_in_failed(&r.in)) ? tit_in_fault(&r.in) : status;
+    }
+    if (status == TITELLUS_OK && !tit_in_align(&r.in)) {
+        status = fault(&r);
     }
     if (status == TITELLUS_OK && r.out == NULL) { /* nothing is there, but not null */
         r.out = tit_guard_alloc(guard, 1U, 1U);
