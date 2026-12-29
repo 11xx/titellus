@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "../jpeg/ac_read.h"
 #include "../jpeg/brotli_read.h"
 #include "../jpeg/brotli_write.h"
 #include "check.h"
@@ -264,6 +265,45 @@ static void check_repeated_scan(void) {
     free(jpeg.data);
 }
 
+/*
+ * A group whose only block says that it has 63 coefficients, all of which are zero. Towards its end more are missing
+ * than there are places left, for which there is no context. Memory of a guard has some room behind it, so the list of
+ * contexts is one of its own here, of the right size, for the sanitizer to see any reading behind it.
+ */
+static void check_missing_coefficients(void) {
+    enum { LOG_ALPHABET = 6, NUMBERS = 1 << LOG_ALPHABET, CODES = 2, MISSING = 63 };
+    static const uint8_t data[] = {0U, 0U, TIT_ANS_INITIAL >> 16, 0U}; /* the state, from which no bits are missing */
+    static int16_t block[TIJ_COEFFICIENTS];
+    static tij_component luma = {.columns = 1U, .rows = 1U, .blocks = block};
+    static const uint8_t low[1];
+    static tij_ac_frame frame = {.contexts = {.count = 1U, .low_contexts = 1U}, .sets = 1U, .columns = 1U, .rows = 1U};
+    tit_ans_slot slots[CODES * NUMBERS];
+    for (uint32_t i = 0; i < CODES * NUMBERS; ++i) { /* the first code only knows 0, and the second one MISSING */
+        slots[i] = (tit_ans_slot){.other = (i < NUMBERS) ? 0U : MISSING,
+                                  .other_freq = TIT_ANS_SCALE,
+                                  .other_first = (uint16_t)(i % NUMBERS * (TIT_ANS_SCALE / NUMBERS))};
+    }
+    tij_ac_pass *pass = &frame.passes[0];
+    pass->codes = (tit_codes){.map = malloc(TIJ_CONTEXTS),
+                              .contexts = TIJ_CONTEXTS,
+                              .count = CODES,
+                              .log_alphabet = LOG_ALPHABET,
+                              .slots = slots,
+                              .configs = {{.split = LOG_ALPHABET}, {.split = LOG_ALPHABET}}};
+    CHECK(pass->codes.map != NULL);
+    memset(pass->codes.map, 0, TIJ_CONTEXTS);
+    memset(pass->codes.map, 1, TIJ_COUNT_CONTEXTS);
+    memcpy(pass->orders[1], tij_natural_order, sizeof tij_natural_order);
+    frame.components[1] = &luma;
+    frame.low = low;
+    tit_guard guard;
+    tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+    tit_guard_start(&guard, UINT64_MAX);
+    tit_in in = tit_in_open(data, sizeof data);
+    CHECK(tij_ac_read_group(&guard, &in, &frame, pass, 0U) == TITELLUS_DAMAGED);
+    free(pass->codes.map);
+}
+
 /* Files of other tools: two JPEG XL files of cjxl, and a text that the usual tool for Brotli packed. */
 static void check_others(void) {
     for (uint32_t i = 0; i < TINY_JPEG_FILES; ++i) {
@@ -340,6 +380,7 @@ int main(int count, char **arguments) {
     check_packing();
     check_refusals();
     check_repeated_scan();
+    check_missing_coefficients();
     check_others();
     for (uint32_t i = 0; i < PLANS; ++i) {
         check_plan(i, i % 4U == 0U);
