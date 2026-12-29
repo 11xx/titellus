@@ -98,6 +98,17 @@ typedef struct titellus_sink {
     void *context;
 } titellus_sink;
 
+/*
+ * Memory that a program which writes many pictures keeps from one to the next, so that the system need not find and
+ * clear it each time. It holds about what the largest of them took, until it is closed. One call at a time may use it.
+ */
+typedef struct titellus_store titellus_store;
+
+titellus_status titellus_store_open(titellus_store **store);
+
+/* Null is allowed. Files that were written with it stay as they are. */
+void titellus_store_close(titellus_store *store);
+
 /* Null takes the usual ones, which are those of a structure full of zeros. */
 typedef struct titellus_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses by the size of the picture */
@@ -114,6 +125,7 @@ typedef struct titellus_options {
      */
     size_t memory;
     bool may_round; /* deeper files can be read into samples of 8 bits, which are rounded */
+    titellus_store *store; /* or null; for writing still pictures, all but the long pages that memory speaks of */
 } titellus_options;
 
 /* Writes a complete file to memory that titellus_free releases. */

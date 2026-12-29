@@ -15,6 +15,7 @@
 #include "memory.h"
 #include "page.h"
 #include "sheet.h"
+#include "store.h"
 #include "titellus.h"
 #include "whole.h"
 #include "write.h"
@@ -360,7 +361,15 @@ titellus_status tit_write_from_heap(const titellus_picture *picture, const titel
 
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
                                size_t *size) {
-    return tit_write_from_heap(picture, options, NULL, file, size);
+    if (options == NULL || options->store == NULL) {
+        return tit_write_from_heap(picture, options, NULL, file, size);
+    }
+    tit_heap *heap = tit_store_heap(options->store);
+    tit_heap_worker *former = tit_heap_enter(heap, 0U);
+    const titellus_status status = tit_write_from_heap(picture, options, heap, file, size);
+    tit_heap_leave(former);
+    tit_heap_renew(heap);
+    return status;
 }
 
 static titellus_status read_rows(const titellus_rows *rows, const titellus_options *options, uint8_t *pixels,

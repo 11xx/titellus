@@ -148,6 +148,11 @@ void tit_heap_reset(tit_heap *heap) {
     pthread_mutex_unlock(&heap->lock);
 }
 
+void tit_heap_renew(tit_heap *heap) {
+    tit_heap_reset(heap);
+    atomic_store(&heap->is_stopped, false);
+}
+
 void tit_heap_stop(tit_heap *heap) {
     atomic_store(&heap->is_stopped, true);
 }

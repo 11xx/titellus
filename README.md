@@ -52,6 +52,15 @@ Reading asks for the size first and then fills memory of the caller:
 
 [`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle inside a page of any length for about the cost of that rectangle. Long pages are written in parts while their rows come, within about 256 MiB or what the program allows: one of 2560 by 200,000 pixels with text takes 0.3 seconds.
 
+A program that writes many pictures can keep memory from one to the next. That takes about an eighth off the time on one thread and a quarter on eight, and the files are the same:
+
+    titellus_store *store;
+    if (titellus_store_open(&store) == TITELLUS_OK) {
+        titellus_options options = {.store = store};
+        write_many_pictures(&options);
+        titellus_store_close(store);
+    }
+
 ## Record a screen
 
 What a screen shows over time can be kept without loss too, as a JPEG XL animation. Each frame is given whole, and the library finds out what is new: text that scrolls is moved, words that stand somewhere else already are copied, and only the rest is written, as a difference to the frame before where that is smaller.
