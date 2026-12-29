@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "deep_page.h"
 #include "read_profile.h"
 #include "titellus.h"
 
@@ -84,37 +85,12 @@ static void check_numbers(void) {
     CHECK(info.is_grey && info.primaries == 1U && info.transfer == 8U && info.has_other_colours && info.bits == 12U);
 }
 
-/* A header that readers know a profile by, and bytes of all kinds. */
-static void make_profile(uint8_t *to, uint32_t size, const char *space) {
-    static const char *const platforms[] = {"APPL", "MSFT", "SGI ", "SUNW", "none"};
-    for (uint32_t i = 0; i < size; ++i) {
-        to[i] = (uint8_t)((i % 7U < 3U) ? 0U : (i * i * 2654435761U) >> 23U);
-    }
-    memset(to, 0, HEADER);
-    for (uint32_t i = 0; i < 4U; ++i) {
-        to[i] = (uint8_t)(size >> (24U - 8U * i));
-    }
-    memcpy(to + 4, "lcms", 4U);
-    memcpy(to + 12, "mntr", 4U);
-    memcpy(to + 16, space, 4U);
-    memcpy(to + 20, "XYZ ", 4U);
-    memcpy(to + 36, "acsp", 4U);
-    memcpy(to + 40, platforms[size % 5U], 4U);
-    /* As many curves as there is room for, of all lengths up to one that is longer than the rest. */
-    for (uint32_t at = HEADER + 4U, i = 0; at + 12U < size; at += 12U + i * i * 6U, ++i) {
-        memcpy(to + at, "curv\0\0\0", 8U);
-        memset(to + at + 8U, 0, 4U);
-        to[at + 10U] = (uint8_t)((i * i * 3U) >> 8U);
-        to[at + 11U] = (uint8_t)(i * i * 3U);
-    }
-}
-
 static void check_profiles(void) {
     static uint8_t profile[MOST_PROFILE];
     fill_samples(UINT16_MAX);
     for (uint32_t size = HEADER + 4U; size < MOST_PROFILE; size += 1U + size / 3U) {
         const bool is_grey = size % 2U == 0U;
-        make_profile(profile, size, is_grey ? "GRAY" : "RGB ");
+        make_profile(profile, size, is_grey);
         const titellus_colour colour = {.profile = profile, .profile_size = size};
         titellus_picture picture = picture_of(is_grey ? TITELLUS_GREY16 : TITELLUS_RGB16, 0U, &colour);
         const titellus_info info = check_file(&picture, &colour);

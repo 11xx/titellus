@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "deep_page.h"
 #include "draw_page.h"
 #include "make_file.h"
 
@@ -13,6 +14,7 @@ enum {
     PAGES = 6,
     MADE = 40,
     MOST_SIDE = 900,
+    DEEP_SIDE = 400,
     MEMORY_STEPS = 40,
 };
 
@@ -38,6 +40,8 @@ typedef struct sample {
     uint32_t width;
     uint32_t height;
     uint32_t threads;
+    titellus_layout layout;
+    size_t stride;
     uint8_t *want; /* what it reads as in peace */
     uint8_t *got;
 } sample;
@@ -47,13 +51,12 @@ static titellus_rectangle whole(const sample *s) {
 }
 
 static void check_pixels(const sample *s) {
-    CHECK(memcmp(s->want, s->got, (size_t)s->width * s->height * 4U) == 0);
-    memset(s->got, 0, (size_t)s->width * s->height * 4U);
+    CHECK(memcmp(s->want, s->got, s->stride * s->height) == 0);
+    memset(s->got, 0, s->stride * s->height);
 }
 
 /* Reads with one more question answered each time. The reader that was stopped then reads once more. */
 static void check_stops(const sample *s) {
-    const size_t stride = (size_t)s->width * 4U;
     for (uint32_t steps = 0;; ++steps) {
         stopper stop = {.left = steps};
         const titellus_options options = {.threads = s->threads, .cancelled = ask, .cancel_context = &stop};
@@ -62,13 +65,13 @@ static void check_stops(const sample *s) {
         CHECK(status == TITELLUS_OK || (status == TITELLUS_CANCELLED && reader == NULL));
         if (status == TITELLUS_OK) {
             CHECK(!atomic_load(&stop.has_stopped));
-            status = titellus_reader_read(reader, whole(s), TITELLUS_RGBA, s->got, stride);
+            status = titellus_reader_read(reader, whole(s), s->layout, s->got, s->stride);
             CHECK(status == (atomic_load(&stop.has_stopped) ? TITELLUS_CANCELLED : TITELLUS_OK));
         }
         const bool is_over = !atomic_load(&stop.has_stopped);
         if (reader != NULL) {
             atomic_store(&stop.left, UINT32_MAX);
-            CHECK(titellus_reader_read(reader, whole(s), TITELLUS_RGBA, s->got, stride) == TITELLUS_OK);
+            CHECK(titellus_reader_read(reader, whole(s), s->layout, s->got, s->stride) == TITELLUS_OK);
             check_pixels(s);
         }
         titellus_reader_close(reader);
@@ -80,8 +83,7 @@ static void check_stops(const sample *s) {
 
 static titellus_status read_within(const sample *s, size_t memory) {
     const titellus_options options = {.threads = s->threads, .memory = memory};
-    const titellus_status status =
-        titellus_read(s->file, s->size, &options, TITELLUS_RGBA, s->got, (size_t)s->width * 4U);
+    const titellus_status status = titellus_read(s->file, s->size, &options, s->layout, s->got, s->stride);
     CHECK(status == TITELLUS_OK || status == TITELLUS_TOO_LARGE);
     if (status == TITELLUS_OK) {
         check_pixels(s);
@@ -101,12 +103,12 @@ static void check_memory(const sample *s) {
 }
 
 static void check_file(sample *s) {
-    const size_t stride = (size_t)s->width * 4U;
-    s->want = calloc(s->height, stride);
-    s->got = calloc(s->height, stride);
+    s->stride = (size_t)s->width * ((s->layout == TITELLUS_RGBA) ? 4U : 8U);
+    s->want = calloc(s->height, s->stride);
+    s->got = calloc(s->height, s->stride);
     CHECK(s->want != NULL && s->got != NULL);
     const titellus_options options = {.threads = 1U};
-    const titellus_status status = titellus_read(s->file, s->size, &options, TITELLUS_RGBA, s->want, stride);
+    const titellus_status status = titellus_read(s->file, s->size, &options, s->layout, s->want, s->stride);
     CHECK(status == TITELLUS_OK || status == TITELLUS_UNSUPPORTED);
     if (status == TITELLUS_OK) {
         check_stops(s);
@@ -125,16 +127,36 @@ int main(int count, char **arguments) {
         uint8_t *file = NULL;
         size_t size = 0;
         CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
-        check_file(
-            &(sample){.file = file, .size = size, .width = page.width, .height = page.height, .threads = 1U + i % 4U});
+        check_file(&(sample){.file = file,
+                             .size = size,
+                             .width = page.width,
+                             .height = page.height,
+                             .layout = TITELLUS_RGBA,
+                             .threads = 1U + i % 4U});
         titellus_free(file);
+        free((void *)(uintptr_t)page.pixels);
+    }
+    for (uint32_t i = first; i < first + pages; ++i) {
+        const titellus_picture page = draw_page(i, DEEP_SIDE);
+        const titellus_picture deep = deepen_page(&page, TITELLUS_RGB16, 8U + i % 9U, (deep_curve)(i % DEEP_CURVES));
+        sample s = {.width = page.width, .height = page.height, .layout = TITELLUS_RGBA16, .threads = 1U + i % 4U};
+        uint8_t *file = NULL;
+        CHECK(titellus_write(&deep, NULL, &file, &s.size) == TITELLUS_OK);
+        s.file = file;
+        check_file(&s);
+        titellus_free(file);
+        free((void *)(uintptr_t)deep.pixels);
         free((void *)(uintptr_t)page.pixels);
     }
     for (uint32_t i = first; i < first + made; ++i) {
         made_file f;
         made_file_open(i, 0U, &f);
-        check_file(
-            &(sample){.file = f.data, .size = f.size, .width = f.width, .height = f.height, .threads = 1U + i % 4U});
+        check_file(&(sample){.file = f.data,
+                             .size = f.size,
+                             .width = f.width,
+                             .height = f.height,
+                             .layout = TITELLUS_RGBA,
+                             .threads = 1U + i % 4U});
         made_file_close(&f);
     }
     return 0;

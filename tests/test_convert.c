@@ -551,6 +551,11 @@ static void test_failures(void) {
     CHECK(titellus_write_png(&rows, NULL, &sink) == TITELLUS_BAD_ARGUMENT);
     rows.width = 1000001U;
     CHECK(titellus_write_png(&rows, NULL, &sink) == TITELLUS_TOO_LARGE);
+    const titellus_colour display_p3 = {.primaries = 12U, .transfer = 13U};
+    rows = (titellus_rows){.read = give_rows, .context = &s, .width = 5U, .height = 5U, .colour = &display_p3};
+    CHECK(titellus_write_png(&rows, NULL, &sink) == TITELLUS_UNSUPPORTED);
+    rows = (titellus_rows){.read = give_rows, .context = &s, .width = 5U, .height = 5U, .layout = TITELLUS_RGB16};
+    CHECK(titellus_write_png(&rows, NULL, &sink) == TITELLUS_BAD_ARGUMENT);
     CHECK(png.calls == 0U && s.next_row == 0U);
     release(&picture);
 }
@@ -605,6 +610,29 @@ static void test_convert(void) {
     CHECK(out.calls == 0U);
 }
 
+/* What an ordinary PNG would lose. */
+static void test_refused(void) {
+    static const uint8_t pixels[8 * 8 * 8] = {1, 2, 3};
+    static const titellus_colour linear = {.primaries = 1U, .transfer = 8U};
+    for (uint32_t i = 0; i < 3U; ++i) {
+        const titellus_picture picture = {
+            .pixels = pixels,
+            .stride = 64U,
+            .width = 8U,
+            .height = 8U,
+            .layout = (i == 0U) ? TITELLUS_RGBA16 : TITELLUS_RGBA,
+            .is_multiplied = i == 1U,
+            .colour = (i == 2U) ? &linear : NULL,
+        };
+        uint8_t *file = NULL;
+        size_t size = 0;
+        bytes out = {0};
+        CHECK(titellus_write(&picture, NULL, &file, &size) == TITELLUS_OK);
+        CHECK(convert(file, size, "image/png", &out) == TITELLUS_UNSUPPORTED && out.calls == 0U);
+        titellus_free(file);
+    }
+}
+
 static void test_other_colours(void) {
     uint32_t refused = 0;
     for (uint64_t seed = 1; seed <= 50U; ++seed) {
@@ -641,6 +669,7 @@ int main(void) {
     test_checksum();
     test_failures();
     test_convert();
+    test_refused();
     test_other_colours();
     return 0;
 }

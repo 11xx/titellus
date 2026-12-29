@@ -112,3 +112,28 @@ void deep_pixel(const uint8_t *pixels, size_t stride, titellus_layout layout, ui
         rgba[0] = rgba[2] = rgba[1];
     }
 }
+
+void make_profile(uint8_t *to, uint32_t size, bool is_grey) {
+    enum { HEADER = 128 };
+    static const char *const platforms[] = {"APPL", "MSFT", "SGI ", "SUNW", "none"};
+    for (uint32_t i = 0; i < size; ++i) {
+        to[i] = (uint8_t)((i % 7U < 3U) ? 0U : (i * i * 2654435761U) >> 23U);
+    }
+    memset(to, 0, HEADER);
+    for (uint32_t i = 0; i < 4U; ++i) {
+        to[i] = (uint8_t)(size >> (24U - 8U * i));
+    }
+    memcpy(to + 4, "lcms", 4U);
+    memcpy(to + 12, "mntr", 4U);
+    memcpy(to + 16, is_grey ? "GRAY" : "RGB ", 4U);
+    memcpy(to + 20, "XYZ ", 4U);
+    memcpy(to + 36, "acsp", 4U);
+    memcpy(to + 40, platforms[size % 5U], 4U);
+    /* As many curves as there is room for, of all lengths up to one that is longer than the rest. */
+    for (uint32_t at = HEADER + 4U, i = 0; at + 12U < size; at += 12U + i * i * 6U, ++i) {
+        memcpy(to + at, "curv\0\0\0", 8U);
+        memset(to + at + 8U, 0, 4U);
+        to[at + 10U] = (uint8_t)((i * i * 3U) >> 8U);
+        to[at + 11U] = (uint8_t)(i * i * 3U);
+    }
+}

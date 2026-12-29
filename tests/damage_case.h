@@ -11,8 +11,8 @@ enum {
 };
 
 /*
- * Reads a file that may be broken in any way: as a whole, and as a rectangle with two threads. Ends the program when
- * both succeed and differ. choice picks the rectangle. Gives the status of the first reading.
+ * Reads a file that may be broken in any way: its profile, then as a whole, and as a rectangle with two threads. Ends the
+ * program when both succeed and differ. choice picks the rectangle and the depth of the samples. Gives the status of the first reading.
  */
 titellus_status damage_case(const uint8_t *data, size_t size, uint32_t choice);
 

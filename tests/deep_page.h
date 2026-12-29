@@ -30,4 +30,7 @@ bool deep_has_alpha(titellus_layout layout);
 void deep_pixel(const uint8_t *pixels, size_t stride, titellus_layout layout, uint32_t most, uint32_t x, uint32_t y,
                 uint32_t rgba[4]);
 
+/* A colour profile of at least 132 bytes: a header that readers know, curves, and bytes of all kinds. */
+void make_profile(uint8_t *to, uint32_t size, bool is_grey);
+
 #endif

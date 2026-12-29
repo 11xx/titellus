@@ -5,6 +5,7 @@
 
 #include "check.h"
 #include "damage_case.h"
+#include "deep_page.h"
 #include "draw_page.h"
 #include "make_codes.h"
 #include "make_file.h"
@@ -18,6 +19,8 @@ enum {
     VARIANTS = 24, /* of each file */
     PHOTOGRAPHS = 2, /* that this library has written */
     PHOTOGRAPH_SIDE = 700,
+    DEEP_PAGES = 21,
+    DEEP_SIDE = 200,
     OTHERS = 8, /* sound files that pieces are taken from */
     STATUSES = TITELLUS_UNSUPPORTED + 1,
     MOST_MILLISECONDS = 20000,
@@ -121,13 +124,11 @@ static void try_seed(uint64_t seed, const made_file *others, tally *t) {
     maker_close(&m);
 }
 
-/* Large photographs are read in a way of their own, which made files do not reach. */
-static void try_photograph(uint64_t seed, const made_file *others, tally *t) {
+static void try_picture(uint64_t seed, const titellus_picture *picture, const made_file *others, tally *t) {
     static maker m;
     maker_open(&m, ~seed, 0U);
-    const titellus_picture photograph = draw_photograph((uint32_t)seed, PHOTOGRAPH_SIDE);
     made_file f = {0};
-    CHECK(titellus_write(&photograph, NULL, &f.data, &f.size) == TITELLUS_OK);
+    CHECK(titellus_write(picture, NULL, &f.data, &f.size) == TITELLUS_OK);
     for (uint32_t i = 0; i < VARIANTS; ++i) {
         bytes b = copy_of(&f);
         damage(&m, &b, &others[make_pick(&m, OTHERS)]);
@@ -135,8 +136,33 @@ static void try_photograph(uint64_t seed, const made_file *others, tally *t) {
         free(b.data);
     }
     titellus_free(f.data);
-    free((void *)(uintptr_t)photograph.pixels);
     maker_close(&m);
+}
+
+/* Large photographs are read in a way of their own, which made files do not reach. */
+static void try_photograph(uint64_t seed, const made_file *others, tally *t) {
+    const titellus_picture photograph = draw_photograph((uint32_t)seed, PHOTOGRAPH_SIDE);
+    try_picture(seed, &photograph, others, t);
+    free((void *)(uintptr_t)photograph.pixels);
+}
+
+/* Deep and grey pictures, some with colours that numbers or a profile name. */
+static void try_deep_page(uint64_t seed, const made_file *others, tally *t) {
+    static uint8_t profile[600];
+    const uint32_t number = (uint32_t)seed;
+    const titellus_picture page = draw_page(number, DEEP_SIDE);
+    const titellus_layout layout = (titellus_layout)(TITELLUS_GREY + number % 7U);
+    const uint32_t bits = deep_is_wide(layout) ? 8U + number / 7U % 9U : 8U;
+    titellus_picture deep = deepen_page(&page, layout, bits, (deep_curve)(number / 3U % DEEP_CURVES));
+    make_profile(profile, sizeof profile, deep_is_grey(layout));
+    const titellus_colour colours[] = {
+        {.primaries = 9U, .transfer = 16U},
+        {.profile = profile, .profile_size = sizeof profile},
+    };
+    deep.colour = (number % 3U < 2U) ? &colours[number % 3U] : NULL;
+    try_picture(seed, &deep, others, t);
+    free((void *)(uintptr_t)deep.pixels);
+    free((void *)(uintptr_t)page.pixels);
 }
 
 int main(int count, char **values) {
@@ -152,6 +178,9 @@ int main(int count, char **values) {
     }
     for (uint64_t seed = first; seed < first + PHOTOGRAPHS * ((files + FILES - 1U) / FILES); ++seed) {
         try_photograph(seed, others, &t);
+    }
+    for (uint64_t seed = first; seed < first + DEEP_PAGES * ((files + FILES - 1U) / FILES); ++seed) {
+        try_deep_page(seed, others, &t);
     }
     for (uint32_t i = 0; i < OTHERS; ++i) {
         made_file_close(&others[i]);

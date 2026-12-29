@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <string.h>
 
 #include "check.h"
@@ -11,6 +12,9 @@ enum {
     LARGE_PAGES = 5,
     LARGE_SIDE = 1500,
     PHOTOGRAPHS = 3,
+    STOPPED_PAGES = 7,
+    STOPPED_SIDE = 500,
+    ROW_PAGES = 21,
 };
 
 static const titellus_layout layouts[] = {
@@ -93,9 +97,126 @@ static void check_photographs(void) {
     }
 }
 
+typedef struct stopper {
+    _Atomic uint32_t left; /* times that it still says to go on */
+} stopper;
+
+static bool ask_stopper(void *context) {
+    stopper *s = context;
+    uint32_t left = atomic_load(&s->left);
+    while (left > 0U && !atomic_compare_exchange_weak(&s->left, &left, left - 1U)) {
+    }
+    return left == 0U;
+}
+
+/* Writing ends in good order wherever it is stopped. */
+static void check_stops(uint32_t seed) {
+    const titellus_picture page = draw_page(seed, STOPPED_SIDE);
+    const titellus_layout layout = layouts[seed % LAYOUTS];
+    const uint32_t bits = deep_is_wide(layout) ? 9U + seed : 8U;
+    const titellus_picture deep = deepen_page(&page, layout, bits, (deep_curve)(seed % DEEP_CURVES));
+    titellus_status status = TITELLUS_CANCELLED;
+    for (uint32_t steps = 0; status != TITELLUS_OK; steps += 1U + steps / 16U) {
+        stopper s = {.left = steps};
+        const titellus_options options = {
+            .threads = 1U + seed % 4U,
+            .cancelled = ask_stopper,
+            .cancel_context = &s,
+        };
+        uint8_t *file = NULL;
+        size_t size = 0;
+        status = titellus_write(&deep, &options, &file, &size);
+        CHECK(status == TITELLUS_OK || (status == TITELLUS_CANCELLED && file == NULL));
+        titellus_free(file);
+    }
+    free((void *)(uintptr_t)deep.pixels);
+    free((void *)(uintptr_t)page.pixels);
+}
+
+static bool give_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    const titellus_picture *p = context;
+    const size_t row = (size_t)p->width * deep_samples(p->layout) * (deep_is_wide(p->layout) ? 2U : 1U);
+    for (uint32_t y = 0; y < rows; ++y) {
+        memcpy(pixels + y * stride, p->pixels + (first_row + y) * p->stride, row);
+    }
+    return true;
+}
+
+typedef struct expected {
+    const uint8_t *file;
+    size_t size;
+    size_t at;
+} expected;
+
+static bool compare_piece(void *context, const uint8_t *data, size_t size) {
+    expected *e = context;
+    CHECK(size <= e->size - e->at && memcmp(e->file + e->at, data, size) == 0);
+    e->at += size;
+    return true;
+}
+
+/* Rows give the same file as a picture, and a rectangle the same pixels as the whole. */
+static void check_parts(uint32_t seed) {
+    const titellus_picture page = draw_page(seed, MOST_SIDE);
+    const titellus_layout layout = layouts[seed % LAYOUTS];
+    const uint32_t bits = deep_is_wide(layout) ? 10U + seed % 7U : 8U;
+    const titellus_colour colour = {.primaries = 9U, .transfer = 16U};
+    titellus_picture deep = deepen_page(&page, layout, bits, (deep_curve)(seed % DEEP_CURVES));
+    deep.colour = &colour;
+    deep.is_multiplied = deep_has_alpha(layout);
+    expected e = {0};
+    uint8_t *file = NULL;
+    CHECK(titellus_write(&deep, NULL, &file, &e.size) == TITELLUS_OK);
+    e.file = file;
+    const titellus_rows rows = {
+        .read = give_rows,
+        .context = &deep,
+        .width = deep.width,
+        .height = deep.height,
+        .layout = layout,
+        .bits = deep.bits,
+        .is_multiplied = deep.is_multiplied,
+        .colour = &colour,
+    };
+    const titellus_sink sink = {.write = compare_piece, .context = &e};
+    CHECK(titellus_write_rows(&rows, NULL, &sink) == TITELLUS_OK && e.at == e.size);
+
+    const uint32_t most = (1U << bits) - 1U;
+    const titellus_rectangle part = {.left = page.width / 3U,
+                                     .top = page.height / 4U,
+                                     .width = page.width - page.width / 2U,
+                                     .height = page.height - page.height / 2U};
+    const size_t stride = (size_t)part.width * 8U;
+    uint8_t *pixels = malloc(stride * part.height);
+    CHECK(pixels != NULL);
+    titellus_reader *reader = NULL;
+    CHECK(titellus_reader_open(file, e.size, NULL, &reader) == TITELLUS_OK);
+    CHECK(titellus_reader_read(reader, part, TITELLUS_RGBA16, pixels, stride) == TITELLUS_OK);
+    for (uint32_t i = 0; i < part.width * part.height; ++i) {
+        uint32_t want[4];
+        uint32_t got[4];
+        const uint32_t x = i % part.width;
+        const uint32_t y = i / part.width;
+        deep_pixel(deep.pixels, deep.stride, layout, most, part.left + x, part.top + y, want);
+        deep_pixel(pixels, stride, TITELLUS_RGBA16, most, x, y, got);
+        CHECK(memcmp(want, got, sizeof want) == 0);
+    }
+    titellus_reader_close(reader);
+    free(pixels);
+    titellus_free(file);
+    free((void *)(uintptr_t)deep.pixels);
+    free((void *)(uintptr_t)page.pixels);
+}
+
 int main(void) {
     check_pages(0U, PAGES, MOST_SIDE);
     check_pages(PAGES, LARGE_PAGES, LARGE_SIDE);
     check_photographs();
+    for (uint32_t seed = 0; seed < STOPPED_PAGES; ++seed) {
+        check_stops(seed);
+    }
+    for (uint32_t seed = 0; seed < ROW_PAGES; ++seed) {
+        check_parts(seed);
+    }
     return 0;
 }
