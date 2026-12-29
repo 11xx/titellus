@@ -4,9 +4,9 @@
 #include "read_lanes.h"
 
 /*
- * Reads eight groups of palette numbers in lock step, one in each lane of a vector. The groups may share a palette or
- * bring one each. Leaves come out of a table of cells; copies are rare in them, and their lanes take numbers from
- * what was read before while the others go on. Groups that do not fit, or are broken, are left to the general way.
+ * Reads groups of palette numbers side by side, one in each lane of one or two vectors of eight. The groups may share a
+ * palette or bring one each. Leaves come out of a table of cells; copies are rare in them, and their lanes take numbers
+ * from what was read before while the others go on. Groups that do not fit, or are broken, are left to the general way.
  */
 typedef struct tit_number_plan tit_number_plan;
 

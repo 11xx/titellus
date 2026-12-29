@@ -579,10 +579,6 @@ TIT_AVX2 static __attribute__((noinline)) void start_copies(reader *r, row *w, u
         const uint32_t lane = (uint32_t)__builtin_ctz(starting);
         start_copy(r, w, x, lane, values[lane] & (TIT_LANE_COPY - 1U), &states[lane], &places[lane]);
         until[lane] = repeat_numbers(r, w, x, lane);
-        if (until[lane] == x) { /* a copy of nothing leaves a zero */
-            numbers_at(&r->planes, w->y, x)[lane] = 0U;
-            until[lane] = x + 1U;
-        }
     }
     memcpy(&at->states, states, sizeof states);
     memcpy(&at->places, places, sizeof places);
@@ -597,8 +593,8 @@ typedef struct stretch {
 } stretch;
 
 /*
- * Reads so many columns of one or two stretches side by side. A second reader fits into the time in which the first one
- * waits for its tables.
+ * Reads so many columns of one or two stretches side by side. A second reader fills some of the time in which the first
+ * one waits for its tables.
  */
 TIT_LANE_INLINE void read_on(const stretch *all, uint32_t count, uint32_t columns, way k) {
     const reader here[HALVES] = {*all[0].r, *all[count - 1U].r}; /* copies that nothing else points to */
@@ -1090,8 +1086,11 @@ static titellus_status open_reader(const tit_frame_context *c, const tit_read_fr
     if (r->real == 0U || status != TITELLUS_OK) {
         return status;
     }
-    return tit_lane_streams_join(c->guard, streams, &r->source, &r->at) ? start_samples(c->guard, r)
-                                                                        : tit_guard_status(c->guard);
+    if (!tit_lane_streams_join(c->guard, streams, &r->source, &r->at)) {
+        r->real = 0U; /* also when they are too long for the lanes, which is no failure */
+        return tit_guard_status(c->guard);
+    }
+    return start_samples(c->guard, r);
 }
 
 static void close_reader(tit_guard *guard, reader *r) {

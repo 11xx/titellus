@@ -77,7 +77,7 @@ TIT_LANE_INLINE void tit_spread(uint32_t at[TIT_LANES], __m256i v) {
     __asm__("" : "+m"(*(uint32_t (*)[TIT_LANES])at));
 }
 
-/* Eight looks into a table of 32 bits, or at any byte. Single loads take less time than the gathering instruction. */
+/* Eight looks into a table of 32 bits, or at any byte. On Zen 3 single loads beat the gathering instruction. */
 TIT_LANE_INLINE __m256i tit_look_up(const void *table, __m256i places, size_t size) {
     const uint8_t *from = table;
     uint32_t at[TIT_LANES] __attribute__((aligned(32)));
