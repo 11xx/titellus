@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "brotli_write.h"
 #include "frame_write.h"
 #include "jpeg_parse.h"
 #include "memory.h"
@@ -155,16 +156,41 @@ static void put_bytes(tit_bits *out, const void *data, size_t size) {
     out->len += size;
 }
 
+/* Appends a box with this in it, behind a front of its own; packed when that is smaller. */
+static bool put_note(tit_bits *out, const char *type, size_t front, tij_bytes note) {
+    enum { TYPE = 4 };
+    tit_bits plain = {0};
+    tit_bits packed = {0};
+    bool ok = tit_bits_reserve(&plain, front + note.size + 1U);
+    if (ok) {
+        memset(plain.data, 0, front);
+        plain.len = front;
+        put_bytes(&plain, note.data, note.size);
+        ok = tij_brotli_write(plain.data, plain.len, &packed) &&
+             tit_bits_reserve(out, plain.len + 2U * LARGE_BOX_HEADER);
+    }
+    if (ok && packed.len + TYPE < plain.len) {
+        put_box(out, "brob", TYPE + packed.len);
+        put_bytes(out, type, TYPE);
+        put_bytes(out, packed.data, packed.len);
+    } else if (ok) {
+        put_box(out, type, plain.len);
+        put_bytes(out, plain.data, plain.len);
+    }
+    tit_drop(plain.data);
+    tit_drop(packed.data);
+    return ok;
+}
+
 /* Appends all that stands in front of the codestream. */
 static bool put_front(const tij_jpeg *j, const surroundings *s, uint64_t codestream, tit_bits *out) {
+    enum { EXIF_OFFSET = 4 };
     static const uint8_t start[] = {0U, 0U, 0U, 12U, 'J', 'X', 'L', ' ', 13U, 10U, 0x87U, 10U};
     static const uint8_t brand[] = {'j', 'x', 'l', ' ', 0U, 0U, 0U, 0U, 'j', 'x', 'l', ' '};
     static const uint8_t level = 10;
-    static const uint8_t exif_offset[4] = {0};
     tit_bits recipe = {0};
-    bool ok =
-        tij_recipe_write(j, &recipe) && tit_bits_reserve(out, 8U * LARGE_BOX_HEADER + sizeof start + sizeof brand +
-                                                                  recipe.len + s->exif.size + s->xmp.size + 16U);
+    bool ok = tij_recipe_write(j, &recipe) &&
+              tit_bits_reserve(out, 4U * LARGE_BOX_HEADER + sizeof start + sizeof brand + recipe.len);
     if (ok) {
         put_bytes(out, start, sizeof start);
         put_box(out, "ftyp", sizeof brand);
@@ -175,18 +201,13 @@ static bool put_front(const tij_jpeg *j, const surroundings *s, uint64_t codestr
         }
         put_box(out, "jbrd", recipe.len);
         put_bytes(out, recipe.data, recipe.len);
-        if (s->exif.data != NULL) {
-            put_box(out, "Exif", s->exif.size + sizeof exif_offset);
-            put_bytes(out, exif_offset, sizeof exif_offset);
-            put_bytes(out, s->exif.data, s->exif.size);
-        }
-        if (s->xmp.data != NULL) {
-            put_box(out, "xml ", s->xmp.size);
-            put_bytes(out, s->xmp.data, s->xmp.size);
-        }
-        put_box(out, "jxlc", codestream);
     }
     tit_drop(recipe.data);
+    ok = ok && (s->exif.data == NULL || put_note(out, "Exif", EXIF_OFFSET, s->exif));
+    ok = ok && (s->xmp.data == NULL || put_note(out, "xml ", 0U, s->xmp)) && tit_bits_reserve(out, LARGE_BOX_HEADER);
+    if (ok) {
+        put_box(out, "jxlc", codestream);
+    }
     return ok;
 }
 
