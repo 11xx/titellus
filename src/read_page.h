@@ -6,8 +6,8 @@
 
 /*
  * Draws a frame with a palette and its patches the short way. Threads read its groups side by side, and each paints
- * strips of whole rows of the picture with all that lies on them. A strip is as much as the system hands out at a time,
- * since threads that touch the same new memory would each have it cleared.
+ * strips of whole rows of the picture with all that lies on them. A strip begins with the first row that starts in
+ * another large page: threads that touch the same new page at once would each have it cleared.
  */
 typedef struct tit_page {
     const tit_direct *direct;

@@ -6,13 +6,13 @@
 
 enum {
     BAND = 32, /* rows that patches are put on at once, while these are in the cache */
-    STRIP_BYTES = 1 << 21, /* a large page of the system */
+    STRIP_BYTES = 1 << 21, /* a large page, if the system gives any */
     LAYERS = 2, /* the page, and what is added to it */
 };
 
 typedef enum strip_state {
     STRIP_NEW = 0,
-    STRIP_TOUCHED, /* by a thread that has not come back: painting would have its memory cleared once more */
+    STRIP_TOUCHED, /* by a thread that is about to write a zero, which must not fall on finished pixels */
     STRIP_READY,
     STRIP_TAKEN,
 } strip_state;
@@ -59,14 +59,30 @@ static tit_area area_of_patch(const tit_patches *p, const tit_patch *patch) {
     return (tit_area){.left = patch->left, .top = patch->top, .width = s->width, .height = s->height};
 }
 
-/* Sorts the patches to bands of rows, and counts them first. */
-static titellus_status sort_patches(page_job *job) {
+/* A set of patches, a bit for each. */
+static bool has_patch(const uint64_t *set, uint32_t patch) {
+    return (set[patch / 64U] >> (patch % 64U) & 1U) != 0U;
+}
+
+/* Finds the patches that touch the groups in the area. Null when memory runs out. */
+static uint64_t *find_patches(const page_job *job) {
+    const tit_read_frame *frame = job->page->direct->frame;
+    const tit_patches *p = &frame->patches;
+    uint64_t *set = tit_guard_calloc(job->guard, p->count / 64U + 1U, sizeof *set);
+    for (uint32_t y = 0; set != NULL && y < job->row_count; ++y) {
+        const uint32_t group = (job->first_row + y) * frame->header.columns + job->first_column;
+        for (uint32_t i = p->first[group]; i < p->first[group + job->columns]; ++i) {
+            set[p->touching[i] / 64U] |= UINT64_C(1) << (p->touching[i] % 64U);
+        }
+    }
+    return set;
+}
+
+/* Sorts the patches of a set to bands of rows, and counts them first. */
+static titellus_status sort_to_bands(page_job *job, const uint64_t *set) {
     tit_guard *guard = job->guard;
     const tit_patches *p = &job->page->direct->frame->patches;
     const tit_area area = job->page->area;
-    if (p->count == 0U) {
-        return TITELLUS_OK;
-    }
     const uint32_t bands = tit_divide_up(area.height, BAND);
     uint32_t *first = tit_guard_calloc(guard, (size_t)bands + 2U, sizeof *first);
     if (first == NULL) {
@@ -77,6 +93,13 @@ static titellus_status sort_patches(page_job *job) {
         uint64_t work = 0;
         uint64_t total = 0;
         for (uint32_t i = 0; i < p->count; ++i) {
+            if (set[i / 64U] == 0U) {
+                i |= 63U; /* the last one of these */
+                continue;
+            }
+            if (!has_patch(set, i)) {
+                continue;
+            }
             const tit_area a = tit_area_meet(area, area_of_patch(p, &p->items[i]));
             if (tit_area_is_empty(a)) {
                 continue;
@@ -110,6 +133,16 @@ static titellus_status sort_patches(page_job *job) {
         }
     }
     return TITELLUS_OK;
+}
+
+static titellus_status sort_patches(page_job *job) {
+    if (job->page->direct->frame->patches.count == 0U) {
+        return TITELLUS_OK;
+    }
+    uint64_t *set = find_patches(job);
+    const titellus_status status = (set != NULL) ? sort_to_bands(job, set) : tit_guard_status(job->guard);
+    tit_guard_free(job->guard, set);
+    return status;
 }
 
 static uint8_t *output_at(const page_job *job, uint32_t y) {
@@ -213,13 +246,9 @@ static bool read_ground(page_job *job, uint32_t index) {
     const uint32_t group =
         (job->first_row + place / job->columns) * d->frame->header.columns + job->first_column + place % job->columns;
     const tit_area part = tit_area_meet(job->page->area, tit_area_of_group(&d->frame->header, group));
-    uint32_t first = 0;
-    while (first < job->strip_count && job->tops[first] < part.top) {
-        first += 1U;
-    }
     bool fits = false;
     const titellus_status status =
-        tit_ground_read(d, group, part, job->tops + first, job->strip_count - first, &job->grounds[index], &fits);
+        tit_ground_read(d, group, part, job->tops, job->strip_count, &job->grounds[index], &fits);
     if (status != TITELLUS_OK) {
         tit_guard_fail(job->guard, status);
     }
