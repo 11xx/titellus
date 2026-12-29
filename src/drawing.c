@@ -591,7 +591,7 @@ static void put_groups(void *context, uint32_t worker, uint32_t index) {
         atomic_store(&c->failed, true);
         return;
     }
-    for (uint32_t i = 0; i < count; ++i) {
+    for (uint32_t i = 0; c->count > 1U && i < count; ++i) { /* a lone group goes on where the codes end */
         tit_align(out[i]);
     }
 }
