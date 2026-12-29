@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "out_file.h"
 #include "png_file.h"
 #include "titellus.h"
 
@@ -30,44 +31,38 @@ static int complain(const char *what, const char *why) {
     return 1;
 }
 
-static int print_usage(void) {
+static int print_usage(FILE *to) {
     (void)fputs("usage: titellus write [-s] [-j threads] picture.png file.jxl\n"
                 "       titellus read [-s] [-j threads] [-r left,top,width,height] file.jxl picture.png\n"
                 "       titellus info file.jxl\n"
-                "-s takes colours for sRGB, whatever the file says about them\n",
-                stderr);
+                "-s takes colours for sRGB, whatever the file says about them\n"
+                "- in the place of a file is the standard input or output; behind -- all are names of files\n",
+                to);
     return USAGE;
 }
 
 static bool load_file(const char *path, buffer *out) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = (strcmp(path, "-") == 0) ? stdin : fopen(path, "rb");
     if (f == NULL) {
         return false;
     }
-    size_t capacity = 0;
-    size_t got = 0;
+    size_t capacity = 1U << 16U;
+    bool ok = true;
     do {
-        capacity = (capacity == 0U) ? 1U << 16U : capacity * 2U;
         uint8_t *grown = realloc(out->data, capacity);
-        if (grown == NULL) {
-            (void)fclose(f);
-            return false;
+        ok = grown != NULL;
+        if (ok) {
+            out->data = grown;
+            out->size += fread(out->data + out->size, 1, capacity - out->size, f);
         }
-        out->data = grown;
-        got = fread(out->data + out->size, 1, capacity - out->size, f);
-        out->size += got;
-    } while (got > 0U);
-    const bool ok = ferror(f) == 0;
+    } while (ok && out->size == capacity && (capacity *= 2U) != 0U);
+    ok = ok && ferror(f) == 0;
     return fclose(f) == 0 && ok;
 }
 
 static bool save_file(const char *path, const uint8_t *data, size_t size) {
-    FILE *f = fopen(path, "wb");
-    if (f == NULL) {
-        return false;
-    }
-    const bool ok = fwrite(data, 1, size, f) == size;
-    return fclose(f) == 0 && ok;
+    out_file out;
+    return open_out(path, &out) && close_out(&out, fwrite(data, 1, size, out.stream) == size);
 }
 
 static int write_jxl(const arguments *a) {
@@ -171,7 +166,7 @@ static bool parse_number(const char **text, char stop, uint32_t *value) {
     if (**text < '0' || **text > '9') {
         return false;
     }
-    const unsigned long v = strtoul(*text, &end, 10);
+    const unsigned long long v = strtoull(*text, &end, 10);
     *value = (uint32_t)v;
     *text = (*end != '\0') ? end + 1 : end;
     return v <= UINT32_MAX && *end == stop;
@@ -184,8 +179,14 @@ static bool parse(int argc, char **argv, arguments *a) {
     a->command = argv[1];
     const bool is_info = strcmp(a->command, "info") == 0;
     int i = 2;
-    while (!is_info && i < argc && argv[i][0] == '-') {
+    while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
         const char *option = argv[i++];
+        if (strcmp(option, "--") == 0) {
+            break;
+        }
+        if (is_info) {
+            return false;
+        }
         if (strcmp(option, "-s") == 0) {
             a->any_colours = true;
             continue;
@@ -211,8 +212,12 @@ static bool parse(int argc, char **argv, arguments *a) {
 
 int main(int argc, char **argv) {
     arguments a = {0};
+    if (argc == 2 && strcmp(argv[1], "--help") == 0) {
+        (void)print_usage(stdout);
+        return 0;
+    }
     if (!parse(argc, argv, &a)) {
-        return print_usage();
+        return print_usage(stderr);
     }
     return (strcmp(a.command, "write") == 0) ? write_jxl(&a) : use_jxl(&a);
 }

@@ -2,14 +2,17 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <png.h>
+
+#include "out_file.h"
 
 enum {
     MAX_SIDE = 1 << 30,
 };
 
-/* What has to survive the jump out of libpng when it finds an error. */
+/* What has to survive the jump out of libpng when it finds an error, so the function that jumps back only points to it. */
 typedef struct png_job {
     FILE *file;
     png_structp png;
@@ -109,31 +112,36 @@ static void read_picture(png_job *job, titellus_picture *picture) {
     png_read_end(job->png, NULL);
 }
 
+static void try_reading(png_job *job, titellus_picture *picture) {
+    if (setjmp(png_jmpbuf(job->png)) == 0) {
+        read_picture(job, picture);
+    }
+}
+
 const char *load_png(const char *path, bool any_colours, titellus_picture *picture, uint8_t **pixels) {
     png_job job = {
-        .file = fopen(path, "rb"),
+        .file = (strcmp(path, "-") == 0) ? stdin : fopen(path, "rb"),
         .any_colours = any_colours,
         .trouble = "is not a sound PNG picture",
     };
     if (job.file == NULL) {
         return "cannot be read";
     }
-    png_job *kept = &job; /* so that nothing about it lives in registers when libpng jumps */
-    job.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, kept, keep_error, ignore_warning);
+    job.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, &job, keep_error, ignore_warning);
     job.info = (job.png != NULL) ? png_create_info_struct(job.png) : NULL;
     if (job.info == NULL) {
         job.error = "needs more memory than there is";
-    } else if (setjmp(png_jmpbuf(job.png)) == 0) {
-        read_picture(kept, picture);
+    } else {
+        try_reading(&job, picture);
     }
-    png_destroy_read_struct(&kept->png, &kept->info, NULL);
-    (void)fclose(kept->file);
-    if (kept->error != NULL) {
-        free(kept->pixels);
-        return kept->error;
+    png_destroy_read_struct(&job.png, &job.info, NULL);
+    (void)fclose(job.file);
+    if (job.error != NULL) {
+        free(job.pixels);
+        return job.error;
     }
-    picture->pixels = kept->pixels;
-    *pixels = kept->pixels;
+    picture->pixels = job.pixels;
+    *pixels = job.pixels;
     return NULL;
 }
 
@@ -151,22 +159,26 @@ static void write_picture(png_job *job, const titellus_picture *picture) {
     png_write_end(job->png, NULL);
 }
 
+static void try_writing(png_job *job, const titellus_picture *picture) {
+    if (setjmp(png_jmpbuf(job->png)) == 0) {
+        write_picture(job, picture);
+    }
+}
+
 const char *save_png(const char *path, const titellus_picture *picture) {
-    png_job job = {.file = fopen(path, "wb"), .trouble = "cannot be written"};
-    if (job.file == NULL) {
+    out_file out;
+    if (!open_out(path, &out)) {
         return "cannot be written";
     }
-    png_job *kept = &job;
-    job.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, kept, keep_error, ignore_warning);
+    png_job job = {.file = out.stream, .trouble = "cannot be written"};
+    job.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, &job, keep_error, ignore_warning);
     job.info = (job.png != NULL) ? png_create_info_struct(job.png) : NULL;
     if (job.info == NULL) {
         job.error = "needs more memory than there is";
-    } else if (setjmp(png_jmpbuf(job.png)) == 0) {
-        write_picture(kept, picture);
+    } else {
+        try_writing(&job, picture);
     }
-    png_destroy_write_struct(&kept->png, &kept->info);
-    if (fclose(kept->file) != 0 && kept->error == NULL) {
-        kept->error = "cannot be written";
-    }
-    return kept->error;
+    png_destroy_write_struct(&job.png, &job.info);
+    const bool is_saved = close_out(&out, job.error == NULL);
+    return (is_saved || job.error != NULL) ? job.error : "cannot be written";
 }

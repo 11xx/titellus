@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Checks what the command line tool keeps, what it refuses, and that it says so."""
 
+import os
 import pathlib
+import resource
+import signal
 import struct
 import subprocess
 import sys
@@ -124,6 +127,47 @@ def check_other_files(place):
     expect("with the same pixels", back.exists() and pixels_of(back)[0] == pixels_of(place / "plain.png")[0])
 
 
+def check_streams(place):
+    """The standard input and output stand for files, and a name may begin with a dash."""
+    source, file, back = place / "plain.png", place / "piped.jxl", place / "piped.png"
+    for args, given, got in ((("write", "-", "-"), source, file), (("read", "-", "-"), file, back)):
+        with open(given, "rb") as start, open(got, "wb") as end:
+            expect(f"{args} works", run(*args, stdin=start, stdout=end)[0] == 0)
+    expect("a pipe gives the same file", file.read_bytes() == (place / "plain.jxl").read_bytes())
+    expect("and the same pixels", pixels_of(back)[0] == pixels_of(source)[0])
+    with open(file, "rb") as start:
+        expect("info reads the standard input", run("info", "-", stdin=start) == (0, f"{WIDTH}x{HEIGHT}\n", ""))
+    dashed = place / "-j"
+    dashed.write_bytes(source.read_bytes())
+    expect("behind -- all are files", run("write", "--", "-j", "-s", cwd=place)[0] == 0 and (place / "-s").exists())
+    expect("help is no failure", run("--help")[0] == 0 and "usage" in run("--help")[1])
+
+
+def check_old_files(place):
+    """What was there before stays until the new file is complete."""
+    def allow_little():
+        signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+    old = place / "old"
+    old.mkdir()
+    source, file = png(old / "a.png"), old / "a.jxl"
+    file.write_bytes((place / "plain.jxl").read_bytes())
+    (old / "hard.jxl").hardlink_to(file)
+    (old / "soft.jxl").symlink_to(file)
+    before = {path: path.read_bytes() for path in old.iterdir()}
+    for args in (("write", source, source), ("write", source, file), ("write", source, old / "soft.jxl"),
+                 ("read", file, file), ("read", file, old / "hard.jxl"), ("read", file, old / "new.png")):
+        expect(f"{args[0]} without room fails", run(*args, preexec_fn=allow_little)[0] == 1)
+    expect("and leaves all as it was", {path: path.read_bytes() for path in old.iterdir()} == before)
+    file.chmod(0o600)
+    expect("a file may take the place of its source", run("read", old / "soft.jxl", old / "soft.jxl")[0] == 0)
+    expect("behind a link that stays", (old / "soft.jxl").is_symlink() and pixels_of(file)[0] == pixels_of(source)[0])
+    expect("with the same rights", file.stat().st_mode & 0o777 == 0o600)
+    file.chmod(0o400)
+    expect("but not if nobody may write it", os.geteuid() == 0 or run("write", source, file)[0] == 1)
+
+
 def check_troubles(place):
     broken, file = place / "broken.png", place / "none.jxl"
     broken.write_bytes((place / "plain.png").read_bytes()[:200])
@@ -148,6 +192,8 @@ def main():
         check_round_trip(place)
         check_colours(place)
         check_other_files(place)
+        check_streams(place)
+        check_old_files(place)
         check_troubles(place)
     for mistake in mistakes:
         print(f"not so: {mistake}", file=sys.stderr)

@@ -31,7 +31,7 @@ all: $(OUT)/libtitellus.a $(OUT)/titellus.pc
 # The command line tool needs libpng, which the library does not.
 tool: $(OUT)/titellus
 
-$(OUT)/titellus: tools/titellus.c tools/png_file.c tools/png_file.h $(OUT)/libtitellus.a Makefile
+$(OUT)/titellus: $(wildcard tools/*.[ch]) $(OUT)/libtitellus.a Makefile
 	$(CC) $(filter-out -MMD -MP,$(FLAGS)) $(shell pkg-config --cflags libpng) $(filter %.c,$^) $(OUT)/libtitellus.a \
 	    $(shell pkg-config --libs libpng) -lm -o $@
 
