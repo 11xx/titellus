@@ -117,6 +117,7 @@ static bool put_list(const still *s, const tit_reframing *how, tit_bits *out) {
     const tit_patches *p = &s->patches;
     tit_listed_box *boxes = malloc(((size_t)p->source_count + moved + 1U) * sizeof *boxes);
     tit_listed_place *places = malloc(((size_t)p->count + moved + 1U) * sizeof *places);
+    const tit_frame_header *last = &s->frames[s->count - 1U];
     bool ok = boxes != NULL && places != NULL;
     uint32_t used = 0;
     for (uint32_t i = 0; ok && i < p->source_count; ++i) {
@@ -137,6 +138,14 @@ static bool put_list(const still *s, const tit_reframing *how, tit_bits *out) {
     uint32_t count = p->source_count;
     if (ok && moved > 0U) {
         count = add_moves(how, boxes, count, places, p->count);
+    }
+    if (ok && how->has_middle) {
+        boxes[count++] = (tit_listed_box){.slot = how->middle_slot,
+                                          .width = last->width,
+                                          .height = last->height,
+                                          .first = p->count + moved,
+                                          .count = 1U};
+        places[p->count + moved] = (tit_listed_place){0U, 0U};
     }
     ok = ok && tit_put_listed(out, boxes, count, places);
     free(boxes);
@@ -201,8 +210,8 @@ static bool put_sheet(tit_bits *out, const still *s, const tit_frame_header *f) 
     return put_fields(out, &frame) && put_body(out, s, f, NULL);
 }
 
-/* Gives each sheet one of the free slots, its own if that is one. */
-static bool choose_slots(still *s, uint32_t free_slots) {
+/* Gives each sheet one of the free slots, its own if that is one. False if they are too few. */
+static bool choose_slots(still *s, uint32_t free_slots, uint32_t *slots_taken) {
     uint32_t taken = 0;
     for (uint32_t i = 0; i + 1U < s->count; ++i) {
         const uint32_t slot = s->frames[i].slot;
@@ -222,14 +231,15 @@ static bool choose_slots(still *s, uint32_t free_slots) {
             taken |= 1U << next;
         }
     }
+    *slots_taken = taken;
     return true;
 }
 
 /* Writes what the still picture has become, with patches in a list of their own where that is needed. */
 static bool put_all(const still *s, const tit_reframing *how, tit_bits *sheets, tit_waiting_frame *waiting) {
     const tit_frame_header *last = &s->frames[s->count - 1U];
-    const bool has_moves = how->moves != NULL && how->moves->count > 0U;
-    bool is_changed = has_moves;
+    const bool has_more = how->has_middle || (how->moves != NULL && how->moves->count > 0U);
+    bool is_changed = has_more;
     bool ok = true;
     for (uint32_t i = 0; ok && i + 1U < s->count; ++i) {
         is_changed = is_changed || s->slots[s->frames[i].slot] != s->frames[i].slot;
@@ -247,7 +257,7 @@ static bool put_all(const still *s, const tit_reframing *how, tit_bits *sheets, 
         .width = last->width,
         .height = last->height,
         .group_dim = last->group_dim,
-        .has_patches = last->has_patches || has_moves,
+        .has_patches = last->has_patches || has_more,
     };
     waiting->showing = how->showing;
     waiting->body.len = 0;
@@ -267,7 +277,7 @@ titellus_status tit_reframe(const uint8_t *file, size_t size, const tit_reframin
     titellus_status status = open_still(s, file, size);
     status = (status == TITELLUS_OK) ? read_patches(s) : status;
     if (status == TITELLUS_OK) {
-        *fits = !s->picture.is_wide && choose_slots(s, how->sheet_slots);
+        *fits = !s->picture.is_wide && choose_slots(s, how->sheet_slots, &waiting->taken);
         if (*fits && !put_all(s, how, sheets, waiting)) {
             status = TITELLUS_NO_MEMORY;
         }

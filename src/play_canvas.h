@@ -5,8 +5,9 @@
 
 /*
  * The pictures that a player has at hand: one for each slot of the format, and the one that was shown last. They are
- * finished pixels in the layout of the caller. That is exact as long as frames only replace pixels of others, which is
- * all that a player supports. Sheets are kept as they are coded instead.
+ * finished pixels in the layout of the caller. That is exact as long as frames only replace pixels of others, or are
+ * added to them without leaving the range of a sample, which is all that a player supports. Sheets are kept as they are
+ * coded instead.
  */
 enum {
     TIT_CANVASES = TIT_SLOTS + 2, /* and one to draw on */
@@ -23,6 +24,9 @@ typedef struct tit_slot {
     tit_slot_kind kind;
     int32_t canvas;
     bool is_early; /* kept as it was coded, so that patches can be cut from it and no frame lies on it */
+    bool is_sorted; /* whether a sheet is flat is known */
+    bool is_flat; /* all samples of the sheet are flat_value */
+    int32_t flat_value;
 } tit_slot;
 
 typedef struct tit_canvas {
@@ -40,6 +44,7 @@ typedef struct tit_stage {
     int32_t shown; /* or TIT_NO_CANVAS */
     int32_t drawn; /* the last one that was drawn on */
     bool is_partial; /* empty slots may have held something before */
+    uint8_t *differences; /* the last frame that was added to another, with room for all of the picture; or null */
 } tit_stage;
 
 /* Forgets all pictures. */

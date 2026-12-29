@@ -34,6 +34,7 @@ typedef struct tit_showing {
     uint32_t below;
     uint32_t slot; /* where the picture is kept with it, unless it is the last one */
     bool keeps_itself; /* so that patches can be cut from it; only for one that is not placed */
+    bool is_added; /* to the picture that is kept in below, instead of replacing it */
 } tit_showing;
 
 /* What a recording says about all of its frames. */

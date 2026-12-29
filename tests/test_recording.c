@@ -13,7 +13,7 @@
  */
 enum {
     MOST_FRAMES = 64,
-    KINDS = 9,
+    KINDS = 12,
     LAYOUTS = 4,
 };
 
@@ -119,6 +119,38 @@ static void move_box(const movie *m, uint32_t *p, const uint32_t *before, titell
     }
 }
 
+/* Mixes a colour into all pixels of a box. */
+static void fade(const movie *m, uint32_t *p, titellus_rectangle r) {
+    const uint32_t colour = next();
+    const uint32_t share = 1U + below(60U);
+    for (uint32_t y = r.top; y < r.top + r.height; ++y) {
+        for (uint32_t x = r.left; x < r.left + r.width; ++x) {
+            uint32_t *pixel = &p[(size_t)y * m->width + x];
+            uint32_t mixed = 0xFF000000U;
+            for (uint32_t c = 0; c < 24U; c += 8U) {
+                mixed |= ((*pixel >> c & 255U) * (256U - share) + (colour >> c & 255U) * share) / 256U << c;
+            }
+            *pixel = mixed;
+        }
+    }
+}
+
+/* What a film does: all pixels of a box change by some levels at most, but for a few that turn from black to white. */
+static void change_a_little(const movie *m, uint32_t *p, titellus_rectangle r, uint32_t levels) {
+    for (uint32_t y = r.top; y < r.top + r.height; ++y) {
+        for (uint32_t x = r.left; x < r.left + r.width; ++x) {
+            uint32_t *pixel = &p[(size_t)y * m->width + x];
+            const uint32_t change = next();
+            uint32_t changed = 0xFF000000U;
+            for (uint32_t c = 0; c < 24U; c += 8U) {
+                const uint32_t value = (*pixel >> c & 255U) + (change >> c) % (2U * levels + 1U);
+                changed |= ((value < levels) ? 0U : (value - levels > 255U) ? 255U : value - levels) << c;
+            }
+            *pixel = (change >> 24U != 0U) ? changed : (*pixel == 0xFF000000U) ? 0xFFFFFFFFU : 0xFF000000U;
+        }
+    }
+}
+
 static void draw_page(const movie *m, uint32_t *p) {
     const titellus_rectangle all = {.width = m->width, .height = m->height};
     fill_box(m, p, all, next() | 0xE0E0E0U);
@@ -163,6 +195,13 @@ static void draw_next(const movie *m, uint32_t *p, const uint32_t *before) {
     case 7U:
         fill_box(m, p, box, ground);
         draw_text(m, p, box);
+        break;
+    case 8U:
+    case 9U:
+        fade(m, p, (below(2U) == 0U) ? all : box);
+        break;
+    case 10U:
+        change_a_little(m, p, (below(2U) == 0U) ? all : box, 1U + below(5U));
         break;
     default:
         draw_page(m, p);
@@ -579,6 +618,46 @@ static void check_many_colours(void) {
     free_movie(&m);
 }
 
+/* A film without any order costs what its changes do, and not what its pixels do. */
+static void check_film(void) {
+    enum { WIDTH = 300, HEIGHT = 200, FRAMES = 12 };
+    movie m = {.width = WIDTH, .height = HEIGHT};
+    const titellus_rectangle all = {.width = WIDTH, .height = HEIGHT};
+    size_t first = 0;
+    bytes file = {0};
+    random_state = 5U;
+    for (uint32_t i = 0; i < FRAMES; ++i) {
+        m.ticks[i] = 1U + i % 3U;
+        m.frames[i] = malloc((size_t)WIDTH * HEIGHT * sizeof *m.frames[i]);
+        CHECK(m.frames[i] != NULL);
+        if (i == 0U) {
+            for (uint32_t at = 0; at < WIDTH * HEIGHT; ++at) {
+                m.frames[0][at] = next() | 0xFF000000U;
+            }
+        } else {
+            memcpy(m.frames[i], m.frames[i - 1U], (size_t)WIDTH * HEIGHT * sizeof *m.frames[i]);
+            change_a_little(&m, m.frames[i], all, 1U);
+        }
+        m.count = i + 1U;
+        file.size = 0;
+        if (i == 0U || i + 1U == FRAMES) {
+            CHECK(record(&m, TITELLUS_BGRX, NULL, 0U, &file) == TITELLUS_OK);
+            first = (i == 0U) ? file.size : first;
+        }
+    }
+    CHECK(file.size < first * (FRAMES / 2U));
+    uint8_t *rgb = new_rgb(&m);
+    titellus_player *p = NULL;
+    uint32_t shown = 0;
+    CHECK(titellus_player_open(file.data, file.size, NULL, TITELLUS_RGB, &p) == TITELLUS_OK);
+    CHECK(play(p, &m, rgb, &shown) == TITELLUS_OK && shown == m.count);
+    check_seeks(p, &m, rgb);
+    titellus_player_close(p);
+    free(rgb);
+    free(file.data);
+    free_movie(&m);
+}
+
 /* A page of noise that moves up by a row with each frame. */
 static uint32_t moving_pixel(uint32_t frame, uint32_t x, uint32_t y) {
     return ((y + frame) * 7919U + x + 1U) * 2654435761U >> 9U & 0xFFFFFFU;
@@ -751,6 +830,46 @@ static void add_made(model *w, tit_bits *file, uint32_t ticks, bool is_last) {
     }
 }
 
+/* Appends a grey picture as a frame. */
+static void add_flat(tit_bits *file, tit_showing showing) {
+    static uint32_t pixels[MADE_PIXELS];
+    for (uint32_t i = 0; i < MADE_PIXELS; ++i) {
+        pixels[i] = 0xFF101010U;
+    }
+    const titellus_picture picture = {.pixels = (const uint8_t *)pixels,
+                                      .stride = MADE_WIDTH * sizeof *pixels,
+                                      .width = MADE_WIDTH,
+                                      .height = MADE_HEIGHT,
+                                      .layout = TITELLUS_RGBX};
+    const tit_reframing how = {.showing = showing, .sheet_slots = 1U};
+    uint8_t *still = NULL;
+    size_t size = 0;
+    tit_waiting_frame waiting = {.showing = {0}};
+    bool fits = false;
+    CHECK(titellus_write(&picture, NULL, &still, &size) == TITELLUS_OK);
+    CHECK(tit_reframe(still, size, &how, file, &waiting, &fits) == TITELLUS_OK && fits);
+    CHECK(tit_put_waiting(file, &waiting));
+    titellus_free(still);
+    tit_drop(waiting.body.data);
+}
+
+/* A frame that is added in another way than the recorder does it might have samples that are cut off unseen. */
+static void check_other_sums(void) {
+    static uint8_t rgb[MADE_PIXELS * 3];
+    const tit_recording_header header = {.width = MADE_WIDTH, .height = MADE_HEIGHT, .ticks_per_second = 60U};
+    tit_bits file = {0};
+    CHECK(tit_put_recording_header(&file, &header));
+    add_flat(&file, (tit_showing){.ticks = 1U, .slot = 1U});
+    add_flat(&file, (tit_showing){.ticks = 1U, .is_last = true, .is_added = true, .below = 1U});
+    titellus_player *p = NULL;
+    titellus_shown shown;
+    CHECK(titellus_player_open(file.data, file.len, NULL, TITELLUS_RGB, &p) == TITELLUS_OK);
+    CHECK(titellus_player_next(p, rgb, (size_t)MADE_WIDTH * 3U, &shown) == TITELLUS_OK && rgb[0] == 0x10U);
+    CHECK(titellus_player_next(p, rgb, (size_t)MADE_WIDTH * 3U, &shown) == TITELLUS_UNSUPPORTED);
+    titellus_player_close(p);
+    tit_drop(file.data);
+}
+
 static void check_made(uint32_t seed) {
     model w = {.shown = {.width = MADE_WIDTH, .height = MADE_HEIGHT}};
     tit_bits file = {0};
@@ -799,6 +918,8 @@ int main(int argc, char **argv) {
     const uint32_t broken = (argc > 3) ? (uint32_t)strtoul(argv[3], NULL, 10) : 150U;
     check_calls();
     check_many_colours();
+    check_film();
+    check_other_sums();
     check_long(1U, 700U);
     check_long(1300U, 2590U); /* so many without a full one behind it that some starts are forgotten */
     for (uint32_t i = 0; i < movies; ++i) {

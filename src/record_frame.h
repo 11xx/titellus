@@ -11,6 +11,7 @@ typedef struct tit_waiting_frame {
     tit_frame frame; /* without sections */
     tit_showing showing;
     tit_bits body; /* all that stands behind the fields of its header */
+    uint32_t taken; /* a bit for each slot that its sheets are in */
 } tit_waiting_frame;
 
 /* How a still picture becomes a frame. */
@@ -19,6 +20,8 @@ typedef struct tit_reframing {
     tit_moves
         *moves; /* cut from the picture in moves_slot, or null; they are sorted, and stand for places on the picture */
     uint32_t moves_slot;
+    bool has_middle; /* a patch with all of the sheet in middle_slot, as far as the frame goes, is added at the end */
+    uint32_t middle_slot;
     uint32_t sheet_slots; /* the first so many slots are free for sheets */
 } tit_reframing;
 

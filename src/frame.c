@@ -116,15 +116,15 @@ static void put_showing(tit_bits *out, const tit_frame *f) {
         tit_put_u32(out, &crop_field, f->width);
         tit_put_u32(out, &crop_field, f->height);
     }
-    tit_put(out, 0U, 2U); /* replaces */
-    if (s->is_placed) {
+    tit_put(out, s->is_added ? 1U : 0U, 2U);
+    if (s->is_placed || s->is_added) {
         tit_put(out, s->below, 2U);
     }
     tit_put_u32(out, &ticks_field, s->ticks);
     tit_put(out, s->is_last ? 1U : 0U, 1U);
     if (!s->is_last) {
         tit_put(out, s->slot, 2U);
-        if (!s->is_placed && (s->ticks == 0U || s->slot != 0U)) {
+        if (!s->is_placed && !s->is_added && (s->ticks == 0U || s->slot != 0U)) {
             tit_put(out, s->keeps_itself ? 1U : 0U, 1U);
         }
     }

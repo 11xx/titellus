@@ -11,15 +11,18 @@
 #include "record_frame.h"
 #include "record_glyphs.h"
 #include "record_moves.h"
+#include "record_sums.h"
 #include "whole.h"
 #include "write.h"
 
 /*
  * Frames are of three kinds. A full one is a still picture, kept as it is coded in SAVED_SLOT. A moved one covers all
  * the picture too, put together from pieces of the saved one and what is new. A placed one lies on the frame before,
- * which has to be kept in SHOWN_SLOT for it. The format keeps a frame in one of these ways only.
+ * which has to be kept in SHOWN_SLOT for it. The format keeps a frame in one of these ways only. A placed one can also
+ * be added to that frame, which may be the smaller way where much has changed a little.
  */
 enum {
+    MIDDLE_SLOT = 1, /* the flat sheet of such sums, as long as no other needs it */
     SHOWN_SLOT = 2,
     SAVED_SLOT = 3,
     PICTURES = 3,
@@ -30,6 +33,7 @@ enum {
     SMALL_PIXELS = 1 << 16, /* below which one thread is as fast as many */
     TRIED_PIXELS = 1 << 14, /* up to which every way to write a picture is tried */
     PIXEL_BYTES = 4,
+    MOST_SUMS = 10000, /* on top of each other: each may be off by 2^-24 in readers that keep fractions */
     MOST_BYTES = 64, /* for each pixel, that any one array may take */
 };
 
@@ -43,6 +47,10 @@ struct titellus_recorder {
     const tit_screen *shown; /* the frame before, or null */
     const tit_screen *saved; /* what the players have in SAVED_SLOT, which may be the same */
     bool is_shown_kept; /* the players have it in SHOWN_SLOT */
+    uint32_t middle_width; /* of the sheet in MIDDLE_SLOT, or 0 if it holds something else */
+    uint32_t middle_height;
+    uint32_t sums; /* since the last full frame */
+    titellus_rectangle film; /* where the last change was that looked like one, if it was the frame before */
     tit_move_finder *finder;
     tit_glyph_book *book;
     tit_masked masked;
@@ -185,8 +193,11 @@ static titellus_status write_still(titellus_recorder *r, const titellus_picture 
     return status;
 }
 
-/* Codes a part of a picture as a still one and makes that the frame that waits. */
-static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, titellus_rectangle part,
+/*
+ * Codes a part of a picture as a still one and makes that the frame that waits. For the map cost see tit_region; 0
+ * leaves it to the writer to find out what the picture is.
+ */
+static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, titellus_rectangle part, float map_cost,
                                   const tit_reframing *how) {
     const titellus_picture picture = {
         .pixels = (const uint8_t *)(pixels + (size_t)part.top * r->recording.width + part.left),
@@ -200,8 +211,8 @@ static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, 
     options.threads = (area < SMALL_PIXELS) ? 1U : options.threads;
     uint8_t *file = NULL;
     size_t size = 0;
-    titellus_status status = write_still(r, &picture, &options, 0.0F, &file, &size);
-    if (status == TITELLUS_OK && area <= TRIED_PIXELS) {
+    titellus_status status = write_still(r, &picture, &options, map_cost, &file, &size);
+    if (status == TITELLUS_OK && map_cost == 0.0F && area <= TRIED_PIXELS) {
         uint8_t *other = NULL;
         size_t other_size = 0;
         status = write_still(r, &picture, &options, maybe_photo, &other, &other_size);
@@ -222,6 +233,7 @@ static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, 
         status = (status == TITELLUS_OK) ? tit_reframe(file, size, how, &r->out, &r->waiting, &fits) : status;
         titellus_free(file);
     }
+    r->middle_width = ((r->waiting.taken >> MIDDLE_SLOT & 1U) != 0U) ? 0U : r->middle_width;
     return status;
 }
 
@@ -239,7 +251,9 @@ static titellus_status code_full(titellus_recorder *r, const tit_screen *now) {
     r->saved = now;
     r->is_shown_kept = false;
     r->since_full = 0;
-    return code_frame(r, now->pixels, whole(r), &how);
+    r->sums = 0;
+    r->middle_width = 0; /* players that begin here do not have it */
+    return code_frame(r, now->pixels, whole(r), 0.0F, &how);
 }
 
 /* Puts the frame together from the moves. It is saved anew when much has moved, since more of that may well come. */
@@ -262,7 +276,7 @@ static titellus_status code_moved(titellus_recorder *r, const tit_screen *now, b
         r->saved = now;
     }
     r->is_shown_kept = !is_saved;
-    return code_frame(r, r->masked.pixels, whole(r), &how);
+    return code_frame(r, r->masked.pixels, whole(r), 0.0F, &how);
 }
 
 /* One frame for each box; all but the last are shown for no time, and so together with it. */
@@ -290,7 +304,7 @@ static titellus_status code_placed(titellus_recorder *r, const tit_screen *now, 
             tit_mask_moves(now->pixels, r->recording.width, r->recording.height, &gap, &r->moves, &r->masked);
             pixels = r->masked.pixels;
         }
-        status = code_frame(r, pixels, boxes->items[i], &how);
+        status = code_frame(r, pixels, boxes->items[i], 0.0F, &how);
         if (status == TITELLUS_OK && i + 1U < boxes->count && !tit_put_waiting(&r->out, &r->waiting)) {
             status = TITELLUS_NO_MEMORY;
         }
@@ -298,11 +312,75 @@ static titellus_status code_placed(titellus_recorder *r, const tit_screen *now, 
     return status;
 }
 
+/*
+ * Adds the differences between a part of the picture and the frame before to that. All but the last of the frames that
+ * this takes are shown for no time.
+ */
+static titellus_status code_sum(titellus_recorder *r, const tit_screen *now, titellus_rectangle part,
+                                tit_sum_kind kind) {
+    const uint32_t width = r->recording.width;
+    const uint32_t height = r->recording.height;
+    if (!r->is_shown_kept) { /* it is the saved one then */
+        if (!tit_put_shown_again(&r->out, width, height, SAVED_SLOT, SHOWN_SLOT)) {
+            return TITELLUS_NO_MEMORY;
+        }
+        r->is_shown_kept = true;
+    }
+    if (r->middle_width < part.width || r->middle_height < part.height) {
+        r->middle_width = part.width;
+        r->middle_height = part.height;
+        if (!tit_put_middle_sheet(&r->out, part.width, part.height, MIDDLE_SLOT)) {
+            return TITELLUS_NO_MEMORY;
+        }
+    }
+    const tit_reframing how = {
+        .showing = {.is_placed = part.width < width || part.height < height,
+                    .left = part.left,
+                    .top = part.top,
+                    .below = SHOWN_SLOT,
+                    .slot = SHOWN_SLOT,
+                    .is_added = true},
+        .has_middle = true,
+        .middle_slot = MIDDLE_SLOT,
+        .sheet_slots = MIDDLE_SLOT,
+    };
+    r->masked.is_flat = false;
+    titellus_status status = TITELLUS_OK;
+    bool is_done = false;
+    for (uint32_t round = 0; !is_done && status == TITELLUS_OK; ++round) {
+        if (round > 0U && !tit_put_waiting(&r->out, &r->waiting)) {
+            return TITELLUS_NO_MEMORY;
+        }
+        is_done = tit_take_differences(now->pixels, r->shown->pixels, width, part, round, r->masked.pixels);
+        const bool is_photo = kind == TIT_SUM_FILMED && round == 0U; /* later rounds are nearly empty */
+        status = code_frame(r, r->masked.pixels, part, is_photo ? surely_photo : 0.0F, &how);
+        r->sums += 1U;
+    }
+    r->film = (kind == TIT_SUM_FILMED) ? part : r->film;
+    return status;
+}
+
+static tit_sum_kind judge_sum(const titellus_recorder *r, const tit_screen *now, titellus_rectangle part) {
+    return (r->sums < MOST_SUMS && (uint64_t)part.width * part.height >= MOVE_AREA)
+               ? tit_judge_sum(now->pixels, r->shown->pixels, r->recording.width, part)
+               : TIT_SUM_WORSE;
+}
+
+static bool is_same_box(titellus_rectangle a, titellus_rectangle b) {
+    return a.left == b.left && a.top == b.top && a.width == b.width && a.height == b.height;
+}
+
 static titellus_status code_change(titellus_recorder *r, const tit_screen *now, const tit_boxes *boxes) {
     const uint64_t all = (uint64_t)r->recording.width * r->recording.height;
     const uint64_t area = tit_boxes_area(boxes);
     if (r->shown == NULL || r->since_full >= r->recording.full_ticks) {
         return code_full(r, now);
+    }
+    const titellus_rectangle film = r->film;
+    r->film = (titellus_rectangle){.width = 0U};
+    if (boxes->count == 1U && r->is_shown_kept && is_same_box(film, boxes->items[0]) &&
+        judge_sum(r, now, film) == TIT_SUM_FILMED) { /* a film that goes on moves nowhere */
+        return code_sum(r, now, film, TIT_SUM_FILMED);
     }
     if (area >= MOVE_AREA || !r->is_shown_kept) {
         if (!tit_find_moves(r->finder, now, r->saved, &r->moves)) {
@@ -314,6 +392,11 @@ static titellus_status code_change(titellus_recorder *r, const tit_screen *now, 
         }
     }
     const bool is_placed = r->is_shown_kept && area < all / 4U * 3U;
+    const titellus_rectangle part = (is_placed || boxes->count == 1U) ? boxes->items[0] : whole(r);
+    const tit_sum_kind kind = (!is_placed || boxes->count == 1U) ? judge_sum(r, now, part) : TIT_SUM_WORSE;
+    if (kind != TIT_SUM_WORSE) {
+        return code_sum(r, now, part, kind);
+    }
     return is_placed ? code_placed(r, now, boxes) : code_full(r, now);
 }
 

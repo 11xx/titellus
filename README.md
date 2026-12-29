@@ -54,7 +54,7 @@ Reading asks for the size first and then fills memory of the caller:
 
 ## Record a screen
 
-What a screen shows over time can be kept without loss too, as a JPEG XL animation. Each frame is given whole, and the library finds out what is new: text that scrolls is moved, words that stand somewhere else already are copied, and only the rest is written.
+What a screen shows over time can be kept without loss too, as a JPEG XL animation. Each frame is given whole, and the library finds out what is new: text that scrolls is moved, words that stand somewhere else already are copied, and only the rest is written, as a difference to the frame before where that is smaller.
 
     #include <titellus-recording.h>
 
