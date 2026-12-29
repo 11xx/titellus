@@ -3,8 +3,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
-
-#include "logarithm.h"
+#include <string.h>
 
 /* Cells are pixels, or how much a pixel differs from another, with 9 bits a channel and a sign. */
 
@@ -28,12 +27,21 @@ static inline int32_t tit_cell_channel(uint32_t cell, uint32_t channel) {
     return (int32_t)(cell << (23U - 9U * channel)) >> 23; /* all the way up, and back with the sign */
 }
 
-/* What a change between neighbours takes when it is written, in sixteenths of a bit. */
+/*
+ * What a change between neighbours takes when it is written, in sixteenths of a bit: 1.75 bits and its logarithm, which
+ * is read off the exponent of a float and the first four bits behind it, or half a bit where there is no change.
+ */
+enum {
+    TIT_PRICE_SHIFT = 19,
+    TIT_PRICE_LESS = 127 * 16 - 28, /* what the bits of a float have too much then */
+    TIT_PRICE_LEAST = 8,
+};
+
 static inline uint32_t tit_price_size(int32_t change) {
-    const uint32_t size = (uint32_t)abs(change);
-    const uint32_t is_even = (uint32_t)(size == 0U);
-    const uint32_t bits = (uint32_t)(int32_t)(16.0F * (1.75F + tit_log2(size | is_even)));
-    return bits - is_even * 20U; /* half a bit */
+    const float size = (float)abs(change);
+    uint32_t bits;
+    memcpy(&bits, &size, sizeof bits);
+    return (change == 0) ? (uint32_t)TIT_PRICE_LEAST : (bits >> TIT_PRICE_SHIFT) - (uint32_t)TIT_PRICE_LESS;
 }
 
 /* How far a channel is from what left and up less upper left would make it, kept between left and up. */

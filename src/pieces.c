@@ -8,17 +8,14 @@
 #include "memory.h"
 
 enum {
-    CHUNK_PIXELS = 4096, /* about, at least */
+    CHUNK_PIXELS = 1 << 14, /* about, at least */
     CHUNKS = 64, /* that are enough for all threads; fewer have fewer colours in common */
     LARGE_PIXELS = 2048, /* of a piece whose changes are priced from every second row */
     PATCH_PIXELS = 4096, /* of a piece that is a part of something larger, as a wallpaper, more likely than letters */
     MANY_PIXELS = 1 << 15, /* in pieces that are photographs at first sight */
     COLOUR_BITS = 9,
-    LANES = 8, /* cells at once; as many may be read behind a row */
     SHEET_BITS = 4000, /* of a sheet that would be there for photographs alone */
 };
-
-#define ALL UINT32_MAX
 
 typedef struct patches {
     const tit_words *words;
@@ -33,48 +30,117 @@ typedef struct reader {
     _Atomic bool failed;
 } reader;
 
-/* What the pixels of a row but the first one take as changes. */
-static inline __attribute__((always_inline)) uint32_t price_inner(const uint32_t *restrict row,
-                                                                  const uint32_t *restrict above, uint32_t width) {
-    static const uint32_t masks[2 * LANES] = {ALL, ALL, ALL, ALL, ALL, ALL, ALL, ALL};
-    uint32_t sums[LANES] = {0};
-    for (uint32_t x = 0; x + 1U < width; x += LANES) {
-        const uint32_t left_over = width - 1U - x;
-        const uint32_t *mask = masks + LANES - ((left_over < LANES) ? left_over : (uint32_t)LANES);
-        for (uint32_t i = 0; i < LANES; ++i) {
-            const uint32_t cell = row[x + i + 1U];
-            const uint32_t left = row[x + i];
-            const uint32_t up = above[x + i + 1U];
-            const uint32_t up_left = above[x + i];
-            const uint32_t price = tit_price_change(cell, left, up, up_left);
-            const uint32_t is_even = (uint32_t)(((cell ^ left) | (cell ^ up) | (cell ^ up_left)) == 0U);
-            sums[i] += (price - is_even * (3U * 8U - 2U)) & mask[i];
-        }
-    }
+/* Room for how often a span uses each colour of its chunk, all 0 between spans, and for a list of those it does. */
+typedef struct chunk_notes {
+    uint32_t *uses;
+    uint32_t *found;
+} chunk_notes;
+
+/* What a pixel like all its neighbours takes less than its channels one by one. */
+enum { EVEN_LESS = 3 * TIT_PRICE_LEAST - 2 };
+
+/* What a row takes as changes. Nothing is above the first one, and nothing to the left of any. */
+static uint32_t price_row_plainly(const uint32_t *row, const uint32_t *above, uint32_t width) {
     uint32_t sum = 0;
-    for (uint32_t i = 0; i < LANES; ++i) {
-        sum += sums[i];
+    uint32_t left = 0;
+    uint32_t up_left = 0;
+    for (uint32_t x = 0; x < width; ++x) {
+        const uint32_t up = (above != NULL) ? above[x] : 0U;
+        const uint32_t is_even = (uint32_t)(((row[x] ^ left) | (row[x] ^ up) | (row[x] ^ up_left)) == 0U);
+        sum += tit_price_change(row[x], left, up, up_left) - is_even * (uint32_t)EVEN_LESS;
+        left = row[x];
+        up_left = up;
     }
     return sum;
 }
 
 #if TIT_X86
-TIT_AVX2 static uint32_t price_inner_avx2(const uint32_t *row, const uint32_t *above, uint32_t width) {
-    return price_inner(row, above, width);
+
+#include <immintrin.h>
+
+/* Cells as numbers of 16 bits: red and blue side by side, and green twice. */
+typedef struct wide_cells {
+    __m256i red_blue;
+    __m256i green;
+} wide_cells;
+
+TIT_AVX2 static inline wide_cells widen(__m256i cells) {
+    const __m256i tops = _mm256_mullo_epi16(cells, _mm256_set1_epi32(32 << 16 | 128)); /* 9 bits each, on top */
+    const __m256i green = _mm256_srai_epi32(_mm256_slli_epi32(cells, 14), 23);
+    return (wide_cells){
+        .red_blue = _mm256_srai_epi16(tops, 7),
+        .green = _mm256_blend_epi16(green, _mm256_slli_epi32(green, 16), 0xAA),
+    };
 }
+
+/* As tit_channel_change. */
+TIT_AVX2 static inline __m256i find_change(__m256i cell, __m256i left, __m256i up, __m256i up_left) {
+    const __m256i sum = _mm256_sub_epi16(_mm256_add_epi16(left, up), up_left);
+    const __m256i low = _mm256_min_epi16(left, up);
+    const __m256i high = _mm256_max_epi16(left, up);
+    return _mm256_sub_epi16(cell, _mm256_min_epi16(_mm256_max_epi16(sum, low), high));
+}
+
+/* As tit_price_size, but for TIT_PRICE_LESS. */
+TIT_AVX2 static inline __m256i price_sizes(__m256i sizes) {
+    const __m256i bits = _mm256_castps_si256(_mm256_cvtepi32_ps(sizes));
+    return _mm256_max_epi32(_mm256_srli_epi32(bits, TIT_PRICE_SHIFT),
+                            _mm256_set1_epi32(TIT_PRICE_LESS + TIT_PRICE_LEAST));
+}
+
+/* The same as price_row_plainly. Up to seven cells behind the row are loaded too. */
+TIT_AVX2 static uint32_t price_row_avx2(const uint32_t *row, const uint32_t *above, uint32_t width) {
+    const __m256i places = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+    const __m256i none = _mm256_setzero_si256();
+    __m256i sums = none;
+    __m256i evens = none;
+    __m256i former = none; /* the cells of the block before */
+    __m256i former_up = none;
+    for (uint32_t x = 0; x < width; x += 8U) {
+        const __m256i used = _mm256_cmpgt_epi32(_mm256_set1_epi32((int32_t)(width - x)), places);
+        const __m256i cell = _mm256_loadu_si256((const __m256i *)(const void *)(row + x));
+        const __m256i up = (above != NULL) ? _mm256_loadu_si256((const __m256i *)(const void *)(above + x)) : none;
+        const __m256i left = _mm256_alignr_epi8(cell, _mm256_permute2x128_si256(former, cell, 0x21), 12);
+        const __m256i up_left = _mm256_alignr_epi8(up, _mm256_permute2x128_si256(former_up, up, 0x21), 12);
+        former = cell;
+        former_up = up;
+        const __m256i unlike = _mm256_or_si256(
+            _mm256_or_si256(_mm256_xor_si256(cell, left), _mm256_xor_si256(cell, up)), _mm256_xor_si256(cell, up_left));
+        const wide_cells c = widen(cell);
+        const wide_cells l = widen(left);
+        const wide_cells u = widen(up);
+        const wide_cells ul = widen(up_left);
+        const __m256i green = find_change(c.green, l.green, u.green, ul.green);
+        const __m256i red_blue = _mm256_sub_epi16(find_change(c.red_blue, l.red_blue, u.red_blue, ul.red_blue), green);
+        const __m256i low = _mm256_set1_epi32(0xFFFF);
+        const __m256i sizes = _mm256_abs_epi16(red_blue);
+        const __m256i price =
+            _mm256_add_epi32(_mm256_add_epi32(price_sizes(_mm256_and_si256(_mm256_abs_epi16(green), low)),
+                                              price_sizes(_mm256_and_si256(sizes, low))),
+                             price_sizes(_mm256_srli_epi32(sizes, 16)));
+        sums = _mm256_add_epi32(sums, _mm256_and_si256(price, used));
+        evens = _mm256_sub_epi32(evens, _mm256_and_si256(_mm256_cmpeq_epi32(unlike, none), used));
+    }
+    uint32_t sum[8];
+    uint32_t even[8];
+    _mm256_storeu_si256((__m256i *)(void *)sum, sums);
+    _mm256_storeu_si256((__m256i *)(void *)even, evens);
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < 8U; ++i) {
+        total += sum[i] - even[i] * (uint32_t)EVEN_LESS;
+    }
+    return total - width * 3U * (uint32_t)TIT_PRICE_LESS;
+}
+
 #endif
 
-/* What a row takes as changes. */
 static uint32_t price_row(const uint32_t *row, const uint32_t *above, uint32_t width) {
-    static const uint32_t nothing[TIT_MAX_PIECE_WIDTH + LANES];
-    above = (above != NULL) ? above : nothing;
-    const uint32_t first = ((row[0] | above[0]) == 0U) ? 2U : tit_price_change(row[0], 0U, above[0], 0U);
 #if TIT_X86
     if (tit_cpu_has_avx2()) {
-        return first + price_inner_avx2(row, above, width);
+        return price_row_avx2(row, above, width);
     }
 #endif
-    return first + price_inner(row, above, width);
+    return price_row_plainly(row, above, width);
 }
 
 /* What the colours of a span take as places in a palette, with about half of what each takes in the palette itself. */
@@ -92,36 +158,85 @@ static void price_places(tit_span *span, const tit_tally *tallies) {
     span->places = (uint64_t)(16.0F * bits);
 }
 
-/* uses is a zero for each colour that the chunk may have, and is so again afterwards. */
-static bool read_span(reader *r, tit_chunk *chunk, uint32_t index, uint32_t *uses) {
+/* A bit for each of up to 64 cells that is not 0. */
+static uint64_t find_ink_plainly(const uint32_t *cells, uint32_t count) {
+    uint64_t ink = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        ink |= (uint64_t)(cells[i] != 0U) << i;
+    }
+    return ink;
+}
+
+#if TIT_X86
+TIT_AVX2 static uint64_t find_ink_avx2(const uint32_t *cells, uint32_t count) {
+    uint64_t ink = 0;
+    uint32_t i = 0;
+    for (; i + 8U <= count; i += 8U) {
+        const __m256i eight = _mm256_loadu_si256((const __m256i *)(const void *)(cells + i));
+        const __m256i blank = _mm256_cmpeq_epi32(eight, _mm256_setzero_si256());
+        ink |= (uint64_t)(~(uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(blank)) & 0xFFU) << i;
+    }
+    for (; i < count; ++i) {
+        ink |= (uint64_t)(cells[i] != 0U) << i;
+    }
+    return ink;
+}
+#endif
+
+static uint64_t find_ink(const uint32_t *cells, uint32_t count) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return find_ink_avx2(cells, count);
+    }
+#endif
+    return find_ink_plainly(cells, count);
+}
+
+/* Numbers the colours of a row of a span and counts them. found is how many the span has had so far. */
+static bool number_row(tit_colours *colours, const uint32_t *row, uint32_t width, uint32_t *to,
+                       const chunk_notes *notes, uint32_t *found) {
+    uint32_t count = *found;
+    memset(to, 0, width * sizeof *to);
+    for (uint32_t x = 0; x < width; x += 64U) {
+        uint64_t ink = find_ink(row + x, (width - x < 64U) ? width - x : 64U);
+        for (; ink != 0U; ink &= ink - 1U) {
+            const uint32_t at = x + (uint32_t)__builtin_ctzll(ink);
+            const uint32_t number = tit_colours_find(colours, row[at]);
+            if (number == UINT32_MAX) {
+                return false;
+            }
+            to[at] = number;
+            notes->found[count] = number;
+            count += (notes->uses[number] == 0U) ? 1U : 0U; /* no branch, because nobody could foresee it */
+            notes->uses[number] += 1U;
+        }
+    }
+    *found = count;
+    return true;
+}
+
+static bool read_span(reader *r, tit_chunk *chunk, uint32_t index, const chunk_notes *notes) {
     tit_pieces *p = r->pieces;
     tit_span *span = &p->spans[index];
     const tit_piece *piece = &p->matches->pieces[span->piece];
     const uint32_t stride = p->words->words[piece->word].width;
-    tit_tally *tallies = p->tallies + span->tallies;
     uint32_t *to = p->pixels + span->pixels;
     const uint32_t step = ((size_t)piece->width * piece->height > LARGE_PIXELS) ? 2U : 1U; /* some rows say enough */
-    uses[0] = 1; /* so that no difference to the ground gets no tally */
-    for (uint32_t y = span->y; y < span->y + span->rows; ++y) {
+    for (uint32_t y = span->y; y < span->y + span->rows; ++y, to += piece->width) {
         const uint32_t *row = tit_piece_cells(p->words, piece, y);
         if (step == 1U || (y - span->y) % 2U == 0U) {
             const uint32_t rows = (y + step <= span->y + span->rows) ? step : 1U;
             span->changes += rows * price_row(row, (y > 0U) ? row - stride : NULL, piece->width);
         }
-        for (uint32_t x = 0; x < piece->width; ++x) {
-            const uint32_t number = tit_colours_find(&chunk->colours, row[x]);
-            if (number == UINT32_MAX) {
-                return false;
-            }
-            if (uses[number]++ == 0U) {
-                tallies[span->tally_count++].number = number;
-            }
-            *to++ = number;
+        if (!number_row(&chunk->colours, row, piece->width, to, notes, &span->tally_count)) {
+            return false;
         }
     }
+    tit_tally *tallies = p->tallies + span->tallies;
     for (uint32_t i = 0; i < span->tally_count; ++i) {
-        tallies[i].uses = uses[tallies[i].number];
-        uses[tallies[i].number] = 0;
+        const uint32_t number = notes->found[i];
+        tallies[i] = (tit_tally){.number = number, .uses = notes->uses[number]};
+        notes->uses[number] = 0;
     }
     price_places(span, tallies);
     return true;
@@ -131,13 +246,15 @@ static void read_chunk(void *context, uint32_t worker, uint32_t index) {
     reader *r = context;
     (void)worker;
     tit_chunk *chunk = &r->pieces->chunks[index];
-    uint32_t *uses = tit_new_zeroed(chunk->pixel_count + 1U, sizeof *uses);
+    const size_t most = chunk->pixel_count + 1U; /* colours, with the ground */
+    uint32_t *memory = tit_new_zeroed(most * 2U + 1U, sizeof *memory);
     bool ok =
-        uses != NULL && tit_colours_open(&chunk->colours) && tit_colours_add(&chunk->colours, 0U, 0U) != UINT32_MAX;
+        memory != NULL && tit_colours_open(&chunk->colours) && tit_colours_add(&chunk->colours, 0U, 0U) != UINT32_MAX;
+    const chunk_notes notes = {.uses = memory, .found = ok ? memory + most : NULL};
     for (uint32_t i = chunk->first; ok && i < chunk->end; ++i) {
-        ok = read_span(r, chunk, i, uses);
+        ok = read_span(r, chunk, i, &notes);
     }
-    tit_drop(uses);
+    tit_drop(memory);
     if (!ok) {
         atomic_store(&r->failed, true);
     }

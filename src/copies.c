@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "cpu.h"
 #include "memory.h"
 
 enum {
@@ -24,78 +25,134 @@ static uint32_t hash_of(const uint32_t *v) {
     return (h ^ h >> 15U) * 0x2545F491U >> (32U - HASH_BITS);
 }
 
-/* What a copy saves that starts here, from the last place where the same numbers stood. */
-static int32_t find_copy(uint32_t candidate, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
-                         uint32_t count, tit_copy *copy) {
-    const uint32_t from = candidate - (uint32_t)(candidate != 0U);
-    uint64_t here[2];
-    uint64_t there[2];
-    memcpy(here, numbers + at, sizeof here);
-    memcpy(there, numbers + from, sizeof there);
-    if (((here[0] ^ there[0]) | (here[1] ^ there[1]) | (uint64_t)(candidate == 0U)) != 0U) {
+/* What copies are looked for in, and what is known of it so far. */
+typedef struct copy_search {
+    const uint32_t *numbers;
+    const uint32_t *spent;
+    uint32_t count;
+    uint32_t *heads; /* one more than the last place of each hash, or 0 */
+} copy_search;
+
+/* How many numbers from here on are the same as those from an earlier place on; the first PROBE of them are. */
+static inline __attribute__((always_inline)) uint32_t match_length(const copy_search *s, uint32_t from, uint32_t at) {
+    uint32_t length = PROBE;
+    while (at + length + 1U < s->count && memcmp(s->numbers + from + length, s->numbers + at + length, 8U) == 0) {
+        length += 2U;
+    }
+    return (at + length < s->count && s->numbers[from + length] == s->numbers[at + length]) ? length + 1U : length;
+}
+
+/* What a copy saves that starts here, from the last place with the same hash, which becomes this one. */
+static inline __attribute__((always_inline)) int32_t find_copy(const copy_search *s, uint32_t at, tit_copy *copy) {
+    uint32_t *head = &s->heads[hash_of(s->numbers + at)];
+    const uint32_t candidate = *head;
+    *head = at + 1U;
+    if (candidate == 0U || memcmp(s->numbers + candidate - 1U, s->numbers + at, PROBE * sizeof *s->numbers) != 0) {
         return 0;
     }
-    uint32_t length = PROBE;
-    while (at + length < count && numbers[from + length] == numbers[at + length]) {
-        length += 1U;
-    }
+    const uint32_t from = candidate - 1U;
+    const uint32_t length = match_length(s, from, at);
     const uint32_t distance = at - from;
     const uint32_t cost =
         BASE_COST + (floor_log2(distance) * 3U / 4U + floor_log2(length) / 2U) * (uint32_t)TIT_COST_BIT;
     *copy = (tit_copy){.at = at, .length = length, .distance = distance};
-    return (int32_t)(spent[at + length] - spent[at]) - (int32_t)cost;
+    return (int32_t)(s->spent[at + length] - s->spent[at]) - (int32_t)cost;
 }
 
-static void remember(uint32_t *heads, const uint32_t *numbers, uint32_t at) {
-    heads[hash_of(numbers + at)] = at + 1U;
+/* The next place, from this one on, whose first numbers cost enough to be worth a search, or end. */
+static inline uint32_t skip_cheap(const uint32_t *spent, uint32_t at, uint32_t end) {
+    while (at < end && spent[at + PROBE] - spent[at] < LEAST_COST) {
+        at += 1U;
+    }
+    return at;
 }
 
-bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count) {
-    /* One more than the last place of each hash, or 0. */
-    uint32_t *heads = tit_new_zeroed((size_t)1U << HASH_BITS, sizeof *heads);
-    if (heads == NULL) {
+#if TIT_X86
+
+#include <immintrin.h>
+
+/* The same, eight places at a time. */
+TIT_AVX2 static inline uint32_t skip_cheap_avx2(const uint32_t *spent, uint32_t at, uint32_t end) {
+    const __m256i less = _mm256_set1_epi32(LEAST_COST - 1);
+    for (; at + 8U <= end; at += 8U) {
+        const __m256i before = _mm256_loadu_si256((const __m256i *)(const void *)(spent + at));
+        const __m256i behind = _mm256_loadu_si256((const __m256i *)(const void *)(spent + at + PROBE));
+        const __m256i is_worth = _mm256_cmpgt_epi32(_mm256_sub_epi32(behind, before), less);
+        const uint32_t mask = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(is_worth));
+        if (mask != 0U) {
+            return at + (uint32_t)__builtin_ctz(mask);
+        }
+    }
+    return skip_cheap(spent, at, end);
+}
+
+#endif
+
+static bool add_copy(tit_copies *copies, const tit_copy *copy) {
+    tit_copy *grown = tit_grow(copies->items, &copies->capacity, copies->count + 1U, sizeof *grown);
+    if (grown == NULL) {
         return false;
     }
-    bool ok = true;
-    uint32_t at = 0;
-    while (at + PROBE < count) {
-        if (spent[at + PROBE] - spent[at] < LEAST_COST) {
-            at += 1U;
-            continue;
-        }
+    copies->items = grown;
+    grown[copies->count++] = *copy;
+    return true;
+}
+
+typedef uint32_t (*skipper)(const uint32_t *spent, uint32_t at, uint32_t end);
+
+static inline __attribute__((always_inline)) bool find_copies(const copy_search *s, tit_copies *copies, skipper skip) {
+    const uint32_t end = (s->count > PROBE) ? s->count - PROBE : 0U; /* no copy begins from here on */
+    for (uint32_t at = skip(s->spent, 0U, end); at < end; at = skip(s->spent, at, end)) {
         tit_copy copy = {0};
-        uint32_t *head = &heads[hash_of(numbers + at)];
-        int32_t saved = find_copy(*head, numbers, spent, at, count, &copy);
-        *head = at + 1U;
+        int32_t saved = find_copy(s, at, &copy);
         if (saved <= 0) {
             at += 1U;
             continue;
         }
-        while (copy.length < ENTIRE && copy.at + 1U + PROBE < count) {
+        uint32_t seen = at;
+        while (copy.length < ENTIRE && copy.at + 1U < end) {
             tit_copy later = {0};
-            head = &heads[hash_of(numbers + copy.at + 1U)];
-            const int32_t more = find_copy(*head, numbers, spent, copy.at + 1U, count, &later);
+            seen = copy.at + 1U;
+            const int32_t more = find_copy(s, seen, &later);
             if (more <= saved) {
                 break;
             }
-            *head = copy.at + 2U;
             saved = more;
             copy = later;
         }
-        tit_copy *grown = tit_grow(copies->items, &copies->capacity, copies->count + 1U, sizeof *grown);
-        if (grown == NULL) {
-            ok = false;
-            break;
-        }
-        copies->items = grown;
-        grown[copies->count++] = copy;
-        for (uint32_t i = copy.at + 1U; i < copy.at + copy.length && i + PROBE < count; ++i) {
-            if (spent[i + PROBE] - spent[i] >= LEAST_COST) {
-                remember(heads, numbers, i);
-            }
+        if (!add_copy(copies, &copy)) {
+            return false;
         }
         at = copy.at + copy.length;
+        const uint32_t last = (at < end) ? at : end;
+        for (uint32_t i = skip(s->spent, seen + 1U, last); i < last; i = skip(s->spent, i + 1U, last)) {
+            s->heads[hash_of(s->numbers + i)] = i + 1U;
+        }
     }
+    return true;
+}
+
+#if TIT_X86
+TIT_AVX2 static bool find_copies_avx2(const copy_search *s, tit_copies *copies) {
+    return find_copies(s, copies, skip_cheap_avx2);
+}
+#endif
+
+static bool find_copies_plainly(const copy_search *s, tit_copies *copies) {
+    return find_copies(s, copies, skip_cheap);
+}
+
+bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count) {
+    uint32_t *heads = tit_new_zeroed((size_t)1U << HASH_BITS, sizeof *heads);
+    const copy_search s = {.numbers = numbers, .spent = spent, .count = count, .heads = heads};
+    if (heads == NULL) {
+        return false;
+    }
+#if TIT_X86
+    const bool ok = tit_cpu_has_avx2() ? find_copies_avx2(&s, copies) : find_copies_plainly(&s, copies);
+#else
+    const bool ok = find_copies_plainly(&s, copies);
+#endif
     tit_drop(heads);
     return ok;
 }

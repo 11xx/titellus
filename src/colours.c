@@ -14,8 +14,8 @@ enum {
 bool tit_colours_open(tit_colours *c) {
     *c = (tit_colours){.bits = FIRST_BITS};
     c->slots = tit_new_zeroed((size_t)1 << c->bits, sizeof *c->slots);
-    c->values = tit_new(((size_t)1 << (c->bits - 1U)) * sizeof *c->values);
-    c->uses = tit_new(((size_t)1 << (c->bits - 1U)) * sizeof *c->uses);
+    c->values = tit_new(((size_t)1 << (c->bits - 2U)) * sizeof *c->values);
+    c->uses = tit_new(((size_t)1 << (c->bits - 2U)) * sizeof *c->uses);
     return c->slots != NULL && c->values != NULL && c->uses != NULL;
 }
 
@@ -26,14 +26,17 @@ void tit_colours_close(tit_colours *c) {
     *c = (tit_colours){0};
 }
 
-/* At most half of the slots are in use. When memory runs out, the set stays as it is. */
+/*
+ * At most a quarter of the slots is in use, so that most values stand where they are looked for first. When memory runs
+ * out, the set stays as it is.
+ */
 static bool enlarge(tit_colours *c) {
-    const size_t half = (size_t)1 << c->bits;
-    uint32_t *values = tit_resize(c->values, half * sizeof *values);
+    const size_t room = (size_t)1 << (c->bits - 1U);
+    uint32_t *values = tit_resize(c->values, room * sizeof *values);
     c->values = (values != NULL) ? values : c->values;
-    uint32_t *uses = tit_resize(c->uses, half * sizeof *uses);
+    uint32_t *uses = tit_resize(c->uses, room * sizeof *uses);
     c->uses = (uses != NULL) ? uses : c->uses;
-    uint64_t *slots = tit_new_zeroed(half * 2U, sizeof *slots);
+    uint64_t *slots = tit_new_zeroed(room * 4U, sizeof *slots);
     if (values == NULL || uses == NULL || slots == NULL) {
         tit_drop(slots);
         return false;
@@ -41,7 +44,7 @@ static bool enlarge(tit_colours *c) {
     tit_drop(c->slots);
     c->slots = slots;
     c->bits += 1U;
-    const uint32_t mask = (uint32_t)(half * 2U) - 1U;
+    const uint32_t mask = (uint32_t)(room * 4U) - 1U;
     for (uint32_t i = 0; i < c->count; ++i) {
         uint32_t at = tit_colours_slot(c, values[i]);
         while (slots[at] != 0U) {
@@ -63,7 +66,7 @@ uint32_t tit_colours_search(tit_colours *c, uint32_t value, uint32_t uses) {
         }
         at = (at + 1U) & mask;
     }
-    if (c->count == (uint32_t)1 << (c->bits - 1U)) {
+    if (c->count == (uint32_t)1 << (c->bits - 2U)) {
         return enlarge(c) ? tit_colours_search(c, value, uses) : UINT32_MAX;
     }
     c->slots[at] = (uint64_t)value << 32U | (c->count + 1U);

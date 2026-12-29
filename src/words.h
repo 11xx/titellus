@@ -47,7 +47,7 @@ typedef struct tit_glyph {
 typedef struct tit_words {
     tit_word *words;
     uint32_t count;
-    uint32_t *cells;
+    uint32_t *cells; /* with TIT_CELLS_BEHIND behind the last word's */
     const tit_view *view; /* which tells the order of the channels in the cells */
     tit_column *columns;
     tit_glyph *glyphs; /* word by word, from left to right */
