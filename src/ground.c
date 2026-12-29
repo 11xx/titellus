@@ -42,29 +42,36 @@ static inline __attribute__((always_inline)) void fill_row(uint64_t *row, const 
     }
 }
 
-/* Marks the runs that fill whole blocks. */
+/* Marks the runs that fill whole blocks. A row of the maps is lent. */
 static inline __attribute__((always_inline)) void seed_rows(const tit_maps *maps, uint32_t first, uint32_t last,
-                                                            uint64_t *rows) {
+                                                            uint64_t *restrict rows, uint64_t *restrict all) {
+    enum { HALF = 32 }; /* bits of a word of the maps; a run is at least as long */
     const size_t words = maps->words;
     for (uint32_t y = first; y < last; ++y) {
-        const uint64_t *links = maps->like_left + y * words;
-        uint64_t *row = rows + (size_t)(y - first) * words;
+        const uint64_t *restrict links = maps->like_left + y * words;
+        uint64_t *restrict row = rows + (size_t)(y - first) * words;
         for (size_t i = 0; i < words; ++i) {
-            const uint64_t low = UINT64_C(0xFFFFFFFF);
-            row[i] = (((links[i] & low) == low) ? low : 0U) | ((links[i] >> 32U == low) ? low << 32U : 0U);
+            const uint64_t gaps = ~links[i];
+            const uint64_t low = (uint64_t)((uint32_t)gaps == 0U) * UINT32_MAX;
+            const uint64_t high = (uint64_t)(gaps >> HALF == 0U) * UINT32_MAX;
+            row[i] = low | high << HALF;
         }
     }
     for (uint32_t top = first / TIT_GROUND_BLOCK * TIT_GROUND_BLOCK;
          top + TIT_GROUND_BLOCK <= maps->height && top < last; top += TIT_GROUND_BLOCK) {
         const uint32_t from = (top < first) ? first : top;
         const uint32_t to = (top + TIT_GROUND_BLOCK > last) ? last : top + TIT_GROUND_BLOCK;
-        for (size_t i = 0; i < words; ++i) {
-            uint64_t all = ~UINT64_C(0);
-            for (uint32_t y = top; y < top + TIT_GROUND_BLOCK && all != 0U; ++y) {
-                all &= maps->like_up[y * words + i];
+        memcpy(all, maps->like_up + top * words, words * sizeof *all);
+        for (uint32_t y = top + 1U; y < top + TIT_GROUND_BLOCK; ++y) {
+            const uint64_t *restrict like_up = maps->like_up + y * words;
+            for (size_t i = 0; i < words; ++i) {
+                all[i] &= like_up[i];
             }
-            for (uint32_t y = from; y < to && all != 0U; ++y) {
-                rows[(y - first) * words + i] |= all;
+        }
+        for (uint32_t y = from; y < to; ++y) {
+            uint64_t *restrict row = rows + (size_t)(y - first) * words;
+            for (size_t i = 0; i < words; ++i) {
+                row[i] |= all[i];
             }
         }
     }
@@ -115,7 +122,7 @@ bool tit_is_ruled(const tit_maps *maps, uint32_t width) {
 }
 
 size_t tit_ground_scratch(const tit_maps *maps, uint32_t rows) {
-    return maps->words * (rows + 2U * (size_t)TIT_GROUND_REACH);
+    return maps->words * (rows + 2U * (size_t)TIT_GROUND_REACH + 1U);
 }
 
 static inline __attribute__((always_inline)) void find_ground(const tit_maps *maps, uint32_t first, uint32_t last,
@@ -124,13 +131,19 @@ static inline __attribute__((always_inline)) void find_ground(const tit_maps *ma
     const uint32_t from = (first > TIT_GROUND_REACH) ? first - TIT_GROUND_REACH : 0U;
     const uint32_t to = (maps->height - last > TIT_GROUND_REACH) ? last + TIT_GROUND_REACH : maps->height;
     const uint32_t count = to - from;
-    seed_rows(maps, from, to, scratch);
+    seed_rows(maps, from, to, scratch, scratch + count * words);
     for (uint32_t i = 0; i < count; ++i) {
         uint64_t *row = scratch + i * words;
-        for (size_t k = 0; k < words && i > 0U; ++k) {
-            row[k] |= scratch[(i - 1U) * words + k] & maps->like_up[(from + i) * words + k];
+        const uint64_t *above = (i > 0U) ? row - words : row;
+        const uint64_t *like_up = maps->like_up + (from + i) * words;
+        uint64_t gaps = 0;
+        for (size_t k = 0; k < words; ++k) {
+            row[k] |= above[k] & like_up[k];
+            gaps |= ~row[k];
         }
-        fill_row(row, maps->like_left + (from + i) * words, words);
+        if (gaps != 0U) {
+            fill_row(row, maps->like_left + (from + i) * words, words);
+        }
     }
     for (uint32_t i = count - 1U; i-- > 0U;) {
         uint64_t *row = scratch + i * words;
