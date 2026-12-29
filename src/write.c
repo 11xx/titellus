@@ -51,7 +51,9 @@ static void scan_band(void *context, uint32_t worker, uint32_t index) {
     (void)worker;
     const tit_band *band = &w->bands[index];
     for (uint32_t y = band->first; y < band->first + band->rows; ++y) {
-        tit_scan_row(&w->view, y, w->maps.like_left + y * w->maps.words, w->maps.like_up + y * w->maps.words);
+        uint64_t *like_left = w->maps.like_left + y * w->maps.words;
+        const uint64_t *left_above = (y > band->first) ? like_left - w->maps.words : NULL;
+        tit_scan_row(&w->view, y, left_above, like_left, w->maps.like_up + y * w->maps.words);
     }
 }
 

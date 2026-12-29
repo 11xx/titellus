@@ -45,20 +45,29 @@ TIT_AVX2 static inline uint64_t join_thirds(uint64_t a, uint64_t b, uint64_t c) 
     return _pext_u64(x, first) | _pext_u64(y, second) << 22U | _pext_u64(z, third) << 43U;
 }
 
-TIT_AVX2 static inline uint64_t same_bytes(const uint8_t *a, const uint8_t *b) {
-    const __m256i low = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)a),
-                                          _mm256_loadu_si256((const __m256i *)(const void *)b));
-    const __m256i high = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)(a + 32)),
-                                           _mm256_loadu_si256((const __m256i *)(const void *)(b + 32)));
+TIT_AVX2 static inline __m256i equal_bytes(const uint8_t *a, const uint8_t *b) {
+    return _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i *)(const void *)a),
+                             _mm256_loadu_si256((const __m256i *)(const void *)b));
+}
+
+TIT_AVX2 static inline uint64_t join_masks(__m256i low, __m256i high) {
     return (uint32_t)_mm256_movemask_epi8(low) | (uint64_t)(uint32_t)_mm256_movemask_epi8(high) << 32U;
 }
 
 /* 64 pixels of three bytes. */
 TIT_AVX2 static inline uint64_t same_threes(const uint8_t *a, const uint8_t *b) {
-    const uint64_t x = same_bytes(a, b);
-    const uint64_t y = same_bytes(a + 64, b + 64);
-    const uint64_t z = same_bytes(a + 128, b + 128);
-    return ((x & y & z) == ~UINT64_C(0)) ? ~UINT64_C(0) : join_thirds(x, y, z);
+    const __m256i x0 = equal_bytes(a, b);
+    const __m256i x1 = equal_bytes(a + 32, b + 32);
+    const __m256i x2 = equal_bytes(a + 64, b + 64);
+    const __m256i x3 = equal_bytes(a + 96, b + 96);
+    const __m256i x4 = equal_bytes(a + 128, b + 128);
+    const __m256i x5 = equal_bytes(a + 160, b + 160);
+    const __m256i all = _mm256_and_si256(_mm256_and_si256(_mm256_and_si256(x0, x1), _mm256_and_si256(x2, x3)),
+                                         _mm256_and_si256(x4, x5));
+    if (_mm256_movemask_epi8(all) == -1) {
+        return ~UINT64_C(0);
+    }
+    return join_thirds(join_masks(x0, x1), join_masks(x2, x3), join_masks(x4, x5));
 }
 
 /* 64 pixels of four bytes, less the bits that have no meaning. */
@@ -73,7 +82,8 @@ TIT_AVX2 static inline uint64_t same_fours(const uint8_t *a, const uint8_t *b, _
     return same;
 }
 
-TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, uint64_t *like_left, uint64_t *like_up) {
+TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, const uint64_t *left_above, uint64_t *like_left,
+                                   uint64_t *like_up) {
     const uint8_t *row = v->pixels + y * v->stride;
     const uint8_t *above = (y > 0U) ? row - v->stride : row;
     const size_t bytes = v->bytes;
@@ -82,6 +92,12 @@ TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, uint64_t *like
     for (size_t i = 0; i < whole; ++i) {
         const uint8_t *here = row + i * 64U * bytes;
         const uint8_t *up = above + i * 64U * bytes;
+        like_up[i] = (bytes == 3U) ? same_threes(here, up) : same_fours(here, up, ignored);
+        /* The pixel to the left of the first one has to be the same as well. */
+        if (left_above != NULL && like_up[i] == ~UINT64_C(0) && (i == 0U || like_up[i - 1U] >> 63U != 0U)) {
+            like_left[i] = left_above[i];
+            continue;
+        }
         uint8_t first[64 * 4 + 32];
         const uint8_t *left = first;
         if (i > 0U) {
@@ -91,7 +107,6 @@ TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, uint64_t *like
             memcpy(first + bytes, here, 63U * bytes);
         }
         like_left[i] = (bytes == 3U) ? same_threes(here, left) : same_fours(here, left, ignored);
-        like_up[i] = (bytes == 3U) ? same_threes(here, up) : same_fours(here, up, ignored);
     }
     const uint32_t from = (uint32_t)whole * 64U;
     if (from < v->width) {
@@ -113,12 +128,13 @@ TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, uint64_t *like
 
 #endif
 
-void tit_scan_row(const tit_view *v, uint32_t y, uint64_t *like_left, uint64_t *like_up) {
+void tit_scan_row(const tit_view *v, uint32_t y, const uint64_t *left_above, uint64_t *like_left, uint64_t *like_up) {
 #if TIT_X86
     if (tit_cpu_has_avx2()) {
-        scan_row_avx2(v, y, like_left, like_up);
+        scan_row_avx2(v, y, left_above, like_left, like_up);
         return;
     }
 #endif
+    (void)left_above;
     tit_scan_row_plain(v, y, like_left, like_up);
 }
