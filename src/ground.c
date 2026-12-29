@@ -83,12 +83,15 @@ static bool is_same_kind(const tit_maps *maps, uint32_t a, uint32_t b) {
 bool tit_is_ruled(const tit_maps *maps, uint32_t width) {
     uint32_t kinds[ROW_KINDS];
     uint32_t count = 0;
+    uint32_t crossed = 0; /* rows of more than one colour */
     if (width < RULED_WIDTH) {
         return false;
     }
     for (uint32_t y = 0; y < maps->height; ++y) {
         uint32_t changes = 0;
-        if (look_at_row(maps, y, &changes)) {
+        const bool is_repeated = look_at_row(maps, y, &changes);
+        crossed += (changes > 1U) ? 1U : 0U; /* the first pixel counts as one */
+        if (is_repeated) {
             continue;
         }
         uint32_t i = 0;
@@ -101,7 +104,7 @@ bool tit_is_ruled(const tit_maps *maps, uint32_t width) {
         kinds[i] = y;
         count += (i == count) ? 1U : 0U;
     }
-    return true;
+    return crossed == 0U || crossed > maps->height / 2U;
 }
 
 size_t tit_ground_scratch(const tit_maps *maps, uint32_t rows) {

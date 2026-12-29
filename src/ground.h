@@ -26,8 +26,9 @@ typedef struct tit_maps {
 void tit_find_ground(const tit_maps *maps, uint32_t first, uint32_t last, uint64_t *scratch);
 
 /*
- * Whether a picture is made of rules and little else, as an empty table is: its rows are of very few kinds, and none
- * changes often. Words cut from it would cost more than its steps. Needs the maps of likeness.
+ * Whether a picture is made of rules and little else, as an empty table is: its rows are of very few kinds, none
+ * changes often, and lines go down through most of them or none. Words cut from it would cost more than its steps. This
+ * does not hold for marks that stand apart, as on dotted paper. Needs the maps of likeness.
  */
 bool tit_is_ruled(const tit_maps *maps, uint32_t width);
 
