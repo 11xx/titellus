@@ -11,4 +11,5 @@ titellus follows the [PVP](https://pvp.haskell.org/) (`MAJOR.MINOR.PATCH`). It p
 - Writes and plays lossless recordings of a screen, in sRGB with 8 bits, as JPEG XL animations. What scrolls, moves or stands elsewhere on the screen is copied, and a player goes to any time.
 - `titellus`, a command line tool that turns PNG files into JPEG XL files and back, with their depth, grey and colours, and many of them into a recording.
 - `libtitellus-convert`, a small library beside it that gives a JPEG XL file to programs that want PNG, and writes PNG from rows quickly.
+- `libtitellus-jpeg`, another one that makes JPEG files about a fifth smaller as JPEG XL and gives the very same JPEG files back.
 - `bench/`, which compares writers and readers of lossless pictures and checks files with libjxl, jxl-oxide and jxl-rs.

@@ -1,0 +1,348 @@
+#include "titellus-jpeg.h"
+
+#include <stdatomic.h>
+#include <string.h>
+
+#include "../jpeg/brotli_read.h"
+#include "../jpeg/brotli_write.h"
+#include "check.h"
+#include "make_jpeg.h"
+#include "memory.h"
+#include "tiny_jpeg_files.h"
+
+/*
+ * JPEG files of all kinds are drawn, written as JPEG XL and restored, whole, cut off, broken, stopped and with little
+ * memory. The arguments choose others: a first number and how many.
+ */
+enum {
+    PLANS = 60,
+    MOST_SIDE = 90,
+    LARGE_SIDE = 700, /* more than one group */
+    CUTS = 40,
+    BREAKS = 120, /* of each file */
+    MEMORY_STEPS = 24,
+    LITTLE_MEMORY = 1 << 26,
+};
+
+static uint32_t next(uint32_t *random) {
+    *random ^= *random << 13U;
+    *random ^= *random >> 17U;
+    *random ^= *random << 5U;
+    return *random >> 8U;
+}
+
+/* A plan for each number, so that a few of them have everything. */
+static jpeg_plan plan_of(uint32_t number) {
+    uint32_t r = number * 2654435761U + 1U;
+    const uint32_t shape = number % 5U;
+    jpeg_plan p = {.components = (shape == 0U) ? 1U : 3U, .scans = (made_scans)(number / 5U % MADE_SCAN_KINDS)};
+    p.across = (shape == 1U || shape == 2U) ? 2U : 1U;
+    p.down = (shape == 1U || shape == 3U) ? 2U : 1U;
+    const uint32_t most = (number % 10U == 7U) ? LARGE_SIDE : MOST_SIDE;
+    p.width = 1U + next(&r) % most;
+    p.height = 1U + next(&r) % most;
+    p.interval = (next(&r) % 3U == 0U) ? 1U + next(&r) % 9U : 0U;
+    p.detail = next(&r) % 9U;
+    p.is_rgb = shape == 4U && next(&r) % 2U == 0U;
+    p.shares_quants = next(&r) % 3U == 0U;
+    p.has_wide_quants = next(&r) % 6U == 0U;
+    p.has_idle_runs = next(&r) % 4U == 0U;
+    p.has_early_ends = next(&r) % 3U == 0U;
+    p.has_odd_padding = next(&r) % 4U == 0U;
+    p.has_notes = next(&r) % 3U == 0U;
+    p.has_odd_bytes = next(&r) % 4U == 0U;
+    return p;
+}
+
+typedef struct bytes {
+    uint8_t *data;
+    size_t size;
+} bytes;
+
+static bytes write_file(bytes jpeg, uint32_t threads) {
+    bytes file = {0};
+    const titellus_jpeg_options options = {.threads = threads};
+    CHECK(titellus_jpeg_write(jpeg.data, jpeg.size, &options, &file.data, &file.size) == TITELLUS_JPEG_OK);
+    return file;
+}
+
+static bool is_same(bytes a, bytes b) {
+    return a.size == b.size && memcmp(a.data, b.data, a.size) == 0;
+}
+
+/* The same file comes from any number of threads, and the same JPEG from it. */
+static void check_way(bytes jpeg) {
+    const bytes file = write_file(jpeg, 1U);
+    const bytes again = write_file(jpeg, 3U);
+    CHECK(is_same(file, again));
+    for (uint32_t threads = 0; threads < 3U; ++threads) {
+        const titellus_jpeg_options options = {.threads = threads};
+        bytes back = {0};
+        CHECK(titellus_jpeg_restore(file.data, file.size, &options, &back.data, &back.size) == TITELLUS_JPEG_OK);
+        CHECK(is_same(back, jpeg));
+        titellus_jpeg_free(back.data);
+    }
+    titellus_jpeg_free(file.data);
+    titellus_jpeg_free(again.data);
+}
+
+static bytes copy_part(bytes from, size_t size) {
+    bytes part = {.data = malloc(size + 1U), .size = size}; /* of its own, so that reading behind it is found */
+    CHECK(part.data != NULL);
+    part.data = realloc(part.data, (size > 0U) ? size : 1U);
+    CHECK(part.data != NULL);
+    memcpy(part.data, from.data, size);
+    return part;
+}
+
+/* Either call may take what it gets, but must end, and well. What it takes has to come back. */
+static titellus_jpeg_status try_write(bytes jpeg) {
+    const titellus_jpeg_options options = {.threads = 1U, .memory = LITTLE_MEMORY};
+    bytes file = {0};
+    const titellus_jpeg_status status = titellus_jpeg_write(jpeg.data, jpeg.size, &options, &file.data, &file.size);
+    CHECK((status == TITELLUS_JPEG_OK) == (file.data != NULL));
+    CHECK(status != TITELLUS_JPEG_NOT_EXACT);
+    titellus_jpeg_free(file.data);
+    return status;
+}
+
+static titellus_jpeg_status try_restore(bytes file) {
+    const titellus_jpeg_options options = {.threads = 1U, .memory = LITTLE_MEMORY};
+    bytes jpeg = {0};
+    const titellus_jpeg_status status = titellus_jpeg_restore(file.data, file.size, &options, &jpeg.data, &jpeg.size);
+    CHECK((status == TITELLUS_JPEG_OK) == (jpeg.data != NULL));
+    titellus_jpeg_free(jpeg.data);
+    return status;
+}
+
+static void check_cuts(bytes jpeg, size_t end, bytes file) {
+    for (uint32_t i = 0; i < CUTS; ++i) {
+        const bytes some = copy_part(jpeg, end * i / CUTS);
+        CHECK(try_write(some) != TITELLUS_JPEG_OK);
+        free(some.data);
+        const bytes other = copy_part(file, file.size * i / CUTS);
+        CHECK(try_restore(other) != TITELLUS_JPEG_OK);
+        free(other.data);
+    }
+}
+
+static void break_some(bytes b, uint32_t *random) {
+    const uint32_t count = 1U + next(random) % 3U;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t place = next(random);
+        const size_t at = (place % 4U != 0U) ? place % b.size : place % ((b.size < 700U) ? b.size : 700U);
+        b.data[at] = (uint8_t)((place % 3U == 0U) ? next(random) : b.data[at] ^ 1U << next(random) % 8U);
+    }
+}
+
+static void check_breaks(bytes jpeg, bytes file, uint32_t seed) {
+    uint32_t random = seed * 2654435761U | 1U;
+    for (uint32_t i = 0; i < BREAKS; ++i) {
+        const bytes some = copy_part((i % 2U == 0U) ? jpeg : file, (i % 2U == 0U) ? jpeg.size : file.size);
+        break_some(some, &random);
+        (void)((i % 2U == 0U) ? try_write(some) : try_restore(some));
+        free(some.data);
+    }
+}
+
+typedef struct stopper {
+    _Atomic uint32_t left; /* times that it still says to go on */
+} stopper;
+
+static bool ask(void *context) {
+    stopper *s = context;
+    uint32_t left = atomic_load(&s->left);
+    while (left > 0U && !atomic_compare_exchange_weak(&s->left, &left, left - 1U)) {
+    }
+    return left == 0U;
+}
+
+/* Stops both ways at each question in turn, and then lets them have more and more memory. */
+static void check_stops(bytes jpeg, bytes file, uint32_t threads) {
+    for (uint32_t way = 0; way < 2U; ++way) {
+        titellus_jpeg_status status = TITELLUS_JPEG_CANCELLED;
+        const bytes from = (way == 0U) ? jpeg : file;
+        const bytes want = (way == 0U) ? file : jpeg;
+        for (uint32_t steps = 0; status != TITELLUS_JPEG_OK; steps += 1U + steps / 8U) {
+            stopper stop = {.left = steps};
+            const titellus_jpeg_options options = {.threads = threads, .cancelled = ask, .cancel_context = &stop};
+            bytes to = {0};
+            status = (way == 0U) ? titellus_jpeg_write(from.data, from.size, &options, &to.data, &to.size)
+                                 : titellus_jpeg_restore(from.data, from.size, &options, &to.data, &to.size);
+            CHECK(status == TITELLUS_JPEG_CANCELLED || (status == TITELLUS_JPEG_OK && is_same(to, want)));
+            CHECK(steps > 0U || status == TITELLUS_JPEG_CANCELLED);
+            titellus_jpeg_free(to.data);
+        }
+        status = TITELLUS_JPEG_TOO_LARGE;
+        size_t memory = 1U;
+        for (uint32_t i = 0; status != TITELLUS_JPEG_OK; ++i, memory += memory / 2U + 1U) {
+            const titellus_jpeg_options options = {.threads = threads, .memory = memory};
+            bytes to = {0};
+            status = (way == 0U) ? titellus_jpeg_write(from.data, from.size, &options, &to.data, &to.size)
+                                 : titellus_jpeg_restore(from.data, from.size, &options, &to.data, &to.size);
+            CHECK(status == TITELLUS_JPEG_TOO_LARGE || (status == TITELLUS_JPEG_OK && is_same(to, want)));
+            CHECK(i < 60U && (i > 0U || status == TITELLUS_JPEG_TOO_LARGE));
+            titellus_jpeg_free(to.data);
+        }
+    }
+}
+
+static void check_plan(uint32_t number, bool also_breaks) {
+    const jpeg_plan plan = plan_of(number);
+    bytes jpeg = {0};
+    jpeg.data = make_jpeg(&plan, number, &jpeg.size);
+    check_way(jpeg);
+    if (also_breaks) {
+        const bytes file = write_file(jpeg, 1U);
+        const size_t end = jpeg.size - (plan.has_odd_bytes ? 14U : 0U);
+        check_cuts(jpeg, end, file);
+        check_breaks(jpeg, file, number);
+        if (plan.width < MOST_SIDE) {
+            check_stops(jpeg, file, 1U + number % 2U);
+        }
+        titellus_jpeg_free(file.data);
+    }
+    free(jpeg.data);
+}
+
+static size_t find_marker(bytes jpeg, uint32_t marker) {
+    size_t at = 2;
+    while (jpeg.data[at] != 0xFFU || jpeg.data[at + 1U] != marker) {
+        at += 1U;
+        CHECK(at + 1U < jpeg.size);
+    }
+    return at;
+}
+
+/* Kinds of files that JPEG XL has no place for, each made by one change of a good one. */
+static void check_refusals(void) {
+    const jpeg_plan plan = {.width = 40, .height = 30, .components = 3, .across = 1, .down = 1, .detail = 4};
+    bytes jpeg = {0};
+    jpeg.data = make_jpeg(&plan, 1U, &jpeg.size);
+    const size_t frame = find_marker(jpeg, 0xC0U);
+    const struct {
+        size_t at;
+        uint8_t value;
+        titellus_jpeg_status status;
+    } changes[] = {
+        {0, 0x89U, TITELLUS_JPEG_NOT_JPEG},
+        {frame + 1U, 0xC9U, TITELLUS_JPEG_UNSUPPORTED}, /* arithmetic codes */
+        {frame + 1U, 0xC3U, TITELLUS_JPEG_UNSUPPORTED}, /* lossless */
+        {frame + 4U, 12U, TITELLUS_JPEG_UNSUPPORTED}, /* bits */
+        {frame + 9U, 4U, TITELLUS_JPEG_UNSUPPORTED}, /* components */
+        {frame + 11U, 0x41U, TITELLUS_JPEG_UNSUPPORTED}, /* sampling */
+        {frame + 14U, 0x21U, TITELLUS_JPEG_UNSUPPORTED}, /* more chroma than luma */
+        {frame + 7U, 0xFFU, TITELLUS_JPEG_CUT_OFF}, /* width */
+        {frame + 12U, 3U, TITELLUS_JPEG_DAMAGED}, /* a table that is missing */
+    };
+    CHECK(try_write(jpeg) == TITELLUS_JPEG_OK);
+    for (uint32_t i = 0; i < sizeof changes / sizeof *changes; ++i) {
+        const uint8_t before = jpeg.data[changes[i].at];
+        jpeg.data[changes[i].at] = changes[i].value;
+        CHECK(try_write(jpeg) == changes[i].status);
+        jpeg.data[changes[i].at] = before;
+    }
+    CHECK(try_restore(jpeg) == TITELLUS_JPEG_NOT_JXL);
+    CHECK(try_restore((bytes){.data = (uint8_t[]){0xFFU, 0x0AU, 0U, 0U, 0U, 0U, 0U, 0U}, .size = 8U}) !=
+          TITELLUS_JPEG_OK);
+    free(jpeg.data);
+}
+
+/* A file whose last scan sends the first component again. */
+static void check_repeated_scan(void) {
+    const jpeg_plan plan = {
+        .width = 20, .height = 9, .components = 3, .across = 1, .down = 1, .scans = MADE_SCAN_FOR_EACH, .detail = 2};
+    bytes jpeg = {0};
+    jpeg.data = make_jpeg(&plan, 3U, &jpeg.size);
+    size_t last = jpeg.size - 2U;
+    while (jpeg.data[last] != 0xFFU || jpeg.data[last + 1U] != 0xDAU) {
+        last -= 1U;
+    }
+    CHECK(jpeg.data[last + 5U] == 3U && try_write(jpeg) == TITELLUS_JPEG_OK);
+    jpeg.data[last + 5U] = 1U;
+    CHECK(try_write(jpeg) == TITELLUS_JPEG_UNSUPPORTED);
+    free(jpeg.data);
+}
+
+/* Files of other tools: two JPEG XL files of cjxl, and a text that the usual tool for Brotli packed. */
+static void check_others(void) {
+    for (uint32_t i = 0; i < TINY_JPEG_FILES; ++i) {
+        const jpeg_plan plan = tiny_jpeg_plans[i];
+        bytes want = {0};
+        want.data = make_jpeg(&plan, i + 1U, &want.size);
+        bytes got = {0};
+        CHECK(titellus_jpeg_restore(tiny_jpeg_files[i].data, tiny_jpeg_files[i].size, NULL, &got.data, &got.size) ==
+              TITELLUS_JPEG_OK);
+        CHECK(is_same(want, got));
+        titellus_jpeg_free(got.data);
+        free(want.data);
+    }
+    tit_guard guard;
+    tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+    tit_guard_start(&guard, UINT64_MAX);
+    bytes got = {0};
+    CHECK(tij_brotli_read(&guard, packed_text, sizeof packed_text, sizeof plain_text, &got.data, &got.size) ==
+          TITELLUS_OK);
+    CHECK(got.size == sizeof plain_text - 1U && memcmp(got.data, plain_text, got.size) == 0);
+    tit_guard_free(&guard, got.data);
+    CHECK(tij_brotli_read(&guard, packed_text, sizeof packed_text, sizeof plain_text - 2U, &got.data, &got.size) !=
+          TITELLUS_OK);
+}
+
+/* Bytes that repeat in many ways are packed and unpacked. */
+static void check_packing(void) {
+    enum { MOST = 70000, KINDS = 6 };
+    static const size_t sizes[] = {0, 1, 2, 3, 5, 100, 4000, MOST};
+    uint8_t *data = malloc(MOST);
+    CHECK(data != NULL);
+    uint32_t random = 77U;
+    for (uint32_t kind = 0; kind < KINDS; ++kind) {
+        for (uint32_t i = 0; i < MOST; ++i) {
+            const uint32_t r = next(&random);
+            const uint32_t back = 1U + r / 64U % ((i < 20000U) ? i + 1U : 20000U);
+            data[i] = (uint8_t)((kind == 0U)                  ? 7U
+                                : (kind == 1U)                ? r
+                                : (kind == 2U)                ? r % 3U
+                                : (kind == 3U)                ? i / 100U
+                                : (r % 32U != 0U && i > 300U) ? data[i - ((kind == 4U)  ? 300U
+                                                                          : (back < 4U) ? 1U
+                                                                                        : 299U)]
+                                                              : r);
+        }
+        for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+            tit_bits packed = {0};
+            CHECK(tij_brotli_write(data, sizes[i], &packed));
+            CHECK(packed.len <= sizes[i] + 8U);
+            tit_guard guard;
+            tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+            tit_guard_start(&guard, UINT64_MAX);
+            bytes got = {0};
+            const bytes exact = copy_part((bytes){.data = packed.data, .size = packed.len}, packed.len);
+            CHECK(tij_brotli_read(&guard, exact.data, exact.size, sizes[i], &got.data, &got.size) == TITELLUS_OK);
+            CHECK(got.size == sizes[i] && (got.size == 0U || memcmp(got.data, data, got.size) == 0));
+            tit_guard_free(&guard, got.data);
+            free(exact.data);
+            tit_drop(packed.data);
+        }
+    }
+    free(data);
+}
+
+int main(int count, char **arguments) {
+    if (count > 2) {
+        const uint32_t first = (uint32_t)strtoul(arguments[1], NULL, 10);
+        const uint32_t plans = (uint32_t)strtoul(arguments[2], NULL, 10);
+        for (uint32_t i = 0; i < plans; ++i) {
+            check_plan(first + i, true);
+        }
+        return 0;
+    }
+    check_packing();
+    check_refusals();
+    check_repeated_scan();
+    check_others();
+    for (uint32_t i = 0; i < PLANS; ++i) {
+        check_plan(i, i % 4U == 0U);
+    }
+    return 0;
+}

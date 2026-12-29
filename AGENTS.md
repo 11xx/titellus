@@ -1,6 +1,6 @@
 # titellus
 
-Public-domain C11 library that writes and reads lossless JPEG XL, with no dependencies beyond libc and threads. `convert/` is a second library that hands such files to other programs. titellus itself knows nothing of it.
+Public-domain C11 library that writes and reads lossless JPEG XL, with no dependencies beyond libc and threads. `convert/` is a second library that hands such files to other programs, and `jpeg/` a third that turns JPEG files into JPEG XL and back. titellus itself knows nothing of them.
 
 ## Rules that are easy to miss
 
