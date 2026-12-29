@@ -189,7 +189,7 @@ typedef struct mix {
 static bool put_mix(const mix *m) {
     uint32_t outside = 0;
     for (uint32_t y = 0; y < m->height; ++y) {
-        const uint8_t *low = m->low + 2U * y * m->high;
+        const uint8_t *low = m->low + (size_t)2U * y * m->high;
         const uint8_t *high = low + m->high;
         uint8_t *to = m->to + (ptrdiff_t)y * m->to_stride;
         for (uint32_t i = 0; i < m->count; ++i) {
@@ -235,7 +235,7 @@ TIT_AVX2 static inline __attribute__((always_inline)) bool put_mix_with(const mi
         _mm256_and_si256(all, _mm256_loadu_si256((const __m256i *)(const void *)(ends + STEP - m->count % STEP)));
     __m256i outside = _mm256_setzero_si256();
     for (uint32_t y = 0; y < m->height; ++y) {
-        const uint8_t *low = m->low + 2U * y * m->high;
+        const uint8_t *low = m->low + (size_t)2U * y * m->high;
         const uint8_t *high = low + m->high;
         uint8_t *to = m->to + (ptrdiff_t)y * m->to_stride;
         for (uint32_t i = 0; i < whole; i += STEP) {

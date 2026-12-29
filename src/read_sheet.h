@@ -21,7 +21,7 @@ static inline size_t tit_ink_stride(const tit_read_frame *sheet) {
 
 /* The low bytes of a pixel. */
 static inline uint8_t *tit_ink_at(const tit_read_frame *sheet, uint32_t left, uint32_t top) {
-    return sheet->ink + 2U * top * tit_ink_stride(sheet) + (size_t)left * sheet->ink_bytes;
+    return sheet->ink + (size_t)2U * top * tit_ink_stride(sheet) + (size_t)left * sheet->ink_bytes;
 }
 
 /*
