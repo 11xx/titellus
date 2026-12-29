@@ -2,7 +2,7 @@
 CC ?= cc
 CFLAGS ?= -O3 -g
 OUT ?= build
-PREFIX ?= /usr/local
+PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 LIBDIR ?= $(PREFIX)/lib
 INCLUDEDIR ?= $(PREFIX)/include

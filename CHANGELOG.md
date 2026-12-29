@@ -2,6 +2,10 @@
 
 titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two numbers together are the major version: one of them grows when a program that uses the library may have to be changed. The third grows when something is added, and a fourth may follow for repairs alone. There is no stable ABI yet, so programs have to be built again for each version.
 
+## Unreleased
+
+- `make install` and `make install-tool` go into `~/.local` when `PREFIX` is not set. It was `/usr/local`.
+
 ## 0.1.0
 
 - Writes 8-bit pictures, with or without alpha and with red or blue first, as lossless JPEG XL with one default setting: from memory or from a source of rows, to memory or to a sink. Pages of any length take little memory, and are written on many threads. Words and letters that repeat are stored once, those of terminals and editors cell by cell; drawings and photographs on a page are found and written each in their own way.
