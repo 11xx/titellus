@@ -25,6 +25,12 @@ typedef struct tit_maps {
 /* Fills the ground of the rows from first to before last; the other maps are complete. The lines are lent. */
 void tit_find_ground(const tit_maps *maps, uint32_t first, uint32_t last, uint64_t *scratch);
 
+/*
+ * Whether a picture is made of rules and little else, as an empty table is: its rows are of very few kinds, and none
+ * changes often. Words cut from it would cost more than its steps. Needs the maps of likeness.
+ */
+bool tit_is_ruled(const tit_maps *maps, uint32_t width);
+
 /* The words of scratch memory for a band of this many rows. */
 size_t tit_ground_scratch(const tit_maps *maps, uint32_t rows);
 

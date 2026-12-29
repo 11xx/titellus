@@ -157,6 +157,28 @@ static void check_padding(void) {
     titellus_free(file);
 }
 
+/* An empty table of small cells, clear at its borders. Its rules are one drawing, not hundreds of words. */
+static void check_table(void) {
+    enum { WIDTH = 1000, HEIGHT = 700, ACROSS = 31, DOWN = 17, HEAD = 3 * DOWN, FADE = 16, ENOUGH = 4000 };
+    static uint8_t rgba[HEIGHT][WIDTH][4];
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+            const uint8_t shade = (x % ACROSS == 0U || y % DOWN == 0U) ? 192U : (y < HEAD) ? 230U : 255U;
+            const uint32_t edge = (x < WIDTH - 1U - x) ? x : WIDTH - 1U - x;
+            const uint8_t pixel[4] = {shade, shade, shade, (edge < FADE) ? (uint8_t)(edge * 16U) : 255U};
+            memcpy(rgba[y][x], pixel, sizeof pixel);
+        }
+    }
+    const titellus_picture page = {
+        .pixels = rgba[0][0], .stride = sizeof rgba[0], .width = WIDTH, .height = HEIGHT, .layout = TITELLUS_RGBA};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    CHECK(size < ENOUGH);
+    check_file(&page, file, size, 2U);
+    titellus_free(file);
+}
+
 /*
  * Columns of single pixels that go down in step, so close together that the boxes of the words cover each pixel many
  * times. Such a picture is written in one piece.
@@ -331,6 +353,7 @@ int main(void) {
     check_equal_hashes();
     check_highest_state();
     check_padding();
+    check_table();
     check_tangle();
     check_many_colours(33000U);
     check_many_colours(66000U);

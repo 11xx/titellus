@@ -1,6 +1,7 @@
 #include <float.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "alpha.h"
 #include "drawing.h"
@@ -41,6 +42,7 @@ typedef struct writer {
     tit_words words;
     tit_matches matches;
     tit_bits front; /* the header of the file */
+    bool is_ruled; /* and all of it ground */
     _Atomic bool failed;
 } writer;
 
@@ -91,6 +93,11 @@ static bool prepare(writer *w) {
         w->bands[i].rows = (height - i * BAND_ROWS < BAND_ROWS) ? height - i * BAND_ROWS : BAND_ROWS;
     }
     tit_pool_run(w->pool, w->band_count, scan_band, w);
+    w->is_ruled = tit_is_ruled(&w->maps, w->view.width);
+    if (w->is_ruled) {
+        memset(w->maps.ground, UINT8_MAX, size);
+        return true;
+    }
     tit_pool_run(w->pool, w->band_count, ground_band, w);
     const bool ok = !atomic_load(&w->failed) && tit_find_regions(&w->regions, w->pool, &w->maps, w->view.width) &&
                     tit_sort_regions(&w->regions, w->pool, &w->view);
@@ -252,7 +259,9 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     ok = ok && tit_put_file_header(&w->front, w->view.width, w->view.height, has_alpha, &p.sheets) &&
          tit_add_bits(file, &w->front) && tit_add_parts(file, p.sheets.parts, p.sheets.count) &&
          tit_add_indexed(file, &p.layer, (w->matches.place_count > 0U) ? &p.patches : NULL);
-    if (ok && has_alpha && is_like_icon(w, tit_file_size(file))) {
+    const size_t size = ok ? tit_file_size(file) : 0U;
+    const bool is_table = w->is_ruled && tit_file_size(&p.sheets) < size / 2U; /* its rules cost more than alpha */
+    if (ok && has_alpha && !is_table && is_like_icon(w, size)) {
         tit_file whole = {0};
         ok = put_whole(w, &whole, NULL, true);
         *file = (ok && tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;

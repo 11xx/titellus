@@ -2,6 +2,12 @@
 
 #include <string.h>
 
+enum {
+    ROW_KINDS = 8, /* of a ruled picture, besides rows like the one above; a line of text has more */
+    RULED_WIDTH = 64, /* at least; narrower rows are all alike */
+    RULE_ROOM = 8, /* pixels from one change to the next in such a row, on average */
+};
+
 /* Spreads the set pixels of a row over all that are connected with them by equal neighbours. */
 static void fill_row(uint64_t *row, const uint64_t *like_left, size_t words) {
     uint64_t carry = 0;
@@ -55,6 +61,47 @@ static void seed_rows(const tit_maps *maps, uint32_t first, uint32_t last, uint6
             }
         }
     }
+}
+
+/* Whether a row is like the one above it, and how often its colour changes. */
+static bool look_at_row(const tit_maps *maps, uint32_t y, uint32_t *changes) {
+    uint64_t all = ~UINT64_C(0);
+    *changes = 0;
+    for (size_t i = y * maps->words; i < (y + (size_t)1U) * maps->words; ++i) {
+        all &= maps->like_up[i];
+        *changes += (uint32_t)__builtin_popcountll(~maps->like_left[i]);
+    }
+    return all == ~UINT64_C(0);
+}
+
+static bool is_same_kind(const tit_maps *maps, uint32_t a, uint32_t b) {
+    const size_t size = maps->words * sizeof(uint64_t);
+    return memcmp(maps->like_up + a * maps->words, maps->like_up + b * maps->words, size) == 0 &&
+           memcmp(maps->like_left + a * maps->words, maps->like_left + b * maps->words, size) == 0;
+}
+
+bool tit_is_ruled(const tit_maps *maps, uint32_t width) {
+    uint32_t kinds[ROW_KINDS];
+    uint32_t count = 0;
+    if (width < RULED_WIDTH) {
+        return false;
+    }
+    for (uint32_t y = 0; y < maps->height; ++y) {
+        uint32_t changes = 0;
+        if (look_at_row(maps, y, &changes)) {
+            continue;
+        }
+        uint32_t i = 0;
+        while (i < count && !is_same_kind(maps, kinds[i], y)) {
+            ++i;
+        }
+        if (i == ROW_KINDS || changes > width / RULE_ROOM + 1U) {
+            return false;
+        }
+        kinds[i] = y;
+        count += (i == count) ? 1U : 0U;
+    }
+    return true;
 }
 
 size_t tit_ground_scratch(const tit_maps *maps, uint32_t rows) {
