@@ -73,10 +73,6 @@ bool tit_make_dictionary(tit_dictionary *d, tit_pool *pool, const tit_words *wor
 void tit_free_dictionary(tit_dictionary *d);
 
 /* What the search for matches on the sheet needs too. */
-uint32_t tit_slot(uint64_t key, uint32_t shift);
-
-/* The shift that makes slots of keys: at least as many as there will be entries, but no more than 1 << 24. */
-uint32_t tit_slot_shift(size_t entries);
 const tit_column *tit_glyph_columns(const tit_words *words, const tit_glyph *g);
 
 /* Whether boxes of the same size hold the same cells. */

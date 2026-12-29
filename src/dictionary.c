@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "memory.h"
+#include "slots.h"
 
 enum {
     MAX_GAP = 12, /* from one column with ink to the next in a piece, at most */
@@ -14,18 +15,6 @@ typedef struct planner {
     size_t closed_capacity;
     size_t open_capacity;
 } planner;
-
-uint32_t tit_slot(uint64_t key, uint32_t shift) {
-    return (uint32_t)((key * UINT64_C(0x9E3779B97F4A7C15)) >> shift);
-}
-
-uint32_t tit_slot_shift(size_t entries) {
-    uint32_t bits = 8;
-    while (bits < 24U && ((size_t)1 << bits) < entries) {
-        bits += 1U;
-    }
-    return 64U - bits;
-}
 
 const tit_column *tit_glyph_columns(const tit_words *words, const tit_glyph *g) {
     return words->columns + words->words[g->word].columns + g->x;

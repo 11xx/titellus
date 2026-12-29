@@ -5,6 +5,7 @@
 
 #include "dictionary.h"
 #include "memory.h"
+#include "slots.h"
 
 struct tit_matcher {
     tit_dictionary d;
