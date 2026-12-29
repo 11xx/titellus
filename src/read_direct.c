@@ -119,20 +119,6 @@ TIT_AVX2 static inline __m128i close_up(__m128i pixels) {
     return _mm_shuffle_epi8(pixels, _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1));
 }
 
-TIT_AVX2 static inline __m128i spread_out(__m128i bytes) {
-    return _mm_shuffle_epi8(bytes, _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1));
-}
-
-/* Four pixels of 3 or 4 bytes, and nothing behind them. */
-TIT_AVX2 static inline __m128i load_pixels(const uint8_t *from, uint32_t bytes) {
-    if (bytes == 4U) {
-        return _mm_loadu_si128((const __m128i *)(const void *)from);
-    }
-    int32_t last;
-    memcpy(&last, from + 8U, sizeof last);
-    return spread_out(_mm_insert_epi32(_mm_loadl_epi64((const __m128i *)(const void *)from), last, 2));
-}
-
 TIT_AVX2 static inline void store_pixels(uint8_t *to, uint32_t bytes, __m128i pixels) {
     if (bytes == 4U) {
         _mm_storeu_si128((__m128i *)(void *)to, pixels);
