@@ -1,3 +1,4 @@
+/* The static dictionary and the transforms of Brotli, as RFC 7932 lists them in its appendices A and B. */
 #include "brotli_words.h"
 
 #include <string.h>
