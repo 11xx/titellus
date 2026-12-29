@@ -5,8 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "titellus.h"
+
 /*
- * Finds what a frame of a recording has in common with an earlier one, at the same place or moved up or down, as a few
+ * Finds what a frame of a recording has in common with an earlier one, at the same place or moved, as a few
  * rectangles. Pictures are rows of pixels of four bytes without gaps, whose fourth byte is always the same.
  */
 enum {
@@ -44,10 +46,23 @@ void tit_move_finder_advance(tit_move_finder *finder);
 /* Replaces moves. False when memory runs out. */
 bool tit_find_moves(tit_move_finder *finder, const uint32_t *now, const uint32_t *before, tit_moves *moves);
 
-/* Copies the pixels that no move covers, and gives all others one colour that is common among these. */
-void tit_mask_moves(const uint32_t *now, uint32_t width, uint32_t height, const tit_moves *moves, uint32_t *masked);
+/*
+ * Copies the pixels in a part of the picture that no move covers, and gives all others there one colour that is common
+ * among these.
+ */
+void tit_mask_moves(const uint32_t *now, uint32_t width, titellus_rectangle part, const tit_moves *moves,
+                    uint32_t *masked);
 
-/* The pixels that no move covers, about. */
-uint64_t tit_uncovered(const tit_move_finder *finder);
+/* The pixels that no move covers, about, and stretches of rows that hold them all. */
+enum {
+    TIT_MOST_GAPS = 16,
+};
+typedef struct tit_gaps {
+    uint64_t area;
+    titellus_rectangle items[TIT_MOST_GAPS];
+    uint32_t count;
+} tit_gaps;
+
+const tit_gaps *tit_move_gaps(const tit_move_finder *finder);
 
 #endif

@@ -68,6 +68,49 @@ static titellus_status read_patches(still *s) {
     return last->has_patches ? tit_patches_read(&s->guard, &s->rest, last, slots, 0U, &s->patches) : TITELLUS_OK;
 }
 
+/* By the box that is cut out, and then by the place from top to bottom. */
+static int compare_moves(const void *a, const void *b) {
+    const tit_move *m = a;
+    const tit_move *n = b;
+    const uint32_t x[6] = {m->from_y, m->from_x, m->width, m->height, m->y, m->x};
+    const uint32_t y[6] = {n->from_y, n->from_x, n->width, n->height, n->y, n->x};
+    for (uint32_t i = 0; i < 6U; ++i) {
+        if (x[i] != y[i]) {
+            return (x[i] < y[i]) ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+/* Adds the moves, those of the same box together. Returns how many boxes there are then. */
+static uint32_t add_moves(const tit_reframing *how, tit_listed_box *boxes, uint32_t box_count, tit_listed_place *places,
+                          uint32_t place_count) {
+    const uint32_t left = how->showing.is_placed ? how->showing.left : 0U;
+    const uint32_t top = how->showing.is_placed ? how->showing.top : 0U;
+    qsort(how->moves->items, how->moves->count, sizeof *how->moves->items, compare_moves);
+    for (uint32_t i = 0; i < how->moves->count; ++i) {
+        const tit_move *m = &how->moves->items[i];
+        const tit_move *last = (i > 0U) ? m - 1 : NULL;
+        places[place_count + i] = (tit_listed_place){.x = m->x - left, .y = m->y - top};
+        if (last != NULL && last->from_x == m->from_x && last->from_y == m->from_y && last->width == m->width &&
+            last->height == m->height) {
+            boxes[box_count - 1U].count += 1U;
+            continue;
+        }
+        boxes[box_count++] = (tit_listed_box){
+            .slot = how->moves_slot,
+            .x = m->from_x,
+            .y = m->from_y,
+            .width = m->width,
+            .height = m->height,
+            .first = place_count + i,
+            .count = 1U,
+            .replaces = true,
+        };
+    }
+    return box_count;
+}
+
 /* Lists the patches that there are, with new slots, and then the moves. */
 static bool put_list(const still *s, const tit_reframing *how, tit_bits *out) {
     const uint32_t moved = (how->moves != NULL) ? how->moves->count : 0U;
@@ -91,21 +134,11 @@ static bool put_list(const still *s, const tit_reframing *how, tit_bits *out) {
             boxes[i].count += 1U;
         }
     }
-    for (uint32_t i = 0; ok && i < moved; ++i) {
-        const tit_move *m = &how->moves->items[i];
-        places[p->count + i] = (tit_listed_place){.x = m->x, .y = m->y};
-        boxes[p->source_count + i] = (tit_listed_box){
-            .slot = how->moves_slot,
-            .x = m->from_x,
-            .y = m->from_y,
-            .width = m->width,
-            .height = m->height,
-            .first = p->count + i,
-            .count = 1U,
-            .replaces = true,
-        };
+    uint32_t count = p->source_count;
+    if (ok && moved > 0U) {
+        count = add_moves(how, boxes, count, places, p->count);
     }
-    ok = ok && tit_put_listed(out, boxes, p->source_count + moved, places);
+    ok = ok && tit_put_listed(out, boxes, count, places);
     free(boxes);
     free(places);
     return ok;

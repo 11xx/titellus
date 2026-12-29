@@ -9,6 +9,7 @@
 #include "memory.h"
 #include "record_boxes.h"
 #include "record_frame.h"
+#include "record_glyphs.h"
 #include "record_moves.h"
 #include "whole.h"
 
@@ -25,6 +26,7 @@ enum {
     DEFAULT_SECONDS = 10, /* between full frames */
     MOVE_AREA = 1 << 14, /* pixels that have changed, from which on it is worth looking for moves */
     SMALL_PIXELS = 1 << 16, /* below which one thread is as fast as many */
+    TRIED_PIXELS = 1 << 14, /* up to which every way to write a picture is tried */
     PIXEL_BYTES = 4,
     MOST_BYTES = 64, /* for each pixel, that any one array may take */
 };
@@ -39,6 +41,7 @@ struct titellus_recorder {
     uint32_t *saved; /* what the players have in SAVED_SLOT, which may be the same */
     bool is_shown_kept; /* the players have it in SHOWN_SLOT */
     tit_move_finder *finder;
+    tit_glyph_book *book;
     tit_moves moves;
     tit_bits out; /* on its way to the sink */
     tit_waiting_frame waiting; /* the frame before */
@@ -77,13 +80,14 @@ titellus_status titellus_recorder_open(const titellus_recording *recording, cons
         ok = ok && r->pictures[i] != NULL;
     }
     r->finder = tit_move_finder_open(width, height);
+    r->book = tit_glyph_book_open(width, height);
     const tit_recording_header header = {
         .width = width,
         .height = height,
         .ticks_per_second = recording->ticks_per_second,
         .loops = recording->loops,
     };
-    if (!ok || r->finder == NULL || !tit_put_recording_header(&r->out, &header)) {
+    if (!ok || r->finder == NULL || r->book == NULL || !tit_put_recording_header(&r->out, &header)) {
         titellus_recorder_close(r);
         return TITELLUS_NO_MEMORY;
     }
@@ -99,6 +103,7 @@ void titellus_recorder_close(titellus_recorder *r) {
         free(r->pictures[i]);
     }
     tit_move_finder_close(r->finder);
+    tit_glyph_book_close(r->book);
     tit_drop(r->moves.items);
     tit_drop(r->out.data);
     tit_drop(r->waiting.body.data);
@@ -114,9 +119,12 @@ static uint32_t *free_picture(const titellus_recorder *r, const uint32_t *other)
     return r->pictures[i];
 }
 
-/* A still picture that is coded as a photograph, whatever it is, and so has neither sheets nor a palette. */
-static titellus_status write_photo(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
-                                   size_t *size) {
+static const float surely_photo = FLT_MAX; /* so it has neither sheets nor a palette, whatever it is */
+static const float maybe_photo = 1.0F; /* and is tried as a drawing too */
+
+/* A still picture in a single frame. */
+static titellus_status write_whole(const titellus_picture *picture, const titellus_options *options, float map_cost,
+                                   uint8_t **file, size_t *size) {
     tit_pool *pool = tit_pool_open((options->threads == 0U) ? 1U : options->threads, 1U, NULL);
     if (pool == NULL) {
         return TITELLUS_NO_MEMORY;
@@ -133,7 +141,7 @@ static titellus_status write_photo(const titellus_picture *picture, const titell
         .is_swapped = tit_layout_is_swapped(picture->layout),
         .format = &format,
     };
-    const tit_region all = {.width = view.width, .height = view.height, .map_cost = FLT_MAX};
+    const tit_region all = {.width = view.width, .height = view.height, .map_cost = map_cost};
     tit_file parts = {0};
     size_t joined_size = 0;
     uint8_t *joined = NULL;
@@ -161,22 +169,32 @@ static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, 
         .height = part.height,
         .layout = r->layout,
     };
+    const uint64_t area = (uint64_t)part.width * part.height;
     titellus_options options = r->options;
-    options.threads = ((uint64_t)part.width * part.height < SMALL_PIXELS) ? 1U : options.threads;
+    options.threads = (area < SMALL_PIXELS) ? 1U : options.threads;
     uint8_t *file = NULL;
     size_t size = 0;
-    bool fits = false;
     titellus_status status = titellus_write(&picture, &options, &file, &size);
-    if (status == TITELLUS_OK) {
-        status = tit_reframe(file, size, how, &r->out, &r->waiting, &fits);
-        titellus_free(file);
-    }
-    if (status == TITELLUS_OK && !fits) {
-        status = write_photo(&picture, &options, &file, &size);
-        if (status == TITELLUS_OK) {
-            status = tit_reframe(file, size, how, &r->out, &r->waiting, &fits);
+    if (status == TITELLUS_OK && area <= TRIED_PIXELS) {
+        uint8_t *other = NULL;
+        size_t other_size = 0;
+        status = write_whole(&picture, &options, maybe_photo, &other, &other_size);
+        if (status == TITELLUS_OK && other_size < size) {
             titellus_free(file);
+            file = other;
+            size = other_size;
+        } else {
+            titellus_free(other);
         }
+    }
+    bool fits = false;
+    status = (status == TITELLUS_OK) ? tit_reframe(file, size, how, &r->out, &r->waiting, &fits) : status;
+    titellus_free(file);
+    if (status == TITELLUS_OK && !fits) {
+        file = NULL;
+        status = write_whole(&picture, &options, surely_photo, &file, &size);
+        status = (status == TITELLUS_OK) ? tit_reframe(file, size, how, &r->out, &r->waiting, &fits) : status;
+        titellus_free(file);
     }
     return status;
 }
@@ -191,6 +209,7 @@ static titellus_status code_full(titellus_recorder *r, uint32_t *now) {
         .sheet_slots = SAVED_SLOT,
     };
     tit_move_finder_forget(r->finder);
+    tit_glyph_book_forget(r->book);
     r->saved = now;
     r->is_shown_kept = false;
     r->since_full = 0;
@@ -205,9 +224,15 @@ static titellus_status code_moved(titellus_recorder *r, uint32_t *now, bool is_s
         .moves_slot = SAVED_SLOT,
         .sheet_slots = SAVED_SLOT,
     };
+    const tit_gaps *gaps = tit_move_gaps(r->finder);
+    const uint32_t moved = r->moves.count;
+    if (!tit_find_glyphs(r->book, now, r->saved, gaps->items, gaps->count, whole(r), &r->moves)) {
+        return TITELLUS_NO_MEMORY;
+    }
     uint32_t *masked = free_picture(r, now);
-    tit_mask_moves(now, r->recording.width, r->recording.height, &r->moves, masked);
+    tit_mask_moves(now, r->recording.width, whole(r), &r->moves, masked);
     if (is_saved) {
+        tit_glyph_book_advance(r->book, &r->moves, moved);
         tit_move_finder_advance(r->finder);
         r->saved = now;
     }
@@ -217,6 +242,7 @@ static titellus_status code_moved(titellus_recorder *r, uint32_t *now, bool is_s
 
 /* One frame for each box; all but the last are shown for no time, and so together with it. */
 static titellus_status code_placed(titellus_recorder *r, const uint32_t *now, const tit_boxes *boxes) {
+    uint32_t *masked = free_picture(r, now);
     titellus_status status = TITELLUS_OK;
     for (uint32_t i = 0; i < boxes->count && status == TITELLUS_OK; ++i) {
         const tit_reframing how = {
@@ -225,9 +251,20 @@ static titellus_status code_placed(titellus_recorder *r, const uint32_t *now, co
                         .top = boxes->items[i].top,
                         .below = SHOWN_SLOT,
                         .slot = SHOWN_SLOT},
+            .moves = &r->moves,
+            .moves_slot = SAVED_SLOT,
             .sheet_slots = SHOWN_SLOT,
         };
-        status = code_frame(r, now, boxes->items[i], &how);
+        r->moves.count = 0;
+        if (!tit_find_glyphs(r->book, now, r->saved, &boxes->items[i], 1U, boxes->items[i], &r->moves)) {
+            return TITELLUS_NO_MEMORY;
+        }
+        const uint32_t *pixels = now;
+        if (r->moves.count > 0U) {
+            tit_mask_moves(now, r->recording.width, boxes->items[i], &r->moves, masked);
+            pixels = masked;
+        }
+        status = code_frame(r, pixels, boxes->items[i], &how);
         if (status == TITELLUS_OK && i + 1U < boxes->count && !tit_put_waiting(&r->out, &r->waiting)) {
             status = TITELLUS_NO_MEMORY;
         }
@@ -245,7 +282,7 @@ static titellus_status code_change(titellus_recorder *r, uint32_t *now, const ti
         if (!tit_find_moves(r->finder, now, r->saved, &r->moves)) {
             return TITELLUS_NO_MEMORY;
         }
-        const uint64_t left = tit_uncovered(r->finder);
+        const uint64_t left = tit_move_gaps(r->finder)->area;
         if (r->is_shown_kept ? left < area / 2U : left < all / 4U * 3U) {
             return code_moved(r, now, r->moves.shifted >= area / 8U && r->moves.shifted > 0U);
         }

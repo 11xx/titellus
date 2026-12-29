@@ -16,7 +16,8 @@ typedef struct tit_waiting_frame {
 /* How a still picture becomes a frame. */
 typedef struct tit_reframing {
     tit_showing showing;
-    const tit_moves *moves; /* cut from the picture in moves_slot, or null */
+    tit_moves
+        *moves; /* cut from the picture in moves_slot, or null; they are sorted, and stand for places on the picture */
     uint32_t moves_slot;
     uint32_t sheet_slots; /* the first so many slots are free for sheets */
 } tit_reframing;
