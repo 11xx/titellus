@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "cpu.h"
+
 enum {
     ROW_KINDS = 8, /* of a ruled picture, besides rows like the one above; a line of text has more */
     RULED_WIDTH = 64, /* at least; narrower rows are all alike */
@@ -9,9 +11,13 @@ enum {
 };
 
 /* Spreads the set pixels of a row over all that are connected with them by equal neighbours. */
-static void fill_row(uint64_t *row, const uint64_t *like_left, size_t words) {
+static inline __attribute__((always_inline)) void fill_row(uint64_t *row, const uint64_t *like_left, size_t words) {
     uint64_t carry = 0;
     for (size_t i = 0; i < words; ++i) {
+        if (row[i] == ~UINT64_C(0) || (row[i] | carry) == 0U) { /* nothing to add */
+            carry = row[i] >> 63U;
+            continue;
+        }
         const uint64_t links = like_left[i];
         const uint64_t seeds = (row[i] << 1U | carry) & links;
         /* Adding a seed turns over every link from it to the end of its run. */
@@ -25,7 +31,7 @@ static void fill_row(uint64_t *row, const uint64_t *like_left, size_t words) {
         uint64_t links = like_left[i] >> 1U | next_links << 63U;
         uint64_t set = row[i] | ((next_row & next_links & 1U) << 63U);
         next_links = like_left[i];
-        if (set != 0U && set != ~UINT64_C(0)) {
+        if ((links & set >> 1U & ~set) != 0U) {
             for (uint32_t step = 1; step < 64U; step *= 2U) {
                 set |= links & set >> step;
                 links &= links >> step;
@@ -37,7 +43,8 @@ static void fill_row(uint64_t *row, const uint64_t *like_left, size_t words) {
 }
 
 /* Marks the runs that fill whole blocks. */
-static void seed_rows(const tit_maps *maps, uint32_t first, uint32_t last, uint64_t *rows) {
+static inline __attribute__((always_inline)) void seed_rows(const tit_maps *maps, uint32_t first, uint32_t last,
+                                                            uint64_t *rows) {
     const size_t words = maps->words;
     for (uint32_t y = first; y < last; ++y) {
         const uint64_t *links = maps->like_left + y * words;
@@ -111,7 +118,8 @@ size_t tit_ground_scratch(const tit_maps *maps, uint32_t rows) {
     return maps->words * (rows + 2U * (size_t)TIT_GROUND_REACH);
 }
 
-void tit_find_ground(const tit_maps *maps, uint32_t first, uint32_t last, uint64_t *scratch) {
+static inline __attribute__((always_inline)) void find_ground(const tit_maps *maps, uint32_t first, uint32_t last,
+                                                              uint64_t *scratch) {
     const size_t words = maps->words;
     const uint32_t from = (first > TIT_GROUND_REACH) ? first - TIT_GROUND_REACH : 0U;
     const uint32_t to = (maps->height - last > TIT_GROUND_REACH) ? last + TIT_GROUND_REACH : maps->height;
@@ -137,4 +145,21 @@ void tit_find_ground(const tit_maps *maps, uint32_t first, uint32_t last, uint64
         }
     }
     memcpy(maps->ground + first * words, scratch + (first - from) * words, (last - first) * words * sizeof *scratch);
+}
+
+#if TIT_X86
+/* The same with longer vectors. */
+TIT_AVX2 static void find_ground_avx2(const tit_maps *maps, uint32_t first, uint32_t last, uint64_t *scratch) {
+    find_ground(maps, first, last, scratch);
+}
+#endif
+
+void tit_find_ground(const tit_maps *maps, uint32_t first, uint32_t last, uint64_t *scratch) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        find_ground_avx2(maps, first, last, scratch);
+        return;
+    }
+#endif
+    find_ground(maps, first, last, scratch);
 }
