@@ -25,6 +25,8 @@ typedef struct row_reader {
     const tit_regions *regions;
     region_span *spans; /* where this row crosses regions, from left to right */
     uint32_t span_count;
+    uint32_t span; /* the first that does not end before the marks still to come */
+    uint32_t spans_end; /* the row where other regions are crossed */
 } row_reader;
 
 /* How many pixels up to 64 before or behind this one are like it. */
@@ -111,8 +113,8 @@ static void add_mark(row_reader *r, uint32_t x, uint32_t end, uint32_t region) {
 
 /* Adds a stretch without ground, cut where it goes into a region or out of one. */
 static void add_marks(row_reader *r, uint32_t x, uint32_t end) {
-    for (uint32_t i = 0; i < r->span_count && r->spans[i].x < end; ++i) {
-        const region_span span = r->spans[i];
+    for (; r->span < r->span_count && r->spans[r->span].x < end; ++r->span) {
+        const region_span span = r->spans[r->span];
         if (span.end <= x) {
             continue;
         }
@@ -128,9 +130,18 @@ static void add_marks(row_reader *r, uint32_t x, uint32_t end) {
 }
 
 static void find_spans(row_reader *r) {
+    r->span = 0;
+    if (r->y < r->spans_end) {
+        return;
+    }
     r->span_count = 0;
+    r->spans_end = r->view->height;
     for (uint32_t i = 0; i < r->regions->count; ++i) {
         const tit_region *from = &r->regions->items[i];
+        const uint32_t change = (r->y < from->y) ? from->y : from->y + from->height;
+        if (r->y < change && change < r->spans_end) {
+            r->spans_end = change;
+        }
         if (r->y < from->y || r->y >= from->y + from->height) {
             continue;
         }
