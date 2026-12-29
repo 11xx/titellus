@@ -154,6 +154,16 @@ So what programs draw is often smaller without loss than with it, and a frame is
 - It is made to be fast with colours of 8 bits, and with grey photographs of 8 bits. Deeper ones take three to five times as long to write and to read. Deep pages take up to seven times as long to write, and longer to read.
 - Recordings are opaque, in sRGB and with 8 bits a channel. The player also plays other lossless animations of 8 bits, as long as their frames replace what they cover and are not blended with it.
 
+## How far it has been checked
+
+This is a first version. Claude, an AI model, wrote it, and all of it is covered by tests, most of them also with sanitizers. Its pictures and recordings have been compared pixel by pixel in libjxl, jxl-oxide and jxl-rs.
+
+A second model of another maker has read much of the code. Nobody but the author has read these parts yet:
+
+- `libtitellus-jpeg` with an eye to files that are made to do harm. It is tested with sound, odd and damaged files, but no fuzzer has run on it. Do not give it files of strangers where a crash would matter.
+- Most of the code for long pages, and two parts of the reader, `src/read_slopes.c` and `src/read_parts.c`. The reader as a whole is fuzzed.
+- The memory that can be kept between pictures, and the newest work on the recorder and on the speed of the writer.
+
 ## Tests and measurements
 
     make check         strict build, then with sanitizers, then without vector code
