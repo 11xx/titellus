@@ -1,6 +1,6 @@
 # Changelog
 
-titellus follows the [PVP](https://pvp.haskell.org/) (`MAJOR.MINOR.PATCH`). It promises no stable ABI yet.
+titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two numbers together are the major version: one of them grows when a program that uses the library may have to be changed. The third grows when something is added, and a fourth may follow for repairs alone. There is no stable ABI yet, so programs have to be built again for each version.
 
 ## 0.1.0
 
