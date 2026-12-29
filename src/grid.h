@@ -52,7 +52,7 @@ typedef struct tit_grid {
 
 /*
  * Looks for a grid whose cells come often enough. When there is one, its lines become even in the maps, which are
- * complete but for the ground. False when memory runs out.
+ * complete but for the ground. False when memory runs out, unless the page can be written without a grid then.
  */
 bool tit_find_grid(tit_grid *g, tit_pool *pool, const tit_maps *maps, const tit_view *view);
 

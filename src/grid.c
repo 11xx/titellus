@@ -17,7 +17,7 @@ enum {
     MOST_INK = 2, /* one pixel in so many of the cells of a line that are not blank may be ink */
     MOST_FULL = 5, /* cells in lines that are mostly ink, for so many that are not blank */
     MOST_LEFT_OUT = 3, /* cells, for so many in lines that are taken */
-    MOST_ALONE = 2, /* one pixel in so many of the ink of a line may lie in cells that come nowhere else */
+    MOST_ALONE = 2, /* and one in so many of their ink in cells that come nowhere else; a run of one cell counts once */
     LINES_AT_ONCE = 4,
     CROSSED_LINES = 8,
     CROSSED_ROWS = 4, /* of each, where letters have most of their ink */
@@ -89,7 +89,7 @@ static crossings count_crossings(const tit_grid *g, const tit_pane *pane, uint32
                 own.middles += is_crossed(g, x + r->cell_width / 2U, y, top) ? 1U : 0U;
             }
         }
-        if (own.middles * 4U <= pane->columns * rows * 3U) {
+        if (own.middles * 4U <= (pane->columns - 1U) * rows * 3U) {
             all.before += own.before;
             all.behind += own.behind;
             all.middles += own.middles;
