@@ -210,18 +210,23 @@ static void make_words(tit_pair_plan *plan, const plan_maker *m, const tit_pair_
     int16_t rows[2][TIT_PAIRS];
     tit_pair_list(rows[0], rows[1]);
     plan->pairs[TIT_PAIR_FAR] = TIT_WORD_RARE;
+    for (uint32_t v = 0; v < TIT_PHOTO_NUMBERS; ++v) {
+        const tit_token t = tit_tokenize(tit_chief_config, v);
+        const uint32_t rare = (v < TIT_CHIEF_COMMON) ? 0U : TIT_WORD_RARE;
+        for (uint32_t k = 0; k < TIT_PAIR_LEVELS; ++k) {
+            plan->chief[k << TIT_PHOTO_NUMBER_BITS | v] = word_of(m->chief[k][t.token], t) | rare;
+        }
+    }
+    for (uint32_t i = 0; i < TIT_PAIRS; ++i) {
+        const tit_token t = tit_tokenize(tit_pair_config, i);
+        const uint32_t symbol = symbol_of(t.token);
+        const uint32_t place = tit_pair_place(rows[0][i], rows[1][i]);
+        for (uint32_t k = 0; k < TIT_PAIR_LEVELS; ++k) {
+            plan->pairs[k << TIT_PAIR_PLACE_BITS | place] =
+                (m->pair_freq[k][symbol] > 0U) ? word_of(m->pairs[k][symbol], t) : TIT_WORD_RARE;
+        }
+    }
     for (uint32_t k = 0; k < TIT_PAIR_LEVELS; ++k) {
-        for (uint32_t v = 0; v < TIT_PHOTO_NUMBERS; ++v) {
-            const tit_token t = tit_tokenize(tit_chief_config, v);
-            plan->chief[k << TIT_PHOTO_NUMBER_BITS | v] =
-                word_of(m->chief[k][t.token], t) | ((v < TIT_CHIEF_COMMON) ? 0U : TIT_WORD_RARE);
-        }
-        for (uint32_t i = 0; i < TIT_PAIRS; ++i) {
-            const tit_token t = tit_tokenize(tit_pair_config, i);
-            plan->pairs[k << TIT_PAIR_PLACE_BITS | tit_pair_place(rows[0][i], rows[1][i])] =
-                (m->pair_freq[k][symbol_of(t.token)] > 0U) ? word_of(m->pairs[k][symbol_of(t.token)], t)
-                                                           : TIT_WORD_RARE;
-        }
         for (uint32_t i = 0; i < plan->other_pairs >> TIT_PAIR_OTHER_BITS; ++i) {
             plan->others[k][i] = word_of(m->pairs[k][symbol_of(TIT_PAIR_CELLS + i)], first);
         }

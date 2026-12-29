@@ -13,7 +13,8 @@
 enum {
     CHANNELS = TIT_PAIR_CHANNELS,
     HEADER_BYTES = 32,
-    PROBED_PIXELS = 1 << 16, /* enough to plan a picture of any size */
+    PROBED_PIXELS = 1 << 16, /* enough to plan a picture of any size, */
+    PROBED_SHARE = 16, /* and one in so many to plan a small one; one in 64 leads to wrong ways */
     PROBED_GROUPS = 32, /* at most, in which these pixels lie */
     SAMPLED_ROWS = 8, /* of a group, to choose its transform */
     RING = 3, /* rows of samples that are kept */
@@ -181,10 +182,12 @@ static uint32_t count_row(pairs_worker *w, const uint8_t *tokens, uint32_t width
     uint32_t far = 0;
     for (uint32_t x = 0; x < width; ++x) {
         const uint32_t number = w->row.chief[x] % TIT_PHOTO_NUMBERS;
-        const bool is_far = w->row.places[x] == TIT_PAIR_FAR;
-        const uint32_t token = is_far ? (uint32_t)TIT_PAIR_CELLS : tokens[w->row.places[x] % TIT_PAIRS];
+        const uint32_t place = w->row.places[x];
+        const bool is_far = place == TIT_PAIR_FAR;
+        const uint32_t token = is_far ? (uint32_t)TIT_PAIR_CELLS : tokens[place % TIT_PAIRS];
+        const uint32_t level = is_far ? tit_pair_level(w->row.chief[x]) : place >> TIT_PAIR_PLACE_BITS;
         w->counts.chief[w->row.chief[x] / TIT_PHOTO_NUMBERS][tit_tokenize(tit_chief_config, number).token] += 1U;
-        w->counts.pairs[tit_pair_level(w->row.chief[x])][token] += 1U;
+        w->counts.pairs[level][token] += 1U;
         far += is_far ? 1U : 0U;
     }
     return far;
@@ -309,59 +312,63 @@ static bool put_other(const pairs_job *job, pairs_worker *w, tit_forward *f, uin
     return true;
 }
 
-static inline __attribute__((always_inline)) bool put_pairs(const pairs_job *job, pairs_worker *w, tit_forward *f,
-                                                            uint32_t from, uint32_t to) {
-    for (uint32_t x = from; x < to; ++x) {
-        const uint32_t word = job->plan->pairs[w->row.places[x]];
-        if (word != TIT_WORD_RARE) {
-            tit_forward_put(f, word_bits(word), word_count(word));
-        } else if (!put_other(job, w, f, x)) {
-            return false;
-        }
+static bool put_pair(const pairs_job *job, pairs_worker *w, tit_forward *f, uint32_t x) {
+    const uint32_t word = job->plan->pairs[w->row.places[x]];
+    if (word == TIT_WORD_RARE) {
+        return put_other(job, w, f, x);
     }
+    tit_forward_put(f, word_bits(word), word_count(word));
     return true;
 }
 
-/* Puts numbers by their words, a few at once, until pairs need the list or fewer are left. Returns the next one. */
-static inline __attribute__((always_inline)) uint32_t put_words(tit_forward *f, const uint32_t *words,
-                                                                const uint16_t *at, uint32_t from, uint32_t to) {
-    enum { STEP = 3 };
-    static_assert(STEP * (TIT_CHIEF_CODE_BITS + 9) <= 56, "a step is put at once");
-    tit_forward s = *f;
+enum { STEP = 3 }; /* numbers of a stream that are put at once */
+
+/* Puts words of which none is rare. */
+static inline __attribute__((always_inline)) void put_step(tit_forward *f, const uint32_t words[STEP]) {
+    static_assert(STEP == 3 && STEP * (TIT_CHIEF_CODE_BITS + 9) <= 56, "a step is put at once");
+    const uint32_t one = words[0] >> TIT_WORD_SHIFT;
+    const uint32_t two = one + (words[1] >> TIT_WORD_SHIFT);
+    tit_forward_put(f, word_bits(words[0]) | word_bits(words[1]) << one | word_bits(words[2]) << two,
+                    two + (words[2] >> TIT_WORD_SHIFT));
+}
+
+/*
+ * Puts steps of both streams by turns, since each step waits for the one before it in the same stream, until a word is
+ * rare or less than a step is left. Returns the next number.
+ */
+static inline __attribute__((always_inline)) uint32_t put_steps(const tit_pair_plan *plan, const tit_pair_row *row,
+                                                                tit_forward streams[2], uint32_t from, uint32_t to) {
+    tit_forward first = streams[0]; /* copies that can stay in registers */
+    tit_forward second = streams[1];
     uint32_t x = from;
     for (; x + STEP <= to; x += STEP) {
-        const uint32_t a = words[at[x]];
-        const uint32_t b = words[at[x + 1U]];
-        const uint32_t c = words[at[x + 2U]];
-        if (((a | b | c) & TIT_WORD_RARE) != 0U) {
+        const uint32_t a[STEP] = {plan->chief[row->chief[x]], plan->chief[row->chief[x + 1U]],
+                                  plan->chief[row->chief[x + 2U]]};
+        const uint32_t b[STEP] = {plan->pairs[row->places[x]], plan->pairs[row->places[x + 1U]],
+                                  plan->pairs[row->places[x + 2U]]};
+        if (((a[0] | a[1] | a[2] | b[0] | b[1] | b[2]) & TIT_WORD_RARE) != 0U) {
             break;
         }
-        const uint32_t two = (a >> TIT_WORD_SHIFT) + (b >> TIT_WORD_SHIFT);
-        tit_forward_put(&s, word_bits(a) | word_bits(b) << (a >> TIT_WORD_SHIFT) | word_bits(c) << two,
-                        two + (c >> TIT_WORD_SHIFT));
+        put_step(&first, a);
+        put_step(&second, b);
     }
-    *f = s;
+    streams[0] = first;
+    streams[1] = second;
     return x;
 }
 
 static inline __attribute__((always_inline)) bool put_numbers(const pairs_job *job, pairs_worker *w,
                                                               tit_forward streams[2], uint32_t width) {
-    enum { SLOWLY = 3 }; /* at a time, where there is a rare word or less than a step */
     const tit_pair_plan *plan = job->plan;
     for (uint32_t x = 0; x < width;) {
-        x = put_words(&streams[0], plan->chief, w->row.chief, x, width);
-        for (const uint32_t end = (x + SLOWLY < width) ? x + SLOWLY : width; x < end; ++x) {
+        x = put_steps(plan, &w->row, streams, x, width);
+        for (const uint32_t end = (x + STEP < width) ? x + STEP : width; x < end; ++x) {
             const uint32_t word = plan->chief[w->row.chief[x]];
             tit_forward_put(&streams[0], word_bits(word), word_count(word));
+            if (!put_pair(job, w, &streams[1], x)) {
+                return false;
+            }
         }
-    }
-    for (uint32_t x = 0; x < width;) {
-        x = put_words(&streams[1], plan->pairs, w->row.places, x, width);
-        const uint32_t end = (x + SLOWLY < width) ? x + SLOWLY : width;
-        if (!put_pairs(job, w, &streams[1], x, end)) {
-            return false;
-        }
-        x = end;
     }
     return true;
 }
@@ -607,7 +614,8 @@ tit_pairs_result tit_photo_code_pairs(tit_photo *photo, tit_pool *pool, const ti
     const uint32_t widest = (pixels->width < group_dim) ? pixels->width : group_dim;
     const uint32_t highest = (pixels->height < group_dim) ? pixels->height : group_dim;
     const uint32_t probes = (columns * rows < PROBED_GROUPS) ? columns * rows : PROBED_GROUPS;
-    const uint32_t probe_rows = PROBED_PIXELS / (probes * widest);
+    const uint64_t share = (uint64_t)pixels->width * pixels->height / PROBED_SHARE;
+    const uint32_t probe_rows = (uint32_t)((share < PROBED_PIXELS) ? share : PROBED_PIXELS) / (probes * widest);
     tit_photo made = {.group_count = columns * rows};
     pairs_job job = {
         .pixels = pixels,
