@@ -303,7 +303,7 @@ static bool are_leaves_alike(const tit_read_tree *tree) {
  */
 static __attribute__((noinline)) void read_row_runs(plane_reader *r, uint32_t y, int32_t *row) {
     const tit_plane *p = r->plane;
-    const int32_t *up = row - p->stride;
+    const int32_t *up = row - ((y > 0U) ? p->stride : 0U);
     int32_t *properties = r->properties;
     const tit_predictor predictor = r->predictor;
     properties[TIT_ROW] = (int32_t)y;
