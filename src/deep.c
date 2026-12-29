@@ -7,6 +7,8 @@
 #include "layout.h"
 #include "memory.h"
 
+#define ALWAYS_INLINE inline __attribute__((always_inline))
+
 enum {
     BAND_ROWS = 64,
     FIRST_BITS = 8, /* of the slots of a set */
@@ -192,34 +194,40 @@ static uint64_t value_of(const tit_names *n, uint32_t name) {
     return n->values.values[(number > 0U) ? number - 1U : 0U];
 }
 
-static void load_channel(const tit_deep *d, const uint8_t *from, uint32_t count, int32_t *restrict to) {
-    if (d->is_wide) {
-        for (uint32_t i = 0; i < count; ++i) {
-            uint16_t sample;
-            memcpy(&sample, from + (size_t)i * d->pixel_bytes, sizeof sample);
-            to[i] = sample;
+/* All bytes of a pixel, to be compared with those of others. */
+static ALWAYS_INLINE uint64_t raw_pixel(const uint8_t *from, uint32_t pixel_bytes) {
+    uint64_t raw = 0;
+    memcpy(&raw, from, pixel_bytes);
+    return raw;
+}
+
+static ALWAYS_INLINE void read_pixel(const tit_deep *d, const uint8_t *from, int32_t samples[TIT_DEEP_CHANNELS]) {
+    const uint32_t count = d->has_alpha ? 4U : 3U;
+    samples[3] = d->most;
+    for (uint32_t c = 0; c < count; ++c) {
+        const uint32_t place = (d->is_grey && c < 3U) ? 0U : d->places[c];
+        uint16_t sample = from[place];
+        if (d->is_wide) {
+            memcpy(&sample, from + 2U * place, sizeof sample);
         }
-    } else {
-        for (uint32_t i = 0; i < count; ++i) {
-            to[i] = from[(size_t)i * d->pixel_bytes];
-        }
+        samples[c] = sample;
     }
 }
 
-void tit_deep_load(const tit_deep *d, uint32_t x, uint32_t y, uint32_t count, int32_t *const rows[TIT_DEEP_CHANNELS]) {
-    const uint8_t *from = d->pixels + y * d->stride + (size_t)x * d->pixel_bytes;
-    const uint32_t bytes = d->is_wide ? 2U : 1U;
-    for (uint32_t c = 0; c < TIT_DEEP_CHANNELS; ++c) {
-        if (c == 3U && !d->has_alpha) {
-            for (uint32_t i = 0; i < count; ++i) {
-                rows[c][i] = d->most;
-            }
-        } else if (c > 0U && c < 3U && d->is_grey) {
-            memcpy(rows[c], rows[0], count * sizeof *rows[c]);
-        } else {
-            load_channel(d, from + d->places[c] * bytes, count, rows[c]);
-        }
+/* How many pixels from x on have the bytes of the one before them. */
+static ALWAYS_INLINE uint32_t run_of(const uint8_t *row, uint32_t x, uint32_t width, uint32_t pixel_bytes) {
+    enum { BLOCK = 8 };
+    const uint32_t first = x;
+    const uint8_t *at = row + (size_t)x * pixel_bytes;
+    while (x + BLOCK <= width && memcmp(at, at - pixel_bytes, (size_t)BLOCK * pixel_bytes) == 0) {
+        x += BLOCK;
+        at += (size_t)BLOCK * pixel_bytes;
     }
+    while (x < width && raw_pixel(at, pixel_bytes) == raw_pixel(at - pixel_bytes, pixel_bytes)) {
+        x += 1U;
+        at += pixel_bytes;
+    }
+    return x - first;
 }
 
 /* Work on bands of rows, each with what one thread needs for it. */
@@ -247,57 +255,23 @@ static uint32_t rows_of(const tit_deep *d, uint32_t index) {
     return (left < BAND_ROWS) ? left : BAND_ROWS;
 }
 
-/* A row of samples for each channel, in one piece of memory. */
-static bool open_rows(const tit_deep *d, int32_t *rows[TIT_DEEP_CHANNELS]) {
-    int32_t *memory = tit_new((size_t)d->width * TIT_DEEP_CHANNELS * sizeof *memory);
-    for (uint32_t c = 0; memory != NULL && c < TIT_DEEP_CHANNELS; ++c) {
-        rows[c] = memory + (size_t)c * d->width;
-    }
-    return memory != NULL;
-}
-
 static void round_band(void *context, uint32_t worker, uint32_t index) {
     job *j = context;
     const tit_deep *d = j->deep;
-    const int32_t most = d->most;
-    const int32_t scale = (most % 255 == 0) ? most / 255 : 0;
-    int32_t *rows[TIT_DEEP_CHANNELS];
+    tit_sample_notes notes = tit_deep_start_notes(d);
     (void)worker;
-    if (!open_rows(d, rows)) {
-        atomic_store(&j->failed, true);
-        return;
-    }
-    int32_t largest = 0;
-    int32_t least_alpha = most;
-    int32_t uneven = (scale == 0) ? 1 : 0;
     for (uint32_t y = index * BAND_ROWS; y < index * BAND_ROWS + rows_of(d, index); ++y) {
-        uint32_t *restrict to = d->stand_in + (size_t)y * d->width;
-        tit_deep_load(d, 0U, y, d->width, rows);
-        memset(to, 0, d->width * sizeof *to);
-        for (uint32_t c = 0; c < TIT_DEEP_CHANNELS; ++c) {
-            const int32_t *restrict from = rows[c];
-            for (uint32_t x = 0; x < d->width; ++x) {
-                const int32_t sample = (from[x] < most) ? from[x] : most;
-                const int32_t byte = (sample * 255 + most / 2) / most;
-                largest = (from[x] > largest) ? from[x] : largest;
-                uneven |= byte * scale ^ sample;
-                to[x] |= (uint32_t)byte << (8U * c);
-            }
-        }
-        for (uint32_t x = 0; x < d->width; ++x) {
-            least_alpha = (rows[3][x] < least_alpha) ? rows[3][x] : least_alpha;
-        }
+        tit_deep_round(d, y, d->stand_in + (size_t)y * d->width, &notes);
     }
-    if (largest > most) {
+    if (notes.largest > d->most) {
         atomic_store(&j->is_unsound, true);
     }
-    if (least_alpha < most) {
+    if (notes.least_alpha < d->most) {
         atomic_store(&j->is_translucent, true);
     }
-    if (uneven != 0) {
+    if (notes.uneven != 0) {
         atomic_store(&j->is_uneven, true);
     }
-    tit_drop(rows[0]);
 }
 
 static uint32_t band_count_of(const tit_deep *d) {
@@ -334,35 +308,39 @@ bool tit_deep_open(tit_deep *deep, tit_pool *pool, const titellus_picture *pictu
     return ok;
 }
 
+/* Numbers the colours of a row. False when memory runs out. */
+static bool number_row(const tit_deep *d, band *b, const uint8_t *row, uint32_t *restrict to) {
+    for (uint32_t x = 0; x < d->width;) {
+        int32_t samples[TIT_DEEP_CHANNELS];
+        read_pixel(d, row + (size_t)x * d->pixel_bytes, samples);
+        const uint32_t number = add_value(&b->set, pack_colour(samples));
+        if (number == UINT32_MAX) {
+            return false;
+        }
+        const uint32_t alpha = (uint32_t)samples[3];
+        b->alphas[alpha / 64U] |= UINT64_C(1) << (alpha % 64U);
+        to[x] = number;
+        x += 1U;
+        for (uint32_t run = run_of(row, x, d->width, d->pixel_bytes); run > 0U; --run) {
+            to[x++] = number;
+        }
+    }
+    return true;
+}
+
 /* Numbers the colours of a band, which the stand-in holds until all of them have names. */
 static void number_band(void *context, uint32_t worker, uint32_t index) {
     job *j = context;
     const tit_deep *d = j->deep;
     band *b = &j->bands[index];
-    int32_t *rows[TIT_DEEP_CHANNELS] = {NULL};
     (void)worker;
     if (atomic_load(&j->is_full)) {
         return;
     }
     b->alphas = tit_new_zeroed(ALPHA_WORDS, sizeof *b->alphas);
-    bool ok = open_set(&b->set) && b->alphas != NULL && open_rows(d, rows);
+    bool ok = open_set(&b->set) && b->alphas != NULL;
     for (uint32_t y = index * BAND_ROWS; ok && y < index * BAND_ROWS + rows_of(d, index); ++y) {
-        uint32_t *to = d->stand_in + (size_t)y * d->width;
-        uint64_t last = UINT64_MAX;
-        uint32_t number = 0;
-        tit_deep_load(d, 0U, y, d->width, rows);
-        for (uint32_t x = 0; ok && x < d->width; ++x) {
-            const int32_t samples[TIT_DEEP_CHANNELS] = {rows[0][x], rows[1][x], rows[2][x], 0};
-            const uint64_t colour = pack_colour(samples);
-            if (colour != last) {
-                number = add_value(&b->set, colour);
-                ok = number != UINT32_MAX;
-                last = colour;
-            }
-            const uint32_t alpha = (uint32_t)rows[3][x];
-            b->alphas[alpha / 64U] |= UINT64_C(1) << (alpha % 64U);
-            to[x] = number;
-        }
+        ok = number_row(d, b, d->pixels + y * d->stride, d->stand_in + (size_t)y * d->width);
         if (b->set.count > j->most) {
             atomic_store(&j->is_full, true);
             break;
@@ -371,30 +349,29 @@ static void number_band(void *context, uint32_t worker, uint32_t index) {
     if (!ok) {
         atomic_store(&j->failed, true);
     }
-    tit_drop(rows[0]);
 }
 
 /* Puts the names in the place of numbers. */
 static void rename_band(void *context, uint32_t worker, uint32_t index) {
     job *j = context;
     const tit_deep *d = j->deep;
-    int32_t *rows[TIT_DEEP_CHANNELS];
+    int32_t *alphas = d->has_alpha ? tit_new(d->width * sizeof *alphas) : NULL;
+    int32_t *const rows[TIT_DEEP_CHANNELS] = {NULL, NULL, NULL, alphas};
     (void)worker;
-    if (!open_rows(d, rows)) {
+    if (d->has_alpha && alphas == NULL) {
         atomic_store(&j->failed, true);
         return;
     }
     for (uint32_t y = index * BAND_ROWS; y < index * BAND_ROWS + rows_of(d, index); ++y) {
         uint32_t *to = d->stand_in + (size_t)y * d->width;
-        if (d->has_alpha) {
-            tit_deep_load(d, 0U, y, d->width, rows);
-        }
+        const uint32_t *names = j->bands[index].names;
+        tit_deep_load(d, 0U, y, d->width, rows);
         for (uint32_t x = 0; x < d->width; ++x) {
-            const uint32_t alpha = d->has_alpha ? j->alpha_names[rows[3][x]] : (uint32_t)OPAQUE;
-            to[x] = j->bands[index].names[to[x]] | alpha << COLOUR_BITS;
+            const uint32_t alpha = (alphas != NULL) ? j->alpha_names[alphas[x]] : (uint32_t)OPAQUE;
+            to[x] = names[to[x]] | alpha << COLOUR_BITS;
         }
     }
-    tit_drop(rows[0]);
+    tit_drop(alphas);
 }
 
 /* Alphas keep their order, and the last one stands for what is opaque. False when there are too many. */

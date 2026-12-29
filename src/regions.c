@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "colours.h"
+#include "deep.h"
 #include "cells.h"
 #include "logarithm.h"
 #include "memory.h"
@@ -31,6 +32,7 @@ enum {
     MAX_SHIFT = 2 * TILE, /* pixels that a side moves at most */
     SPOT = 64, /* pixels of a row, and rows, that one spot of a quick look stands for */
     NOISY = SPOT / 2, /* pixels in it unlike their left and unlike the one above */
+    FAINT = SPOT / 16, /* the same in spots that are all but blank */
     ALMOST_ALL = 16, /* one spot in so many may be even */
 };
 
@@ -422,24 +424,44 @@ bool tit_is_icon(const tit_view *view, bool *is_icon) {
     return ok;
 }
 
+/* How many pixels of a spot are new: unlike the one to their left and the one above. */
+static uint32_t count_news(const tit_view *view, uint32_t first, uint32_t y) {
+    uint32_t news = 0;
+    uint32_t left = tit_view_pixel(view, first, y);
+    for (uint32_t x = first + 1U; x < first + SPOT; ++x) {
+        const uint32_t pixel = tit_view_pixel(view, x, y);
+        news += (pixel != left && pixel != tit_view_pixel(view, x, y - 1U)) ? 1U : 0U;
+        left = pixel;
+    }
+    return news;
+}
+
+/*
+ * The map cost from which a picture is a photograph. Names for what deep samples stand for take longer than all else,
+ * so with these it is enough that no map would be tried. Smooth ones have to be clearer in grey, as drawings of maps
+ * have few greys too.
+ */
+static float least_photo_cost(const tit_view *view, bool is_smooth) {
+    static const float untried = 1.2F;
+    static const float clear = 1.6F;
+    return (view->deep == NULL) ? (float)COSTLY : (is_smooth && view->deep->is_grey) ? clear : untried;
+}
+
+/* Smooth photographs have neighbours that are often alike, but nowhere all of them as on a page. */
 bool tit_is_all_photo(const tit_view *view, bool *is_photo) {
     const uint32_t columns = view->width / SPOT;
     const uint32_t rows = view->height / SPOT;
     uint32_t even = 0;
+    uint32_t blank = 0;
     *is_photo = false;
     for (uint32_t row = 0; row < rows; ++row) {
         const uint32_t y = row * SPOT + SPOT / 2U;
         for (uint32_t column = 0; column < columns; ++column) {
-            uint32_t news = 0;
-            uint32_t left = tit_view_pixel(view, column * SPOT, y);
-            for (uint32_t x = column * SPOT + 1U; x < (column + 1U) * SPOT; ++x) {
-                const uint32_t pixel = tit_view_pixel(view, x, y);
-                news += (pixel != left && pixel != tit_view_pixel(view, x, y - 1U)) ? 1U : 0U;
-                left = pixel;
-            }
+            const uint32_t news = count_news(view, column * SPOT, y);
             even += (news < NOISY) ? 1U : 0U;
+            blank += (news < FAINT) ? 1U : 0U;
         }
-        if (even * ALMOST_ALL > columns * rows) {
+        if (((view->deep != NULL) ? blank : even) * ALMOST_ALL > columns * rows) {
             return true;
         }
     }
@@ -448,6 +470,6 @@ bool tit_is_all_photo(const tit_view *view, bool *is_photo) {
     }
     tit_region all = {.width = view->width, .height = view->height};
     const bool ok = tit_sort_region(&all, view);
-    *is_photo = all.map_cost >= (float)COSTLY;
+    *is_photo = all.map_cost >= least_photo_cost(view, even * ALMOST_ALL > columns * rows);
     return ok;
 }

@@ -80,8 +80,22 @@ void tit_deep_cell_samples(const tit_deep *deep, uint32_t cell, int32_t samples[
 /* A cell that stands for a colour itself, as on sheets where such colours and differences lie side by side. */
 #define TIT_COLOUR_CELL (UINT32_C(1) << 31)
 
-/* The samples of the caller's pixels, a row of them for each channel. */
+/* The samples of the caller's pixels: a row for each channel, or null for one that does not matter. */
 void tit_deep_load(const tit_deep *deep, uint32_t x, uint32_t y, uint32_t count,
                    int32_t *const rows[TIT_DEEP_CHANNELS]);
+
+/* What was found out about samples, behind what it takes to round them. */
+typedef struct tit_sample_notes {
+    uint32_t factor; /* turns a sample into its byte, shifted up */
+    int32_t scale; /* turns a byte into the sample that it stands for exactly, or 0 */
+    int32_t largest;
+    int32_t least_alpha;
+    int32_t uneven; /* not 0 when a sample is no multiple of its byte */
+} tit_sample_notes;
+
+tit_sample_notes tit_deep_start_notes(const tit_deep *deep);
+
+/* Writes the pixels of a row in 8 bits a sample, or at least near to that where a sample is between two bytes. */
+void tit_deep_round(const tit_deep *deep, uint32_t y, uint32_t *to, tit_sample_notes *notes);
 
 #endif
