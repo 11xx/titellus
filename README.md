@@ -2,7 +2,7 @@
 
 A small C library that writes and reads lossless JPEG XL pictures, made above all for screens: interfaces, text, terminals and long pages. It writes ordinary `.jxl` files that other programs open.
 
-A page of text repeats the same few letters thousands of times. General picture formats store every one of them again, or spend seconds on finding out. titellus looks for words and letters first, stores each once, and says where it goes. Maps, diagrams and photographs on the page are found as well and written each in the way that suits them. The result is an exact copy of the picture, in a file that is usually smaller than the best that slow writers make, in a few milliseconds.
+A page of text repeats the same few letters thousands of times. General picture formats store every one of them again, or spend seconds on finding out. titellus looks for words and letters first, stores each once, and says where it goes. Maps, diagrams and photographs on the page are found as well and written each in the way that suits them. The result is an exact copy of the picture, in a few milliseconds, and in a file about as small as the slowest writers make, or smaller where most of the page is text.
 
 A *titellus* is the little stroke a medieval scribe drew above letters to say that they stand for more. The reader puts the rest back.
 
@@ -12,6 +12,8 @@ It needs a C11 compiler, `make`, and nothing else but libc, its mathematics libr
 
     make
     make install PREFIX=/usr/local
+
+A project can also compile the files in `src/` itself. It should give `-ffp-contract=off` to the compiler then, as the `Makefile` does, so that a picture becomes the same file on every machine.
 
 Programs find it with `pkg-config --static --cflags --libs titellus`, or are linked with `-ltitellus -lm -pthread`. Where `pkg-config` does not look into `PREFIX` by itself, `PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` tells it to.
 
@@ -48,7 +50,7 @@ Reading asks for the size first and then fills memory of the caller:
         free(pixels);
     }
 
-[`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle inside a page of any length for about the cost of that rectangle.
+[`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle inside a page of any length for about the cost of that rectangle. Long pages are written in parts while their rows come, within about 256 MiB or what the program allows: one of 2560 by 200,000 pixels with text takes 0.3 seconds.
 
 ## Record a screen
 
@@ -94,23 +96,26 @@ Before it returns a file, it makes the JPEG from it again and compares both. It 
 
 ## How it compares
 
-On 50 pictures that the tuning never saw (screens, documents, long pages, maps and photographs), everything in memory, geometric means as multiples of titellus on one thread:
+On 50 pictures that the tuning never saw (screens, documents, long pages, maps and photographs), everything in memory, geometric means as multiples of titellus on one thread, which writes such a picture in 12 ms and reads it in 5 ms:
 
 | Program | Size | Writing | Reading |
 |---|---|---|---|
 | **titellus**, one thread | 1 | 1 | 1 |
-| **titellus**, eight threads | 1 | 0.68 | 0.76 |
-| jixel, slow, eight threads | 0.94 | 290 | 13.6 |
-| libwebp, level 6 | 1.26 | 17 | 1.3 |
-| zpng | 2.3 | 0.88 | 0.95 |
-| libpng, level 6 | 3.0 | 4.9 | 1.25 |
-| libjxl, effort 1, eight threads | 3.1 | 0.55 | 1.9 |
-| fast-lossless, eight threads | 3.1 | 0.29 | 1.9 |
-| qoir | 3.4 | 0.59 | 0.62 |
-| tcom | 3.6 | 0.27 | 0.51 |
-| fpnge, level 1 | 5.9 | 0.13 | 0.86 |
+| **titellus**, eight threads | 1 | 0.44 | 0.49 |
+| jixel, slow, eight threads | 0.95 | 240 | 13.7 |
+| libwebp, level 6 | 1.26 | 21 | 2.1 |
+| libjxl, effort 7, eight threads | 2.1 | 22 | 12.8 |
+| zpng | 2.3 | 1.12 | 1.36 |
+| libpng, level 6 | 3.0 | 5.7 | 1.95 |
+| libjxl, effort 1, eight threads | 3.1 | 0.39 | 1.48 |
+| fast-lossless, eight threads | 3.1 | 0.21 | 1.47 |
+| qoir | 3.4 | 0.65 | 1.00 |
+| tcom | 3.6 | 0.28 | 0.66 |
+| fpnge, level 1 | 5.9 | 0.16 | 1.33 |
 
-Of the 85 other entries (programs at each of their levels and numbers of threads) none is as small and as fast to write at once. Those that write or read faster make files at least 2.3 times as large on average, and only jixel makes smaller files, in hundreds of times as long. Text gains the most. On photographs, maps and diagrams slow writers make files that are 10 to 26 percent smaller. The machine was shared and busy, so programs took turns, and the ratios count more than the times. Slow programs, jixel among them, were timed apart from the others and once each, so their times are rough. Not every program could write every picture in the time allowed: each row covers those that it did, 41 to 50 of them.
+These programs took turns on a shared machine, so the ratios count more than the times, and the two slowest were timed once each. libwebp cannot write two of the long pages. An earlier run of an older titellus had 85 entries to compare with, programs at each of their levels and numbers of threads. None was as small and as fast to write at once, and only jixel made smaller files.
+
+Text gains the most: for code in editors and terminals, the files of the faster programs, zpng and libpng are 5 to 16 times as large. Photographs gain little: there the files of the same programs are 12 to 65 percent larger. jixel makes photographs, maps and diagrams 15 to 26 percent smaller than titellus does, and libjxl at effort 7 makes photographs and maps about 11 percent smaller.
 
 ## What it does not do
 
