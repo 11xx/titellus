@@ -13,6 +13,7 @@
 
 enum {
     PATH_ROOM = 4096,
+    ROWS_AT_ONCE = 64,
 };
 
 static int complain(const char *what, const char *why) {
@@ -129,10 +130,6 @@ static const char *find_obstacle(const titellus_picture *p) {
 /* The recording gets the size of the first picture. Null, or what went wrong. */
 static const char *add_frame(const recording_job *job, const titellus_picture *picture, uint32_t ticks, FILE *out,
                              titellus_recording *recording, titellus_recorder **recorder) {
-    const char *obstacle = find_obstacle(picture);
-    if (obstacle != NULL) {
-        return obstacle;
-    }
     if (*recorder != NULL && (picture->width != recording->width || picture->height != recording->height)) {
         return "has another size than the first picture";
     }
@@ -161,13 +158,33 @@ static const char *add_frame(const recording_job *job, const titellus_picture *p
 
 static const char *add_picture(const recording_job *job, const char *path, FILE *out, titellus_recording *recording,
                                titellus_recorder **recorder) {
-    png_picture png = {0};
-    const char *error = load_png(path, job->any_colours, &png);
-    if (error == NULL) {
-        error = add_frame(job, &png.picture, ticks_of(path), out, recording, recorder);
+    enum { MOST_BYTES = 4 }; /* of a pixel, as others are refused before they are read */
+    png_source *source = NULL;
+    titellus_rows rows;
+    const char *error = open_png(path, job->any_colours, &source, &rows);
+    if (error != NULL) {
+        return error;
     }
-    close_png(&png);
-    return error;
+    titellus_picture picture = {
+        .width = rows.width,
+        .height = rows.height,
+        .stride = (size_t)rows.width * MOST_BYTES,
+        .layout = rows.layout,
+        .colour = rows.colour,
+    };
+    error = find_obstacle(&picture);
+    uint8_t *pixels = NULL;
+    if (error == NULL) {
+        pixels = (rows.height <= SIZE_MAX / picture.stride) ? malloc(picture.stride * rows.height) : NULL;
+        error = (pixels == NULL) ? "is too large" : NULL;
+    }
+    if (error == NULL && rows.read(rows.context, 0U, rows.height, pixels, picture.stride)) {
+        picture.pixels = pixels;
+        error = add_frame(job, &picture, ticks_of(path), out, recording, recorder);
+    }
+    free(pixels);
+    const char *trouble = close_png(source);
+    return (error != NULL) ? error : trouble;
 }
 
 int record_pictures(const recording_job *job) {
@@ -207,6 +224,15 @@ int record_pictures(const recording_job *job) {
     return result;
 }
 
+/* Gives the rows of a picture of RGB in memory. */
+static bool read_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    const titellus_picture *picture = context;
+    for (uint32_t y = 0; y < rows; ++y) {
+        memcpy(pixels + y * stride, picture->pixels + (first_row + y) * picture->stride, (size_t)picture->width * 3U);
+    }
+    return true;
+}
+
 int play_pictures(const recording_job *job, const uint8_t *file, size_t size) {
     titellus_player *player = NULL;
     titellus_status status = titellus_player_open(file, size, &job->options, TITELLUS_RGB, &player);
@@ -216,8 +242,10 @@ int play_pictures(const recording_job *job, const uint8_t *file, size_t size) {
     const titellus_recording_info info = titellus_player_info(player);
     const size_t stride = (size_t)info.width * 3U;
     uint8_t *pixels = (info.height <= SIZE_MAX / stride) ? malloc(stride * info.height) : NULL;
-    const titellus_picture picture = {
+    titellus_picture picture = {
         .pixels = pixels, .stride = stride, .width = info.width, .height = info.height, .layout = TITELLUS_RGB};
+    const titellus_rows rows = {
+        .read = read_rows, .context = &picture, .width = info.width, .height = info.height, .layout = TITELLUS_RGB};
     titellus_shown shown = {.is_end = false};
     int result = 0;
     if (info.has_other_colours && !job->any_colours) {
@@ -234,7 +262,8 @@ int play_pictures(const recording_job *job, const uint8_t *file, size_t size) {
         } else if (!shown.is_end) {
             char path[PATH_ROOM];
             const int length = snprintf(path, sizeof path, "%s/%08u-%u.png", job->to, i, shown.ticks);
-            const char *error = (length < 0 || length >= PATH_ROOM) ? "is too long a name" : save_png(path, &picture);
+            const char *error =
+                (length < 0 || length >= PATH_ROOM) ? "is too long a name" : save_png(path, &rows, ROWS_AT_ONCE);
             result = (error != NULL) ? complain(job->to, error) : 0;
         }
     }

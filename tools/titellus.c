@@ -14,6 +14,8 @@
 
 enum {
     USAGE = 2,
+    PIXELS_AT_ONCE = 1 << 24, /* about, that a picture is read by */
+    LEAST_ROWS = 256,
 };
 
 typedef struct buffer {
@@ -71,63 +73,79 @@ static bool load_file(const char *path, buffer *out) {
     return fclose(f) == 0 && ok;
 }
 
-static bool save_file(const char *path, const uint8_t *data, size_t size) {
-    out_file out;
-    return open_out(path, &out) && close_out(&out, fwrite(data, 1, size, out.stream) == size);
+static bool write_file(void *context, const uint8_t *data, size_t size) {
+    return fwrite(data, 1, size, context) == size;
 }
 
 static int write_jxl(const arguments *a) {
-    png_picture png = {0};
-    buffer file = {0};
-    int result = 0;
-    const char *error = load_png(a->from, a->any_colours, &png);
+    png_source *source = NULL;
+    titellus_rows rows;
+    const char *error = open_png(a->from, a->any_colours, &source, &rows);
     if (error != NULL) {
-        result = complain(a->from, error);
-    } else {
-        const titellus_status status = titellus_write(&png.picture, &a->options, &file.data, &file.size);
-        if (status == TITELLUS_BAD_ARGUMENT && png.picture.colour != NULL) {
-            result = complain(a->from, "has colours that cannot be kept; -s takes them for sRGB");
-        } else if (status != TITELLUS_OK) {
-            result = complain(a->from, titellus_status_text(status));
-        } else if (!save_file(a->to, file.data, file.size)) {
-            result = complain(a->to, "cannot be written");
-        }
+        return complain(a->from, error);
     }
-    titellus_free(file.data);
-    close_png(&png);
-    return result;
+    out_file out;
+    if (!open_out(a->to, &out)) {
+        (void)close_png(source);
+        return complain(a->to, "cannot be written");
+    }
+    const titellus_sink sink = {.write = write_file, .context = out.stream};
+    const titellus_status status = titellus_write_rows(&rows, &a->options, &sink);
+    const bool is_odd = status == TITELLUS_BAD_ARGUMENT && rows.colour != NULL;
+    const bool saved = close_out(&out, status == TITELLUS_OK);
+    error = close_png(source);
+    if (is_odd) {
+        return complain(a->from, "has colours that cannot be kept; -s takes them for sRGB");
+    }
+    if (status != TITELLUS_OK && status != TITELLUS_SINK_FAILED) {
+        return complain(a->from, (error != NULL) ? error : titellus_status_text(status));
+    }
+    return saved ? 0 : complain(a->to, "cannot be written");
 }
 
-/* Reads the part that was asked for, or everything. */
-static titellus_status read_pixels(const arguments *a, const buffer *file, titellus_rectangle part,
-                                   titellus_layout layout, uint8_t *pixels, size_t stride) {
-    if (a->part.width == 0U) {
-        return titellus_read(file->data, file->size, &a->options, layout, pixels, stride);
+/* A part of a picture whose rows are read as they are asked for. */
+typedef struct part_reader {
+    const arguments *a;
+    const buffer *file;
+    titellus_rectangle part;
+    bool is_all; /* of the picture */
+    titellus_layout layout;
+    titellus_reader *reader; /* or null as long as none was needed */
+    titellus_status status;
+} part_reader;
+
+static bool read_part(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
+    part_reader *r = context;
+    const titellus_options *options = &r->a->options;
+    if (r->is_all && rows == r->part.height) {
+        r->status = titellus_read(r->file->data, r->file->size, options, r->layout, pixels, stride);
+        return r->status == TITELLUS_OK;
     }
-    titellus_reader *reader = NULL;
-    titellus_status status = titellus_reader_open(file->data, file->size, &a->options, &reader);
-    if (status == TITELLUS_OK) {
-        status = titellus_reader_read(reader, part, layout, pixels, stride);
+    if (r->reader == NULL) {
+        r->status = titellus_reader_open(r->file->data, r->file->size, options, &r->reader);
     }
-    titellus_reader_close(reader);
-    return status;
+    if (r->status == TITELLUS_OK) {
+        const titellus_rectangle wanted = {
+            .left = r->part.left, .top = r->part.top + first_row, .width = r->part.width, .height = rows};
+        r->status = titellus_reader_read(r->reader, wanted, r->layout, pixels, stride);
+    }
+    return r->status == TITELLUS_OK;
 }
 
-/* Asks the file for its colours. Returns null, or what a PNG cannot say of them. */
-static const char *find_colours(const buffer *file, const titellus_info *info, png_picture *out) {
+/* Asks the file for its colours, with a profile to be freed. Returns null, or what a PNG cannot say of them. */
+static const char *find_colours(const buffer *file, const titellus_info *info, titellus_colour *out,
+                                uint8_t **profile) {
     if (!info->has_other_colours) {
         return NULL;
     }
-    out->picture.colour = &out->colour;
-    out->colour = (titellus_colour){.primaries = info->primaries, .transfer = info->transfer};
+    *out = (titellus_colour){.primaries = info->primaries, .transfer = info->transfer};
     if (!info->has_profile) {
         return (info->primaries != 2U && info->transfer != 2U)
                    ? NULL
                    : "has colours that a PNG has no numbers for; -s takes them for sRGB";
     }
-    const titellus_status status =
-        titellus_read_profile(file->data, file->size, &out->profile, &out->colour.profile_size);
-    out->colour.profile = out->profile;
+    const titellus_status status = titellus_read_profile(file->data, file->size, profile, &out->profile_size);
+    out->profile = *profile;
     return (status == TITELLUS_OK) ? NULL : titellus_status_text(status);
 }
 
@@ -148,35 +166,37 @@ static int read_jxl(const arguments *a, const buffer *file, const titellus_info 
     if (info->is_multiplied) {
         return complain(a->from, "has alpha multiplied into its colours, which a PNG cannot have");
     }
-    const bool is_deep = info->bits > 8U;
-    const size_t bytes = ((info->is_grey ? 1U : 3U) + (info->has_alpha ? 1U : 0U)) * (is_deep ? 2U : 1U);
-    png_picture png = {
-        .picture = {.stride = part.width * bytes,
-                    .width = part.width,
-                    .height = part.height,
-                    .layout = layouts[info->is_grey ? 1 : 0][is_deep ? 1 : 0][info->has_alpha ? 1 : 0],
-                    .bits = is_deep ? info->bits : 0U},
-    };
-    const char *error = a->any_colours ? NULL : find_colours(file, info, &png);
-    if (error == NULL) {
-        const size_t stride = png.picture.stride;
-        png.pixels = (part.height <= SIZE_MAX / stride) ? malloc(stride * part.height) : NULL;
-        png.picture.pixels = png.pixels;
-        error = (png.pixels == NULL) ? "is too large" : NULL;
-    }
-    if (error == NULL) {
-        const titellus_status status = read_pixels(a, file, part, png.picture.layout, png.pixels, png.picture.stride);
-        error = (status == TITELLUS_OK) ? NULL : titellus_status_text(status);
-    }
-    int result = 0;
+    titellus_colour colour = {0};
+    uint8_t *profile = NULL;
+    const char *error = a->any_colours ? NULL : find_colours(file, info, &colour, &profile);
     if (error != NULL) {
-        result = complain(a->from, error);
-    } else {
-        error = save_png(a->to, &png.picture);
-        result = (error != NULL) ? complain(a->to, error) : 0;
+        return complain(a->from, error);
     }
-    close_png(&png);
-    return result;
+    const bool is_deep = info->bits > 8U;
+    part_reader r = {
+        .a = a,
+        .file = file,
+        .part = part,
+        .is_all = a->part.width == 0U,
+        .layout = layouts[info->is_grey ? 1 : 0][is_deep ? 1 : 0][info->has_alpha ? 1 : 0],
+    };
+    const titellus_rows rows = {
+        .read = read_part,
+        .context = &r,
+        .width = part.width,
+        .height = part.height,
+        .layout = r.layout,
+        .bits = is_deep ? info->bits : 0U,
+        .colour = (info->has_other_colours && !a->any_colours) ? &colour : NULL,
+    };
+    const uint32_t most = PIXELS_AT_ONCE / part.width;
+    error = save_png(a->to, &rows, (most > LEAST_ROWS) ? most : LEAST_ROWS);
+    titellus_reader_close(r.reader);
+    titellus_free(profile);
+    if (r.status != TITELLUS_OK) {
+        return complain(a->from, titellus_status_text(r.status));
+    }
+    return (error != NULL) ? complain(a->to, error) : 0;
 }
 
 static recording_job job_of(const arguments *a) {
