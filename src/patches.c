@@ -1,7 +1,5 @@
 #include "patches.h"
 
-#include <math.h>
-
 #include "memory.h"
 #include "symbols.h"
 
@@ -21,15 +19,17 @@ enum {
     MODE_ADD = 2,
 };
 
-/* The first way has room for all numbers. The second tells more apart, which pays in long lists of places. */
+/*
+ * The first way tells more numbers apart, which pays in all but short lists, where it hardly matters. The second has
+ * room for all numbers.
+ */
 enum { WAYS = 2 };
-static const tit_uint_config ways[WAYS] = {{.split = 4, .msb = 2, .lsb = 0}, {.split = 7, .msb = 1, .lsb = 1}};
+static const tit_uint_config ways[WAYS] = {{.split = 7, .msb = 1, .lsb = 1}, {.split = 4, .msb = 2, .lsb = 0}};
 
 /* A list of patches as it is written in one of these ways. */
 typedef struct patch_list {
     tit_symbols symbols;
     tit_uint_config config;
-    uint32_t extra_bits;
     bool fits;
 } patch_list;
 
@@ -38,7 +38,6 @@ static void push(patch_list *s, uint32_t context, uint32_t value) {
     s->fits = s->fits && t.token < TIT_TOKENS;
     if (s->fits) {
         tit_push_token(&s->symbols, context, t);
-        s->extra_bits += t.extra_bits;
     }
 }
 
@@ -65,20 +64,15 @@ static void push_patch(patch_list *s, const tit_patch *p, const tit_spot *spots,
     }
 }
 
-/* Lists the patches in one of the ways, and says how many bits that takes: infinitely many if it does not fit. */
-static float list_patches(patch_list *s, uint32_t way, const tit_patch *patches, uint32_t count, const tit_spot *spots,
-                          tit_patch_alpha alpha) {
+/* Lists the patches in one of the ways, as far as they fit. */
+static void list_patches(patch_list *s, uint32_t way, const tit_patch *patches, uint32_t count, const tit_spot *spots,
+                         tit_patch_alpha alpha) {
     s->config = ways[way];
     s->fits = true;
     push(s, PATCH_COUNT, count);
-    for (uint32_t i = 0; i < count; ++i) {
+    for (uint32_t i = 0; s->fits && i < count; ++i) {
         push_patch(s, &patches[i], spots, alpha);
     }
-    float bits = (float)s->extra_bits;
-    for (uint32_t c = 0; c < CONTEXTS; ++c) {
-        bits += tit_counts_cost(s->symbols.counts->of[c], TIT_TOKENS);
-    }
-    return s->fits ? bits : INFINITY;
 }
 
 static bool put_list(tit_bits *out, tit_pool *pool, const patch_list *s) {
@@ -97,26 +91,23 @@ static bool put_list(tit_bits *out, tit_pool *pool, const patch_list *s) {
 
 bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, uint32_t count, const tit_spot *spots,
                      tit_patch_alpha alpha) {
-    patch_list lists[WAYS] = {{.fits = false}};
-    tit_counts *counts = tit_new_zeroed(WAYS, sizeof *counts);
+    patch_list list = {.fits = false};
     size_t room = 1U + count * 6U;
     for (uint32_t i = 0; i < count; ++i) {
         room += patches[i].count * 4U;
     }
-    uint32_t best = 0;
-    float least = INFINITY;
-    bool ok = counts != NULL;
-    for (uint32_t w = 0; w < WAYS && ok; ++w) {
-        lists[w].symbols.counts = &counts[w];
-        ok = tit_symbols_reserve(&lists[w].symbols, room);
-        const float bits = ok ? list_patches(&lists[w], w, patches, count, spots, alpha) : INFINITY;
-        best = (bits < least) ? w : best;
-        least = (bits < least) ? bits : least;
+    bool ok = tit_symbols_reserve(&list.symbols, room);
+    for (uint32_t w = 0; ok && !list.fits && w < WAYS; ++w) {
+        tit_drop(list.symbols.counts);
+        list.symbols.count = 0;
+        list.symbols.counts = tit_new_zeroed(1, sizeof *list.symbols.counts);
+        ok = list.symbols.counts != NULL;
+        if (ok) {
+            list_patches(&list, w, patches, count, spots, alpha);
+        }
     }
-    ok = ok && put_list(out, pool, &lists[best]);
-    for (uint32_t w = 0; w < WAYS; ++w) {
-        tit_drop(lists[w].symbols.items);
-    }
-    tit_drop(counts);
+    ok = ok && list.fits && put_list(out, pool, &list);
+    tit_drop(list.symbols.items);
+    tit_drop(list.symbols.counts);
     return ok;
 }
