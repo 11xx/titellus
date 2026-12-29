@@ -49,6 +49,7 @@ typedef struct section_work {
     const tit_indexed *x;
     const tit_codes *codes;
     tit_bits *sections;
+    uint32_t count;
     _Atomic bool failed;
 } section_work;
 
@@ -372,20 +373,30 @@ static bool put_shared(tit_indexed_code *code, tit_pool *pool, const tit_indexed
     return ok;
 }
 
-static void put_group(void *context, uint32_t worker, uint32_t index) {
+/* Writes some groups at once, whose streams take turns. */
+static void put_groups(void *context, uint32_t worker, uint32_t index) {
     section_work *w = context;
     (void)worker;
-    tit_bits *out = &w->sections[index];
-    if (!tit_bits_reserve(out, 16U)) {
+    const uint32_t first = index * TIT_STREAMS_AT_ONCE;
+    const uint32_t count = (w->count - first < TIT_STREAMS_AT_ONCE) ? w->count - first : TIT_STREAMS_AT_ONCE;
+    tit_bits *out[TIT_STREAMS_AT_ONCE] = {NULL};
+    const tit_symbols *symbols[TIT_STREAMS_AT_ONCE] = {NULL};
+    for (uint32_t i = 0; i < count; ++i) {
+        out[i] = &w->sections[first + i];
+        symbols[i] = &w->x->groups[first + i];
+        if (!tit_bits_reserve(out[i], 16U)) {
+            atomic_store(&w->failed, true);
+            return;
+        }
+        tit_put(out[i], 1U | 1U << 1U, 4U); /* the shared tree, default weights, no transform */
+    }
+    if (!tit_put_streams(out, w->codes, symbols, count)) {
         atomic_store(&w->failed, true);
         return;
     }
-    tit_put(out, 1U | 1U << 1U, 4U); /* the shared tree, default weights, no transform */
-    if (!tit_put_symbols(out, w->codes, &w->x->groups[index])) {
-        atomic_store(&w->failed, true);
-        return;
+    for (uint32_t i = 0; i < count; ++i) {
+        tit_align(out[i]);
     }
-    tit_align(out);
 }
 
 bool tit_code_indexed(tit_indexed_code *code, tit_pool *pool, const tit_indexed *x) {
@@ -399,12 +410,12 @@ bool tit_code_indexed(tit_indexed_code *code, tit_pool *pool, const tit_indexed 
         .fits = x->colours <= TIT_MAX_PALETTE,
         .is_wide = x->colours > TIT_NARROW_PALETTE,
     };
-    section_work work = {.x = x, .codes = &codes, .sections = code->sections};
+    section_work work = {.x = x, .codes = &codes, .sections = code->sections, .count = count};
     bool ok =
         work.sections != NULL && (!code->fits || (tit_push_palette(&palette, x->palette, x->colours, x->channels) &&
                                                   put_shared(code, pool, x, &codes, &palette)));
     if (ok && code->fits && count > 1U) {
-        tit_pool_run(pool, count, put_group, &work);
+        tit_pool_run(pool, (count + TIT_STREAMS_AT_ONCE - 1U) / TIT_STREAMS_AT_ONCE, put_groups, &work);
         ok = !atomic_load(&work.failed);
     }
     if (!code->fits) {
