@@ -8,7 +8,7 @@
 
 #include "layout.h"
 #include "read_container.h"
-#include "read_draw.h"
+#include "read_parts.h"
 #include "read_profile.h"
 
 enum {
@@ -304,12 +304,12 @@ titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle
         tit_drawing_open_heap(d);
     }
     tit_heap_worker *former = tit_heap_enter(d->heap, 0U);
-    titellus_status status = tit_draw(d, &output);
+    titellus_status status = tit_draw_parts(d, &output);
     if (status == TITELLUS_TOO_LARGE && d->pool != NULL && atomic_load(&reader->guard.is_short)) {
         /* How much several threads need at once is up to chance. One doing the same needs the least. */
         tit_drawing_stop_threads(d);
         tit_guard_start(&reader->guard, work_for(d));
-        status = tit_draw(d, &output);
+        status = tit_draw_parts(d, &output);
     }
     tit_heap_leave(former);
     return status;
