@@ -54,9 +54,7 @@ typedef struct group {
     uint16_t *places;
     uint64_t *keys; /* of its colours, in the order of its palette */
     uint32_t colours;
-    box_counts *counts;
     tit_symbols symbols; /* the palette's numbers and then the pixels' */
-    tit_counts *symbol_counts;
     tit_bits out;
 } group;
 
@@ -76,7 +74,8 @@ typedef struct coder {
     uint32_t count;
     uint32_t columns;
     group *groups;
-    box_counts *counts; /* of all groups */
+    uint32_t sums; /* so many of all that is counted, which end up in the first */
+    box_counts *counts;
     tit_shared_palette shared; /* of all groups too, or empty */
     tit_tree tree;
     uint32_t leaves;
@@ -278,7 +277,7 @@ static tit_pixel_row row_of(const group *g, uint32_t y) {
 
 static void read_group(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
-    (void)worker;
+    const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
     group *g = &c->groups[index];
     const tit_frame *f = &c->drawing->frame;
     g->x = index % c->columns * f->group_dim;
@@ -286,13 +285,9 @@ static void read_group(void *context, uint32_t worker, uint32_t index) {
     g->width = (f->width - g->x < f->group_dim) ? f->width - g->x : f->group_dim;
     g->height = (f->height - g->y < f->group_dim) ? f->height - g->y : f->group_dim;
     uint16_t boxes[TIT_DRAWING_GROUP];
+    token_counts *counts = c->counts[sum].boxes;
     if (!atomic_load(&c->fits) || !find_places(c, g)) {
         atomic_store(&c->failed, atomic_load(&c->fits));
-        return;
-    }
-    g->counts = tit_new_zeroed(1, sizeof *g->counts);
-    if (g->counts == NULL) {
-        atomic_store(&c->failed, true);
         return;
     }
     for (uint32_t y = (1U + index) % c->step; atomic_load(&c->fits) && y < g->height; y += c->step) {
@@ -300,7 +295,7 @@ static void read_group(void *context, uint32_t worker, uint32_t index) {
         find_boxes(&row, boxes);
         for (uint32_t x = 0; x < g->width; ++x) {
             const tit_neighbours n = tit_look_around(&row, x);
-            token_counts *box = &g->counts->boxes[boxes[x]];
+            token_counts *box = &counts[boxes[x]];
             const uint32_t from[GUESSES] = {0U, n.left, n.up};
             for (uint32_t i = 0; i < GUESSES; ++i) {
                 const uint32_t value = tit_pack_signed((int32_t)row.here[x] - (int32_t)from[i]);
@@ -542,30 +537,25 @@ static bool push_colours(const coder *c, group *g) {
 
 static void number_group(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
-    (void)worker;
+    const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
     group *g = &c->groups[index];
     const uint32_t count = g->width * g->height;
-    uint32_t *numbers = tit_new((2U * (size_t)count + 1U) * sizeof *numbers);
-    tit_copy_finder *finder = tit_new_zeroed(1, sizeof *finder);
-    g->symbol_counts = tit_new_zeroed(1, sizeof *g->symbol_counts);
-    g->symbols.counts = g->symbol_counts;
-    bool ok = numbers != NULL && finder != NULL && g->symbol_counts != NULL && push_colours(c, g) &&
-              tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
+    uint32_t *numbers = tit_new((is_dense(c) ? (size_t)count : 2U * (size_t)count + 1U) * sizeof *numbers);
+    tit_copies copies = {0};
+    g->symbols.counts = &c->symbol_counts[sum];
+    bool ok = numbers != NULL && push_colours(c, g) && tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
     if (ok) {
         uint32_t *spent = numbers + count;
         number_pixels(c, g, numbers, is_dense(c) ? NULL : spent);
-        ok = is_dense(c) || tit_find_copies(finder, numbers, spent, count);
+        ok = is_dense(c) || tit_find_copies(&copies, numbers, spent, count);
     }
     if (ok) {
         const uint32_t width = (g->colours > g->width) ? g->colours : g->width; /* of the widest channel */
-        tit_keep_symbols(&g->symbols, count, finder, FIRST_LEAF + c->leaves, width, NULL);
+        tit_keep_symbols(&g->symbols, count, &copies, FIRST_LEAF + c->leaves, width, NULL);
     } else {
         atomic_store(&c->failed, true);
     }
-    if (finder != NULL) {
-        tit_drop(finder->copies);
-    }
-    tit_drop(finder);
+    tit_drop(copies.items);
     tit_drop(numbers);
 }
 
@@ -647,10 +637,9 @@ static bool put_shared(coder *c, tit_bits *out) {
 }
 
 static bool grow_tree(coder *c) {
-    c->counts = c->groups[0].counts;
-    for (uint32_t i = 1; i < c->count; ++i) {
+    for (uint32_t i = 1; i < c->sums; ++i) {
         for (uint32_t box = 0; box < BOXES; ++box) {
-            add_counts(&c->counts->boxes[box], &c->groups[i].counts->boxes[box]);
+            add_counts(&c->counts->boxes[box], &c->counts[i].boxes[box]);
         }
     }
     const uint32_t root = tit_add_question(&c->tree, TIT_CHANNEL, 0);
@@ -700,11 +689,11 @@ static void free_coder(coder *c) {
         group *g = &c->groups[i];
         tit_drop(g->places);
         tit_drop(g->keys);
-        tit_drop(g->counts);
         tit_drop(g->symbols.items);
-        tit_drop(g->symbol_counts);
     }
     tit_drop(c->groups);
+    tit_drop(c->counts);
+    tit_drop(c->symbol_counts);
     tit_drop(c->shared.keys);
     tit_free_codes(&c->codes);
     tit_drop(c);
@@ -765,8 +754,10 @@ bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing,
     c->step = 1U + (uint32_t)((uint64_t)f->width * f->height / COUNTED);
     c->step = (c->step > 16U) ? 16U : c->step;
     c->groups = tit_new_zeroed(c->count, sizeof *c->groups);
+    c->sums = tit_pool_sums(pool, c->count);
+    c->counts = tit_new_zeroed(c->sums, sizeof *c->counts);
     atomic_store(&c->fits, true);
-    bool ok = c->groups != NULL;
+    bool ok = c->groups != NULL && c->counts != NULL;
     if (ok) {
         tit_pool_run(pool, c->count, read_group, c);
         ok = !atomic_load(&c->failed);
@@ -778,11 +769,14 @@ bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing,
     }
     if (ok && *fits) {
         file->is_wide = file->is_wide || c->shared.count > TIT_NARROW_PALETTE;
+        c->symbol_counts = tit_new_zeroed(c->sums, sizeof *c->symbol_counts);
+        ok = c->symbol_counts != NULL;
+    }
+    if (ok && *fits) {
         tit_pool_run(pool, c->count, number_group, c);
         ok = !atomic_load(&c->failed);
-        c->symbol_counts = c->groups[0].symbol_counts;
-        for (uint32_t i = 1; ok && i < c->count; ++i) {
-            tit_add_counts(c->symbol_counts, c->groups[i].symbol_counts, FIRST_LEAF + c->leaves + 1U);
+        for (uint32_t i = 1; ok && i < c->sums; ++i) {
+            tit_add_counts(c->symbol_counts, &c->symbol_counts[i], FIRST_LEAF + c->leaves + 1U);
         }
         ok = ok && add_frame(c, file);
     }

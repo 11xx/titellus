@@ -97,12 +97,12 @@ uint32_t tit_sum_costs(const tit_symbol *symbols, uint32_t count, const tit_toke
     return sum;
 }
 
-void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copy_finder *copies, uint32_t distances, uint32_t width,
+void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copies *copies, uint32_t distances, uint32_t width,
                       bool copied[TIT_MAX_CONTEXTS]) {
     const tit_symbol *all = s->items + s->count; /* those that are kept never overtake those that are read */
     uint32_t at = 0;
     for (size_t i = 0; i <= copies->count; ++i) {
-        const uint32_t next = (i < copies->count) ? copies->copies[i].at : count;
+        const uint32_t next = (i < copies->count) ? copies->items[i].at : count;
         for (; at < next; ++at) {
             const tit_symbol symbol = all[at];
             tit_count_symbol(s->counts, symbol);
@@ -111,7 +111,7 @@ void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copy_finder *cop
         if (i == copies->count) {
             break;
         }
-        const tit_copy *copy = &copies->copies[i];
+        const tit_copy *copy = &copies->items[i];
         const uint32_t end = next + copy->length;
         for (uint32_t k = next; copied != NULL && k < end; ++k) {
             copied[tit_symbol_context(all[k])] = true;

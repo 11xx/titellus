@@ -13,8 +13,10 @@ typedef struct row_view {
 typedef struct step_work {
     const tit_stepped *s;
     uint32_t columns; /* of groups */
+    uint32_t count;
     tit_symbols *groups;
-    tit_counts *counts;
+    uint32_t sums;
+    tit_counts *counts; /* so many */
     _Atomic bool failed;
 } step_work;
 
@@ -187,7 +189,6 @@ static void find_rows(group_writer *w) {
 static void write_group(void *context, uint32_t worker, uint32_t index) {
     step_work *work = context;
     const tit_frame *f = &work->s->frame;
-    (void)worker;
     const uint32_t x0 = index % work->columns * TIT_STEPS_GROUP;
     const uint32_t y0 = index / work->columns * TIT_STEPS_GROUP;
     row_view rows[TIT_STEPS_GROUP];
@@ -200,7 +201,7 @@ static void write_group(void *context, uint32_t worker, uint32_t index) {
         .height = (f->height - y0 < TIT_STEPS_GROUP) ? f->height - y0 : TIT_STEPS_GROUP,
         .rows = rows,
     };
-    w.out->counts = &work->counts[index];
+    w.out->counts = &work->counts[tit_pool_sum_of(work->sums, work->count, worker, index)];
     find_rows(&w);
     bool ok = true;
     for (uint32_t y = 0; ok && y < w.height; ++y) {
@@ -221,18 +222,21 @@ static void write_group(void *context, uint32_t worker, uint32_t index) {
 bool tit_code_steps(tit_indexed_code *code, tit_pool *pool, const tit_stepped *stepped) {
     static const uint32_t start = 0;
     const uint32_t groups = tit_frame_group_count(&stepped->frame);
+    const uint32_t sums = tit_pool_sums(pool, groups);
     uint8_t predictors[TIT_PIXEL_KINDS];
     step_work w = {
         .s = stepped,
         .columns = (stepped->frame.width + TIT_STEPS_GROUP - 1U) / TIT_STEPS_GROUP,
+        .count = groups,
         .groups = tit_new_zeroed(groups, sizeof *w.groups),
-        .counts = tit_new_zeroed(groups, sizeof *w.counts),
+        .sums = sums,
+        .counts = tit_new_zeroed(sums, sizeof *w.counts),
     };
     memset(predictors, stepped->has_slopes ? TIT_PREDICT_GRADIENT : TIT_PREDICT_SELECT, sizeof predictors);
     bool ok = w.groups != NULL && w.counts != NULL;
     if (ok) {
         tit_pool_run(pool, groups, write_group, &w);
-        for (uint32_t i = 1; i < groups; ++i) {
+        for (uint32_t i = 1; i < sums; ++i) {
             tit_add_counts(w.counts, &w.counts[i], tit_indexed_contexts(1U));
         }
         const tit_indexed x = {

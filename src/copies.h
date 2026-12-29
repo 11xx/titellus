@@ -8,7 +8,6 @@
 /* Stretches of numbers that came before in the same stream, where a copy takes fewer bits than the numbers. */
 enum {
     TIT_COST_BIT = 16, /* the unit of costs is this part of a bit */
-    TIT_COPY_HASH_BITS = 13,
 };
 
 typedef struct tit_copy {
@@ -17,19 +16,18 @@ typedef struct tit_copy {
     uint32_t distance;
 } tit_copy;
 
-/* Memory for one search at a time. */
-typedef struct tit_copy_finder {
-    uint32_t heads[1 << TIT_COPY_HASH_BITS]; /* one more than the last place of each hash, or 0 */
-    tit_copy *copies; /* the result, from first to last, without overlaps */
+/* From first to last, without overlaps. */
+typedef struct tit_copies {
+    tit_copy *items;
     size_t capacity;
     size_t count;
-} tit_copy_finder;
+} tit_copies;
 
 /*
- * Finds copies among count numbers. spent holds, for each of them and for the end, what all numbers before it cost
+ * Adds the copies among count numbers to a list. spent holds, for each of them and for the end, what all numbers before it cost
  * when none are copied. False when memory runs out.
  */
-bool tit_find_copies(tit_copy_finder *f, const uint32_t *numbers, const uint32_t *spent, uint32_t count);
+bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count);
 
 /* The number by which the format tells a distance: small steps up and left have short ones of their own. */
 uint32_t tit_distance_code(uint32_t distance, uint32_t width);

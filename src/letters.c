@@ -32,12 +32,14 @@ typedef struct group_pixels {
 typedef struct coder {
     const tit_letters *letters;
     uint32_t columns; /* of groups */
+    uint32_t count;
     group_pixels *pixels;
-    guess_counts *guesses; /* for each group */
+    uint32_t sums; /* so many of all that is counted */
+    guess_counts *guesses;
     uint8_t predictors[TIT_MAX_CLASSES * TIT_PIXEL_KINDS];
     tit_token_costs costs[TIT_MAX_CLASSES * TIT_PIXEL_KINDS];
     tit_symbols *groups;
-    tit_counts *counts; /* for each group */
+    tit_counts *counts;
     _Atomic uint32_t copied[TIT_MAX_CLASSES]; /* a bit for each kind of pixel that copies hold */
     _Atomic bool failed;
 } coder;
@@ -109,7 +111,7 @@ static uint32_t class_of_row(const coder *c, uint32_t index, uint32_t y) {
 /* Finds the kinds of a group's pixels, and counts in some of its rows what each way to write them would give. */
 static void read_group(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
-    (void)worker;
+    const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
     const tit_frame *f = &c->letters->frame;
     const uint32_t x0 = index % c->columns * f->group_dim;
     const uint32_t y0 = index / c->columns * f->group_dim;
@@ -127,7 +129,7 @@ static void read_group(void *context, uint32_t worker, uint32_t index) {
         const uint32_t pixel_class = class_of_row(c, index, y);
         const uint32_t start = c->letters->starts[pixel_class];
         find_kinds(&row, start, kinds);
-        uint32_t (*all)[GUESSES][TIT_FIRST_LENGTH] = &c->guesses[index].of[pixel_class * TIT_PIXEL_KINDS];
+        uint32_t (*all)[GUESSES][TIT_FIRST_LENGTH] = &c->guesses[sum].of[pixel_class * TIT_PIXEL_KINDS];
         uint32_t even = 0; /* the most common case, and the same for all guesses */
         for (uint32_t x = 0; y % SAMPLED == 1U && x < row.width; ++x) {
             if (kinds[x] == EVEN && row.here[x] == start) {
@@ -158,10 +160,10 @@ static uint32_t extra_bits(uint32_t token) {
 }
 
 /* Chooses for each kind the way that takes the fewest bits, and notes what its tokens then cost. */
-static void choose_guesses(coder *c, uint32_t groups) {
+static void choose_guesses(coder *c) {
     const uint32_t all = c->letters->classes * TIT_PIXEL_KINDS;
     guess_counts *sum = &c->guesses[0];
-    for (uint32_t i = GUESSES * all; i < groups * GUESSES * all; ++i) {
+    for (uint32_t i = GUESSES * all; i < c->sums * GUESSES * all; ++i) {
         const uint32_t *from = c->guesses[i / (GUESSES * all)].of[i / GUESSES % all][i % GUESSES];
         uint32_t *to = sum->of[i / GUESSES % all][i % GUESSES];
         for (uint32_t t = 0; t < TIT_FIRST_LENGTH; ++t) {
@@ -232,32 +234,29 @@ static void number_pixels(const coder *c, uint32_t index, uint32_t *numbers, uin
 
 static void write_group(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
-    (void)worker;
+    const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
     const group_pixels *g = &c->pixels[index];
     const uint32_t count = g->width * g->height;
     uint32_t *numbers = tit_new(((size_t)count * 2U + 1U) * sizeof *numbers);
-    tit_copy_finder *finder = tit_new_zeroed(1, sizeof *finder);
-    c->groups[index].counts = &c->counts[index];
-    bool ok = numbers != NULL && finder != NULL && tit_symbols_reserve(&c->groups[index], count + 2U);
+    tit_copies copies = {0};
+    c->groups[index].counts = &c->counts[sum];
+    bool ok = numbers != NULL && tit_symbols_reserve(&c->groups[index], count + 2U);
     if (ok) {
         number_pixels(c, index, numbers, numbers + count);
-        ok = tit_find_copies(finder, numbers, numbers + count, count);
+        ok = tit_find_copies(&copies, numbers, numbers + count, count);
     }
     if (ok) {
         const tit_letters *l = c->letters;
         /* Distances go by the widest channel of a stream, and a single group shares one with the palette. */
         const bool with_palette = tit_frame_group_count(&l->frame) == 1U && l->colours > g->width;
         bool copied[TIT_MAX_CONTEXTS] = {false};
-        tit_keep_symbols(&c->groups[index], count, finder, tit_indexed_distances(l->classes),
+        tit_keep_symbols(&c->groups[index], count, &copies, tit_indexed_distances(l->classes),
                          with_palette ? l->colours : g->width, copied);
         note_copied(c, copied);
     } else {
         atomic_store(&c->failed, true);
     }
-    if (finder != NULL) {
-        tit_drop(finder->copies);
-    }
-    tit_drop(finder);
+    tit_drop(copies.items);
     tit_drop(numbers);
 }
 
@@ -285,19 +284,21 @@ bool tit_add_letters(tit_file *file, tit_pool *pool, const tit_letters *letters)
     }
     c->letters = letters;
     c->columns = (letters->frame.width + letters->frame.group_dim - 1U) / letters->frame.group_dim;
+    c->count = groups;
+    c->sums = tit_pool_sums(pool, groups);
     c->pixels = tit_new_zeroed(groups, sizeof *c->pixels);
-    c->guesses = tit_new_zeroed(groups, sizeof *c->guesses);
+    c->guesses = tit_new_zeroed(c->sums, sizeof *c->guesses);
     c->groups = tit_new_zeroed(groups, sizeof *c->groups);
-    c->counts = tit_new_zeroed(groups, sizeof *c->counts);
+    c->counts = tit_new_zeroed(c->sums, sizeof *c->counts);
     bool ok = c->pixels != NULL && c->guesses != NULL && c->groups != NULL && c->counts != NULL;
     if (ok) {
         tit_pool_run(pool, groups, read_group, c);
         ok = !atomic_load(&c->failed);
     }
     if (ok) {
-        choose_guesses(c, groups);
+        choose_guesses(c);
         tit_pool_run(pool, groups, write_group, c);
-        for (uint32_t i = 1; i < groups; ++i) {
+        for (uint32_t i = 1; i < c->sums; ++i) {
             tit_add_counts(c->counts, &c->counts[i], tit_indexed_contexts(letters->classes));
         }
         uint32_t copied[TIT_MAX_CLASSES];

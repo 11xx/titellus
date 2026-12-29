@@ -38,6 +38,19 @@ void tit_pool_close(tit_pool *pool);
 uint32_t tit_pool_threads(const tit_pool *pool);
 
 /*
+ * How many sums tasks need that each add to one of them: as many as threads, or as tasks if there are fewer. The other
+ * function says which one is for a task.
+ */
+static inline uint32_t tit_pool_sums(const tit_pool *pool, uint32_t tasks) {
+    const uint32_t threads = tit_pool_threads(pool);
+    return (tasks < threads) ? tasks : threads;
+}
+
+static inline uint32_t tit_pool_sum_of(uint32_t sums, uint32_t tasks, uint32_t worker, uint32_t index) {
+    return (sums < tasks) ? worker : index;
+}
+
+/*
  * Returns when task has been called once for each index below count, in no fixed order. A task can call it too: threads
  * without work help wherever pieces are left.
  */

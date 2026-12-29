@@ -44,7 +44,7 @@ uint32_t tit_sum_costs(const tit_symbol *symbols, uint32_t count, const tit_toke
  * that they stand for. distances is the context of the copies' distances, and width that of the stream's widest
  * channel. If copied is not null it notes the contexts of all pixels inside of copies.
  */
-void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copy_finder *copies, uint32_t distances, uint32_t width,
+void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copies *copies, uint32_t distances, uint32_t width,
                       bool copied[TIT_MAX_CONTEXTS]);
 
 #endif

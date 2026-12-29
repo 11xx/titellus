@@ -1,10 +1,9 @@
 #include "copies.h"
 
-#include <string.h>
-
 #include "memory.h"
 
 enum {
+    HASH_BITS = 13,
     PROBE = 4, /* numbers that a candidate has to share */
     BASE_COST = 10 * TIT_COST_BIT, /* of a copy, besides the bits of its distance and its length */
     LEAST_COST = 10 * TIT_COST_BIT, /* what the first numbers have to cost to be worth a search */
@@ -20,13 +19,13 @@ static uint32_t floor_log2(uint32_t v) {
 
 static uint32_t hash_of(const uint32_t *v) {
     const uint32_t h = (v[0] * 0x9E3779B1U) ^ (v[1] * 0x85EBCA77U) ^ (v[2] * 0xC2B2AE3DU) ^ (v[3] * 0x27D4EB2FU);
-    return (h ^ h >> 15U) * 0x2545F491U >> (32U - TIT_COPY_HASH_BITS);
+    return (h ^ h >> 15U) * 0x2545F491U >> (32U - HASH_BITS);
 }
 
 /* What a copy saves that starts here, from the last place where the same numbers stood. */
-static int32_t find_copy(const tit_copy_finder *f, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
+static int32_t find_copy(const uint32_t *heads, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
                          uint32_t count, tit_copy *copy) {
-    const uint32_t candidate = f->heads[hash_of(numbers + at)];
+    const uint32_t candidate = heads[hash_of(numbers + at)];
     if (candidate == 0U) {
         return 0;
     }
@@ -45,13 +44,17 @@ static int32_t find_copy(const tit_copy_finder *f, const uint32_t *numbers, cons
     return (int32_t)(spent[at + length] - spent[at]) - (int32_t)cost;
 }
 
-static void remember(tit_copy_finder *f, const uint32_t *numbers, uint32_t at) {
-    f->heads[hash_of(numbers + at)] = at + 1U;
+static void remember(uint32_t *heads, const uint32_t *numbers, uint32_t at) {
+    heads[hash_of(numbers + at)] = at + 1U;
 }
 
-bool tit_find_copies(tit_copy_finder *f, const uint32_t *numbers, const uint32_t *spent, uint32_t count) {
-    memset(f->heads, 0, sizeof f->heads);
-    f->count = 0;
+bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count) {
+    /* One more than the last place of each hash, or 0. */
+    uint32_t *heads = tit_new_zeroed((size_t)1U << HASH_BITS, sizeof *heads);
+    if (heads == NULL) {
+        return false;
+    }
+    bool ok = true;
     uint32_t at = 0;
     while (at + PROBE < count) {
         if (spent[at + PROBE] - spent[at] < LEAST_COST) {
@@ -59,36 +62,38 @@ bool tit_find_copies(tit_copy_finder *f, const uint32_t *numbers, const uint32_t
             continue;
         }
         tit_copy copy = {0};
-        int32_t saved = find_copy(f, numbers, spent, at, count, &copy);
-        remember(f, numbers, at);
+        int32_t saved = find_copy(heads, numbers, spent, at, count, &copy);
+        remember(heads, numbers, at);
         if (saved <= 0) {
             at += 1U;
             continue;
         }
         while (copy.length < ENTIRE && copy.at + 1U + PROBE < count) {
             tit_copy later = {0};
-            const int32_t more = find_copy(f, numbers, spent, copy.at + 1U, count, &later);
+            const int32_t more = find_copy(heads, numbers, spent, copy.at + 1U, count, &later);
             if (more <= saved) {
                 break;
             }
-            remember(f, numbers, copy.at + 1U);
+            remember(heads, numbers, copy.at + 1U);
             saved = more;
             copy = later;
         }
-        tit_copy *copies = tit_grow(f->copies, &f->capacity, f->count + 1U, sizeof *copies);
-        if (copies == NULL) {
-            return false;
+        tit_copy *grown = tit_grow(copies->items, &copies->capacity, copies->count + 1U, sizeof *grown);
+        if (grown == NULL) {
+            ok = false;
+            break;
         }
-        f->copies = copies;
-        copies[f->count++] = copy;
+        copies->items = grown;
+        grown[copies->count++] = copy;
         for (uint32_t i = copy.at + 1U; i < copy.at + copy.length && i + PROBE < count; ++i) {
             if (spent[i + PROBE] - spent[i] >= LEAST_COST) {
-                remember(f, numbers, i);
+                remember(heads, numbers, i);
             }
         }
         at = copy.at + copy.length;
     }
-    return true;
+    tit_drop(heads);
+    return ok;
 }
 
 /*
