@@ -11,7 +11,7 @@ import sys
 import tempfile
 import zlib
 
-TOOL = sys.argv[1]
+TOOL = os.path.abspath(sys.argv[1])  # tests run it in other places
 WIDTH, HEIGHT = 40, 30
 SRGB_POINTS = (31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000)
 P3_POINTS = (31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000)
