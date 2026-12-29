@@ -95,13 +95,15 @@ damage:
 	$(MAKE) --no-print-directory OUT=$(OUT)/damage CFLAGS='-O2 -g $(SANITIZERS)' $(OUT)/damage/tests/test_damage
 	$(OUT)/damage/tests/test_damage $(DAMAGE_FIRST) $(DAMAGE_FILES)
 
-# Lets clang's libFuzzer look for broken files that reach new code, for this many seconds.
+# Lets clang's libFuzzer look for broken files that reach new code, for this many seconds. FUZZER=fuzz_play tries the
+# player, for which a few recordings should be put into the corpus first.
 FUZZ_SECONDS ?= 600
+FUZZER ?= fuzz_read
 fuzz:
 	@mkdir -p $(OUT)/fuzz/corpus
-	clang -std=c11 -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) tests/fuzz_read.c \
-	    $(wildcard tests/make_*.c) tests/damage_case.c $(SOURCES) -o $(OUT)/fuzz/fuzz_read
-	$(OUT)/fuzz/fuzz_read -max_len=40000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
+	clang -std=c11 -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) tests/$(FUZZER).c \
+	    $(wildcard tests/make_*.c) tests/damage_case.c $(SOURCES) -o $(OUT)/fuzz/$(FUZZER)
+	$(OUT)/fuzz/$(FUZZER) -max_len=40000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
 	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus
 
 # Lets the readers that "make -C bench readers" builds compare 830 random pages. Another PAGES_FIRST gives other pages.

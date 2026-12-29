@@ -553,6 +553,32 @@ static void check_calls(void) {
     free(file.data);
 }
 
+/* So many colours on a page that their numbers need more than the 16 bits that a recording promises. */
+static void check_many_colours(void) {
+    enum { SIDE = 1100, STEP = 5 };
+    movie m = {.width = SIDE, .height = SIDE, .count = 2U, .ticks = {1U, 1U}};
+    uint32_t colour = 1;
+    for (uint32_t i = 0; i < m.count; ++i) {
+        m.frames[i] = malloc((size_t)SIDE * SIDE * sizeof *m.frames[i]);
+        CHECK(m.frames[i] != NULL);
+        fill_box(&m, m.frames[i], (titellus_rectangle){.width = SIDE, .height = SIDE}, 0xFFFFFFU);
+        for (uint32_t at = 0; at < SIDE * SIDE; at += (at % SIDE + STEP < SIDE) ? STEP : SIDE * STEP - at % SIDE) {
+            m.frames[i][at] = 0xFF000000U | colour++ * 2654435761U >> 8U;
+        }
+    }
+    bytes file = {0};
+    CHECK(record(&m, TITELLUS_RGB, NULL, 0U, &file) == TITELLUS_OK);
+    uint8_t *rgb = new_rgb(&m);
+    titellus_player *p = NULL;
+    uint32_t shown = 0;
+    CHECK(titellus_player_open(file.data, file.size, NULL, TITELLUS_RGB, &p) == TITELLUS_OK);
+    CHECK(play(p, &m, rgb, &shown) == TITELLUS_OK && shown == m.count);
+    titellus_player_close(p);
+    free(rgb);
+    free(file.data);
+    free_movie(&m);
+}
+
 /* A model of the slots, by which animations are made that use them in every way that the player knows. */
 typedef struct model {
     uint32_t *slots[4]; /* null for an empty one */
@@ -696,6 +722,7 @@ int main(int argc, char **argv) {
     const uint32_t movies = (argc > 2) ? (uint32_t)strtoul(argv[2], NULL, 10) : 60U;
     const uint32_t broken = (argc > 3) ? (uint32_t)strtoul(argv[3], NULL, 10) : 150U;
     check_calls();
+    check_many_colours();
     for (uint32_t i = 0; i < movies; ++i) {
         check_movie(first + i);
         check_made(first + i);

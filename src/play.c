@@ -333,7 +333,8 @@ static titellus_status seek(titellus_player *p, uint64_t time) {
     uint64_t next = m.at;
     uint64_t start = m.start;
     while (status == TITELLUS_OK && !m.is_last) {
-        status = read_moment(p, next, start, &m, &next);
+        /* A frame counts little here, but the caller may want to stop. */
+        status = tit_guard_spend(&p->guard, 1U) ? read_moment(p, next, start, &m, &next) : tit_guard_status(&p->guard);
         if (status == TITELLUS_OK && m.may_be_full) {
             status = note_moment(p, &list, &m);
         }
