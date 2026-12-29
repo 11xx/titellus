@@ -20,10 +20,13 @@ enum {
 };
 
 /*
- * The first way tells more numbers apart, which pays in all but short lists, where it hardly matters. The second has
- * room for all numbers.
+ * The first way tells more numbers apart, which pays in all but short lists. The second has room for all numbers. A
+ * short list, of which a recording has thousands, is written in both, and the smaller one is taken.
  */
-enum { WAYS = 2 };
+enum {
+    WAYS = 2,
+    SHORT_LIST = 1 << 10, /* numbers */
+};
 static const tit_uint_config ways[WAYS] = {{.split = 7, .msb = 1, .lsb = 1}, {.split = 4, .msb = 2, .lsb = 0}};
 
 /* A list of patches as it is written in one of these ways. */
@@ -89,15 +92,21 @@ static bool put_list(tit_bits *out, tit_pool *pool, const patch_list *s) {
     return ok;
 }
 
+static uint64_t length_of(const tit_bits *bits) {
+    return (uint64_t)bits->len * 8U + bits->count;
+}
+
 bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, uint32_t count, const tit_spot *spots,
                      tit_patch_alpha alpha) {
     patch_list list = {.fits = false};
+    tit_bits written[WAYS] = {{0}};
     size_t room = 1U + count * 6U;
     for (uint32_t i = 0; i < count; ++i) {
         room += patches[i].count * 4U;
     }
     bool ok = tit_symbols_reserve(&list.symbols, room);
-    for (uint32_t w = 0; ok && !list.fits && w < WAYS; ++w) {
+    uint32_t best = WAYS;
+    for (uint32_t w = 0; ok && w < WAYS && (best == WAYS || room <= SHORT_LIST); ++w) {
         tit_drop(list.symbols.counts);
         list.symbols.count = 0;
         list.symbols.counts = tit_new_zeroed(1, sizeof *list.symbols.counts);
@@ -105,8 +114,15 @@ bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, ui
         if (ok) {
             list_patches(&list, w, patches, count, spots, alpha);
         }
+        if (ok && list.fits) {
+            ok = put_list(&written[w], pool, &list);
+            best = (best == WAYS || length_of(&written[w]) < length_of(&written[best])) ? w : best;
+        }
     }
-    ok = ok && list.fits && put_list(out, pool, &list);
+    ok = ok && best < WAYS && tit_put_bits(out, &written[best]);
+    for (uint32_t w = 0; w < WAYS; ++w) {
+        tit_drop(written[w].data);
+    }
     tit_drop(list.symbols.items);
     tit_drop(list.symbols.counts);
     return ok;
