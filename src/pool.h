@@ -18,9 +18,9 @@ typedef void (*tit_task)(void *context, uint32_t worker, uint32_t index);
 
 /*
  * Starts one helper at once, which starts others while the caller goes on: up to at_first threads with the calling one,
- * or up to threads when that is fewer. Null when memory runs out; a thread that does not start is done without. The
- * threads take the memory of memory.h from the heap, which has as many workers and outlives the pool. Without one the
- * pool has its own, for the calling thread too, and what was taken from it goes with the pool.
+ * which is two or more, or up to threads when that is fewer. Null when memory runs out; a thread that does not start is
+ * done without. The threads take the memory of memory.h from the heap, which has as many workers and outlives the pool.
+ * Without one the pool has its own, for the calling thread too, and what was taken from it goes with the pool.
  */
 tit_pool *tit_pool_open(uint32_t threads, uint32_t at_first, tit_heap *heap);
 

@@ -13,8 +13,8 @@
 titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_t *planes, tit_read_frame *sheet);
 
 /*
- * Reads up to TIT_MOST_LANES groups of a frame that was reserved, but more than one only if it has a lane plan. Any
- * thread may read any groups. Those with samples that need more bits are marked.
+ * Reads up to TIT_MOST_LANES groups of a frame that was reserved, but more than one only if it has a lane plan. Several
+ * threads may do so at once with different groups. Those with samples that need more bits are marked.
  */
 titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
                                uint32_t count);
