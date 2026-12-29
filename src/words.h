@@ -30,6 +30,8 @@ typedef struct tit_column {
     uint32_t ink;
 } tit_column;
 
+enum { TIT_CELLS_BEHIND = 8 }; /* that may be read behind the last one of all words */
+
 typedef struct tit_glyph {
     uint64_t hash;
     uint32_t word;

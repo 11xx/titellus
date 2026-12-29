@@ -73,7 +73,7 @@ bool tit_add_strips(tit_grid *g, tit_words *words) {
     words->words = more;
     g->first_word = words->count;
     const size_t pixels = list_strips(g, words);
-    uint32_t *cells = tit_resize(words->cells, (before + pixels + 1U) * sizeof *cells);
+    uint32_t *cells = tit_resize(words->cells, (before + pixels + TIT_CELLS_BEHIND) * sizeof *cells);
     if (cells == NULL) {
         return false;
     }

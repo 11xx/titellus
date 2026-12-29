@@ -265,7 +265,7 @@ static bool settle_words(search *s, tit_pool *pool) {
     if (cells > FULL_CELLS) {
         tit_pool_widen(pool);
     }
-    found->cells = tit_new_zeroed(cells + 1U, sizeof *found->cells);
+    found->cells = tit_new_zeroed(cells + TIT_CELLS_BEHIND, sizeof *found->cells);
     found->columns = tit_new(((size_t)columns + 1U) * sizeof *found->columns);
     return found->cells != NULL && found->columns != NULL;
 }

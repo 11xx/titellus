@@ -14,8 +14,11 @@ enum {
     PATCH_PIXELS = 4096, /* of a piece that is a part of something larger, as a wallpaper, more likely than letters */
     MANY_PIXELS = 1 << 15, /* in pieces that are photographs at first sight */
     COLOUR_BITS = 9,
+    LANES = 8, /* cells at once; as many may be read behind a row */
     SHEET_BITS = 4000, /* of a sheet that would be there for photographs alone */
 };
+
+#define ALL UINT32_MAX
 
 typedef struct patches {
     const tit_words *words;
@@ -39,15 +42,24 @@ typedef struct chunk_notes {
 /* What the pixels of a row but the first one take as changes. */
 static inline __attribute__((always_inline)) uint32_t price_inner(const uint32_t *restrict row,
                                                                   const uint32_t *restrict above, uint32_t width) {
+    static const uint32_t masks[2 * LANES] = {ALL, ALL, ALL, ALL, ALL, ALL, ALL, ALL};
+    uint32_t sums[LANES] = {0};
+    for (uint32_t x = 0; x + 1U < width; x += LANES) {
+        const uint32_t left_over = width - 1U - x;
+        const uint32_t *mask = masks + LANES - ((left_over < LANES) ? left_over : (uint32_t)LANES);
+        for (uint32_t i = 0; i < LANES; ++i) {
+            const uint32_t cell = row[x + i + 1U];
+            const uint32_t left = row[x + i];
+            const uint32_t up = above[x + i + 1U];
+            const uint32_t up_left = above[x + i];
+            const uint32_t price = tit_price_change(cell, left, up, up_left);
+            const uint32_t is_even = (uint32_t)(((cell ^ left) | (cell ^ up) | (cell ^ up_left)) == 0U);
+            sums[i] += (price - is_even * (3U * 8U - 2U)) & mask[i];
+        }
+    }
     uint32_t sum = 0;
-    for (uint32_t x = 0; x + 1U < width; ++x) {
-        const uint32_t cell = row[x + 1U];
-        const uint32_t left = row[x];
-        const uint32_t up = above[x + 1U];
-        const uint32_t up_left = above[x];
-        const uint32_t price = tit_price_change(cell, left, up, up_left);
-        const uint32_t is_even = (uint32_t)(((cell ^ left) | (cell ^ up) | (cell ^ up_left)) == 0U);
-        sum += price - is_even * (3U * 8U - 2U);
+    for (uint32_t i = 0; i < LANES; ++i) {
+        sum += sums[i];
     }
     return sum;
 }
@@ -60,7 +72,7 @@ TIT_AVX2 static uint32_t price_inner_avx2(const uint32_t *row, const uint32_t *a
 
 /* What a row takes as changes. */
 static uint32_t price_row(const uint32_t *row, const uint32_t *above, uint32_t width) {
-    static const uint32_t nothing[TIT_MAX_PIECE_WIDTH];
+    static const uint32_t nothing[TIT_MAX_PIECE_WIDTH + LANES];
     above = (above != NULL) ? above : nothing;
     const uint32_t first = ((row[0] | above[0]) == 0U) ? 2U : tit_price_change(row[0], 0U, above[0], 0U);
 #if TIT_X86
