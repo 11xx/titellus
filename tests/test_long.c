@@ -115,6 +115,21 @@ static size_t bytes_of(titellus_layout layout) {
     return (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
 }
 
+/* Letters that never come again, line by line, far more than are looked at together. */
+static titellus_picture draw_letters(uint32_t height) {
+    titellus_picture page = draw(PAGE_TEXT, height);
+    uint8_t *pixels = (uint8_t *)(uintptr_t)page.pixels;
+    memset(pixels, UINT8_MAX, page.stride * height);
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 10; y % LINE >= 3U && y % LINE < 3U + GLYPH_SIDE && x + 10U < WIDTH; ++x) {
+            if (x % GLYPH_SIDE < GLYPH_SIDE - 2U && mix(y * 4096U + x) % 2U == 0U) {
+                put(pixels + y * page.stride + (size_t)x * CHANNELS, 20U, 30U, 40U);
+            }
+        }
+    }
+    return page;
+}
+
 typedef struct source {
     const titellus_picture *page;
     uint32_t next; /* the row that has to be asked for */
@@ -226,6 +241,16 @@ static void check_text(void) {
     CHECK(titellus_write(&page, NULL, &file, &half) == TITELLUS_OK);
     CHECK(size < half * 2U + half / 10U);
     titellus_free(file);
+    free((void *)(uintptr_t)page.pixels);
+}
+
+/* A leaf can hold more letters than new ones are compared with. */
+static void check_many_letters(void) {
+    const titellus_picture page = draw_letters(20000U);
+    const size_t memory = (size_t)1 << 28U; /* for all of it in one leaf, which a page of this size is not without it */
+    bool is_early = false;
+    (void)check_page(&page, memory, 5U, &is_early);
+    CHECK(!is_early);
     free((void *)(uintptr_t)page.pixels);
 }
 
@@ -355,6 +380,7 @@ static void check_stops(void) {
 /* Any argument leaves out the page that takes the longest. */
 int main(int count, char **arguments) {
     (void)arguments;
+    check_many_letters();
     check_parts();
     check_kinds_of_pictures();
     check_random_pages();

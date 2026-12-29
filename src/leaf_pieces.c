@@ -225,6 +225,7 @@ static bool gather_words(merge *m) {
         const uint32_t piece = m->known_pieces[i];
         m->words.words[i] = l->words.words[piece];
         m->words.words[i].y = i << WORD_SHIFT;
+        columns += l->words.words[piece].width;
         glyphs += l->glyph_ends[piece] - glyphs_before(l, piece);
     }
     m->words.count = m->known;
@@ -251,30 +252,32 @@ static bool gather_words(merge *m) {
         m->word_of[i] = numbers[word];
     }
     const bool has_cells = extend_cells(l, cells);
-    tit_column *more_columns = tit_extend(l->words.columns, &l->column_room, columns, sizeof *more_columns);
-    l->words.columns = (more_columns != NULL) ? more_columns : l->words.columns;
+    m->words.columns = tit_new((columns + 1U) * sizeof *m->words.columns); /* numbered from 0, as matching wants */
     m->glyph_capacity = glyphs + own->glyph_count + 1U;
     m->words.glyphs = tit_new(m->glyph_capacity * sizeof *m->words.glyphs);
-    if (!has_cells || more_columns == NULL || m->words.glyphs == NULL) {
+    if (!has_cells || m->words.columns == NULL || m->words.glyphs == NULL) {
         return false;
     }
     m->words.cells = l->words.cells;
-    m->words.columns = more_columns;
     m->words.view = &l->view;
+    columns = 0;
     for (uint32_t i = 0; i < m->known; ++i) {
         const uint32_t piece = m->known_pieces[i];
+        tit_word *w = &m->words.words[i];
+        memcpy(m->words.columns + columns, l->words.columns + w->columns, w->width * sizeof *m->words.columns);
+        w->columns = (uint32_t)columns;
+        columns += w->width;
         for (uint32_t g = glyphs_before(l, piece); g < l->glyph_ends[piece]; ++g) {
             m->words.glyphs[m->words.glyph_count] = l->words.glyphs[g];
             m->words.glyphs[m->words.glyph_count++].word = i;
         }
     }
     cells = l->cell_room.count;
-    columns = l->column_room.count;
     for (uint32_t i = m->known; i < m->words.count; ++i) {
         const uint32_t word = sources[i - m->known];
         tit_word *w = &m->words.words[i];
         memcpy(m->words.cells + cells, own->cells + w->cells, (size_t)w->width * w->height * sizeof *own->cells);
-        memcpy(more_columns + columns, own->columns + w->columns, w->width * sizeof *more_columns);
+        memcpy(m->words.columns + columns, own->columns + w->columns, w->width * sizeof *m->words.columns);
         for (uint32_t g = m->slice->first_glyphs[word]; g < own->glyph_count && own->glyphs[g].word == word; ++g) {
             m->words.glyphs[m->words.glyph_count] = own->glyphs[g];
             m->words.glyphs[m->words.glyph_count++].word = i;
