@@ -3,10 +3,13 @@
 #include <string.h>
 
 #include "ac_read.h"
+#include "cpu.h"
 #include "follow.h"
 #include "profile_read.h"
 #include "read_header.h"
 #include "read_transform.h"
+
+#define ALWAYS_INLINE inline __attribute__((always_inline))
 
 enum {
     FLAG_SMOOTHING = 128, /* that says to leave smoothing out, which only concerns pixels */
@@ -407,13 +410,54 @@ static titellus_status read_shared_coefficients(reader *r, tit_in *in) {
     return (status == TITELLUS_DAMAGED) ? fault(in) : status;
 }
 
+/* Adds what follows from luma to a block of chroma. False when a sum is one that no JPEG has. */
+static bool follow_block(const int16_t *luma, int16_t *chroma, const int64_t *steps) {
+    bool ok = true;
+    for (uint32_t i = 1; i < TIJ_COEFFICIENTS; ++i) {
+        const int64_t sum = chroma[i] + tij_follow_guess(luma[i], steps[i]);
+        ok = ok && sum >= -TIJ_MOST_VALUE && sum <= TIJ_MOST_VALUE;
+        chroma[i] = (int16_t)sum;
+    }
+    return ok;
+}
+
+/* The same for steps below SMALL_STEP, whose products fit into 32 bits. */
+static ALWAYS_INLINE bool follow_quickly(const int16_t *luma, int16_t *chroma, const int32_t *steps) {
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < TIJ_COEFFICIENTS; ++i) {
+        const int32_t guess = (luma[i] * steps[i] + (1 << (TIJ_FACTOR_BITS - 1))) >> TIJ_FACTOR_BITS;
+        const int32_t sum = chroma[i] + guess;
+        wrong |= (uint32_t)(sum + TIJ_MOST_VALUE + 1) | (uint32_t)(TIJ_MOST_VALUE + 1 - sum); /* all below 4096 */
+        chroma[i] = (int16_t)sum;
+    }
+    return wrong < 2U * (TIJ_MOST_VALUE + 1U);
+}
+
+#if TIT_X86
+TIT_AVX2 static bool follow_quickly_avx2(const int16_t *luma, int16_t *chroma, const int32_t *steps) {
+    return follow_quickly(luma, chroma, steps);
+}
+#endif
+
+static bool follow_small(const int16_t *luma, int16_t *chroma, const int32_t *steps) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return follow_quickly_avx2(luma, chroma, steps);
+    }
+#endif
+    return follow_quickly(luma, chroma, steps);
+}
+
 /* Adds to the coefficients of chroma what follows from those of luma, for the blocks of one group. */
 static bool follow_luma(const reader *r, uint32_t c, const low_area *a) {
+    enum { SMALL_STEP = 1 << 16 };
     const tij_component *luma = r->ac.components[1];
     const tij_component *p = r->ac.components[c];
     const uint32_t tiles = tij_divide_up(r->ac.columns, TIJ_TILE_BLOCKS);
     int32_t ratios[TIJ_COEFFICIENTS];
     int64_t steps[TIJ_COEFFICIENTS] = {0};
+    int32_t small_steps[TIJ_COEFFICIENTS] = {0};
+    bool is_small = true;
     tij_follow_ratios(r->jpeg->quants[luma->quant].values, r->jpeg->quants[p->quant].values, ratios);
     int32_t last = 0; /* factor that the steps are for */
     bool ok = true;
@@ -423,16 +467,22 @@ static bool follow_luma(const reader *r, uint32_t c, const low_area *a) {
             if (factor == 0) {
                 continue;
             }
-            for (uint32_t i = 1; factor != last && i < TIJ_COEFFICIENTS; ++i) {
-                steps[i] = tij_follow_step(ratios[i], tij_follow_scale(factor));
+            if (factor != last) {
+                is_small = true;
+                for (uint32_t i = 1; i < TIJ_COEFFICIENTS; ++i) {
+                    steps[i] = tij_follow_step(ratios[i], tij_follow_scale(factor));
+                    small_steps[i] = (int32_t)steps[i];
+                    is_small = is_small && steps[i] < SMALL_STEP && steps[i] > -SMALL_STEP;
+                }
+                last = factor;
             }
-            last = factor;
             const size_t at = ((size_t)y * p->columns + x) * TIJ_COEFFICIENTS;
-            for (uint32_t i = 1; i < TIJ_COEFFICIENTS; ++i) {
-                const int64_t sum = p->blocks[at + i] + tij_follow_guess(luma->blocks[at + i], steps[i]);
-                ok = ok && sum >= -TIJ_MOST_VALUE && sum <= TIJ_MOST_VALUE;
-                p->blocks[at + i] = (int16_t)sum;
-            }
+            int16_t *chroma = p->blocks + at;
+            const int16_t dc = chroma[0];
+            chroma[0] = 0;
+            ok &= is_small ? follow_small(luma->blocks + at, chroma, small_steps)
+                           : follow_block(luma->blocks + at, chroma, steps);
+            chroma[0] = dc;
         }
     }
     return ok;
