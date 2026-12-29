@@ -18,18 +18,20 @@ enum {
 };
 
 typedef struct tit_lane_channel {
-    /* Pairs of 16 bits for every lane, errors lower and slopes higher; a level counts those exceeded. */
-    int32_t limits[TIT_LANE_LEVELS - 1][TIT_LANES];
+    int16_t error_limits[TIT_LANE_LEVELS - 1]; /* a level counts those exceeded; the rest of a list cannot be */
+    int16_t slope_limits[7];
     int16_t before_limits[8];
+    uint32_t error_count;
+    uint32_t slope_count;
     uint32_t before_count;
-    uint16_t leaves[TIT_LANE_CELLS + 2]; /* where the slots of the code start; the highest bit asks for the gradient */
+    uint16_t leaves[TIT_LANE_CELLS]; /* where the slots of the code start, of those that ask for the predictor */
 } tit_lane_channel;
 
 /* What all groups of a frame share. */
 typedef struct tit_lane_plan {
     uint32_t channels;
     uint32_t log_alphabet;
-    tit_lane_slot *slots; /* of one code behind the other */
+    tit_lane_slot *slots; /* of one code behind the other, and all of them again, marked, for the gradient */
     struct tit_number_plan *numbers; /* or null; the groups hold palette numbers then, and nothing else here counts */
     struct tit_pairs_plan *pairs; /* or null; as with levels */
     struct tit_level_plan *levels; /* or null; numbers have prefix codes then, and only channels counts beside it */
