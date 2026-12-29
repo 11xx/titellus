@@ -83,9 +83,10 @@ Of the 85 other entries (programs at each of their levels and numbers of threads
 
 ## What it does not do
 
-- It writes 8 bits a channel, RGB or RGBA, always lossless, and has no levels to choose from.
-- It reads its own files and still lossless pictures of other writers with 1, 2, 4 or 8 bits a channel. Everything else, such as lossy files and animations, is refused with a status that says so.
-- Colour profiles are neither written nor applied. `titellus_read_info` tells when a file has other colours than sRGB, and the tool refuses such pictures unless `-s` says to take them for sRGB.
+- It writes 8 to 16 bits a channel, RGB or grey, with or without alpha. It is always lossless, and has no levels to choose from.
+- It reads its own files and still lossless pictures of other writers with 1, 2, 4 or 8 to 16 bits a channel. Everything else, such as lossy files, floating-point samples and animations, is refused with a status that says so.
+- It converts no colours. A file says what its colours are, by the numbers that a PNG has in its chunk `cICP` or with an ICC profile, and `titellus_read_info` tells a program what it has to convert.
+- It is made to be fast with colours of 8 bits. Deep and grey pictures take several times as long to write and to read.
 
 ## Tests and measurements
 
