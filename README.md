@@ -125,6 +125,7 @@ Of the 85 other entries (programs at each of their levels and numbers of threads
     make check         strict build, then with sanitizers, then without vector code
     make check-tool    tries the command line tool; needs Python
     make damage        reads thousands of damaged files
+    make search        writes random pages for a minute and compares them
 
 [`bench/`](bench/README.md) compares it with other writers and readers of lossless pictures and draws the graph. The files it writes are checked with libjxl, jxl-oxide and jxl-rs, pixel by pixel.
 

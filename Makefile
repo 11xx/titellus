@@ -108,6 +108,13 @@ damage:
 	$(MAKE) --no-print-directory OUT=$(OUT)/damage CFLAGS='-O2 -g $(SANITIZERS)' $(OUT)/damage/tests/test_damage
 	$(OUT)/damage/tests/test_damage $(DAMAGE_FIRST) $(DAMAGE_FILES)
 
+# Writes random pages with the sanitizers on, for this many seconds, and compares what is read back.
+SEARCH_FIRST ?= 1
+SEARCH_SECONDS ?= 60
+search:
+	$(MAKE) --no-print-directory OUT=$(OUT)/damage CFLAGS='-O2 -g $(SANITIZERS)' $(OUT)/damage/tests/search_write
+	$(OUT)/damage/tests/search_write $(SEARCH_FIRST) $(SEARCH_SECONDS)
+
 # Lets clang's libFuzzer look for broken files that reach new code, for this many seconds. FUZZER=fuzz_play tries the
 # player, for which a few recordings should be put into the corpus first.
 FUZZ_SECONDS ?= 600
@@ -155,4 +162,4 @@ clean:
 # Kept, although only named by patterns.
 .SECONDARY: $(TEST_PARTS) $(TESTS)
 
-.PHONY: all tool test check check-readers check-tool bench damage fuzz format install install-tool clean FORCE
+.PHONY: all tool test check check-readers check-tool bench damage search fuzz format install install-tool clean FORCE
