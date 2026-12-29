@@ -7,8 +7,9 @@
 
 /*
  * A short way for the frames that this library writes last: one palette for all planes with patches that are added or
- * put in place, or a photograph. Rows go from the numbers of their colours to the caller's pixels at once, and patches
- * are put on 8-bit pixels while these are still in the cache. What does not fit goes the general way, to equal pixels.
+ * put in place, or a photograph. The numbers of colours become the caller's pixels without samples in between, and
+ * patches are put on 8-bit pixels while these are still in the cache. What does not fit goes the general way, to equal
+ * pixels.
  */
 typedef struct tit_direct {
     const tit_frame_context *context;

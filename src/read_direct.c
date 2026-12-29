@@ -20,18 +20,16 @@ static void order_planes(const tit_plane_kinds *k, const tit_output *o, int32_t 
     planes[3] = o->alpha;
 }
 
-/* Nothing may be replaced where the frame is added to another one: with several threads that may be done first. */
-static bool is_simple(uint8_t mode, bool may_replace) {
-    return (mode == TIT_BLEND_REPLACE && may_replace) || mode == TIT_BLEND_ADD || mode == TIT_BLEND_KEEP;
+static bool is_simple(uint8_t mode) {
+    return mode == TIT_BLEND_REPLACE || mode == TIT_BLEND_ADD || mode == TIT_BLEND_KEEP;
 }
 
 /* Only planes that are seen matter, since simple modes mix each plane with itself alone. */
 static bool are_patches_simple(const tit_plane_kinds *k, const tit_read_frame *frame, int32_t alpha) {
     const tit_patches *p = &frame->patches;
-    const bool may_replace = frame->header.blends == NULL || frame->header.blends[0].mode == TIT_BLEND_REPLACE;
     for (uint32_t i = 0; i < p->blend_count; i += k->extras + 1U) {
-        if (!is_simple(p->blends[i].mode, may_replace) ||
-            (alpha != TIT_NO_ALPHA && !is_simple(p->blends[i + (uint32_t)alpha - k->colours + 1U].mode, may_replace))) {
+        if (!is_simple(p->blends[i].mode) ||
+            (alpha != TIT_NO_ALPHA && !is_simple(p->blends[i + (uint32_t)alpha - k->colours + 1U].mode))) {
             return false;
         }
     }
