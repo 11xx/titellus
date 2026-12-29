@@ -12,7 +12,7 @@ enum {
     MAX_SIDE = 1 << 30,
 };
 
-/* What has to survive the jump out of libpng when it finds an error, so the function that jumps back only points to it. */
+/* What has to survive the jump out of libpng at an error, so the function that jumps back only points to it. */
 typedef struct png_job {
     FILE *file;
     png_structp png;

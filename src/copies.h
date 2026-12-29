@@ -24,8 +24,8 @@ typedef struct tit_copies {
 } tit_copies;
 
 /*
- * Adds the copies among count numbers to a list. spent holds, for each of them and for the end, what all numbers before it cost
- * when none are copied. False when memory runs out.
+ * Adds the copies among count numbers to a list. spent holds, for each of them and for the end, what all numbers before
+ * it cost when none are copied. False when memory runs out.
  */
 bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count);
 

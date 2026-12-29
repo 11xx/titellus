@@ -5,8 +5,8 @@
 #include <stdio.h>
 
 /*
- * A file that takes its place once it is complete: until then the old one stays, which may be the very source of the new
- * one. Pipes and devices, and the standard output for "-", are written to at once.
+ * A file that takes its place once it is complete: until then the old one stays, which may be the very source of the
+ * new one. Pipes and devices, and the standard output for "-", are written to at once.
  */
 typedef struct out_file {
     FILE *stream;
