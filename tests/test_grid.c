@@ -296,6 +296,6 @@ int main(int count, char **arguments) {
     if (count > 1) {
         fprintf(stderr, "\n");
     }
-    CHECK(seen * 3U >= plain && others > 0U);
+    CHECK(terminals < TERMINALS || (seen * 2U >= plain && others > 0U)); /* a few may be of any kind */
     return 0;
 }
