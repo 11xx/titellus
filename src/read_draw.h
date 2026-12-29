@@ -15,14 +15,19 @@ typedef struct tit_drawing {
     tit_heap *heap; /* or null while malloc has been good enough */
     size_t heap_size; /* that it may have at most */
     tit_pool *pool; /* or null while one thread has been enough */
-    uint32_t threads; /* that may be started */
+    uint32_t threads; /* that may be started, by which the work is cut */
+    bool is_alone; /* one thread does all of it after all */
+    bool is_tight; /* memory may run out, so frames are opened in turn: what they need must not be chance */
     bool is_cut; /* the file ends before its last frame does */
 } tit_drawing;
 
 /* Makes the heap. Without memory for it all goes on as before. */
 void tit_drawing_open_heap(tit_drawing *drawing);
 
-/* Goes on with one thread. */
+/*
+ * Goes on with one thread. The work stays cut as it was, so that this never needs more memory than several threads did
+ * that happened to work one after the other.
+ */
 void tit_drawing_stop_threads(tit_drawing *drawing);
 
 /* Draws a part of the picture. Of a frame that can be read in parts, only the groups that it depends on are read. */

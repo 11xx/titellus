@@ -218,9 +218,11 @@ titellus_status titellus_reader_open(const uint8_t *file, size_t size, const tit
         titellus_reader_close(r);
         return status;
     }
+    const size_t plenty = memory_for(&r->drawing.picture, size);
     if (options == NULL || options->memory == 0U) {
-        r->guard.memory = memory_for(&r->drawing.picture, size);
+        r->guard.memory = plenty;
     }
+    r->drawing.is_tight = r->guard.memory < plenty;
     /* A heap keeps what it once had, so what it may take is set aside. */
     const size_t share = r->guard.memory / HEAP_SHARE;
     r->drawing.heap_size = (share < HEAP_LEAST) ? 0U : share;
@@ -253,7 +255,7 @@ titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle
     tit_heap_worker *former = tit_heap_enter(d->heap, 0U);
     titellus_status status = tit_draw(d, &output);
     if (status == TITELLUS_TOO_LARGE && d->pool != NULL && atomic_load(&reader->guard.is_short)) {
-        /* How much several threads need at once is up to chance. One needs the least, and always the same. */
+        /* How much several threads need at once is up to chance. One doing the same needs the least, and always so. */
         tit_drawing_stop_threads(d);
         tit_guard_start(&reader->guard, work_for(d));
         status = tit_draw(d, &output);

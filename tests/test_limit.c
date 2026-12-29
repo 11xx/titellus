@@ -72,9 +72,9 @@ static void check_limit(const uint8_t *file, size_t size, size_t limit, const ui
     exit(0);
 }
 
-/* Whether several threads read the page with this limit. */
-static bool is_enough(const titellus_picture *page, const uint8_t *file, size_t size, size_t limit) {
-    const titellus_options options = {.threads = 8U, .memory = limit};
+/* Whether so many threads read the page with this limit. */
+static bool is_enough(const titellus_picture *page, const uint8_t *file, size_t size, uint32_t threads, size_t limit) {
+    const titellus_options options = {.threads = threads, .memory = limit};
     uint8_t *pixels = NULL;
     const titellus_status status = titellus_read_new(file, size, &options, page->layout, &pixels, NULL);
     CHECK(status == TITELLUS_OK || status == TITELLUS_TOO_LARGE);
@@ -82,24 +82,42 @@ static bool is_enough(const titellus_picture *page, const uint8_t *file, size_t 
     return status == TITELLUS_OK;
 }
 
-static void check_same_answers(uint32_t seed) {
-    const titellus_picture page = draw_page(seed, MOST_SIDE);
-    uint8_t *file = NULL;
-    size_t size = 0;
-    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+/* The least limit that is enough, about. Every answer on the way has to be the same each time. */
+static size_t least_limit(const titellus_picture *page, const uint8_t *file, size_t size, uint32_t threads) {
     size_t low = 0;
     size_t high = (size_t)LAST_LIMIT * MEBIBYTE;
     while (high - low > NEAR) {
         const size_t middle = low + (high - low) / 2U;
-        const bool is_first = is_enough(&page, file, size, middle);
+        const bool is_first = is_enough(page, file, size, threads, middle);
         for (uint32_t i = 1; i < REPEATS; ++i) {
-            CHECK(is_enough(&page, file, size, middle) == is_first);
+            CHECK(is_enough(page, file, size, threads, middle) == is_first);
         }
         low = is_first ? low : middle;
         high = is_first ? middle : high;
     }
-    titellus_free(file);
-    free((void *)(uintptr_t)page.pixels);
+    return high;
+}
+
+/*
+ * Work for several threads is cut in smaller pieces, which one of them could read with less memory than large ones. If
+ * that is ever enough it always has to be, so where memory is short they are read one by one. Then several threads need
+ * no more than one, and on some pages less.
+ */
+static void check_same_answers(void) {
+    uint32_t smaller = 0;
+    for (uint32_t seed = 1; seed <= PAGES; ++seed) {
+        const titellus_picture page = draw_page(seed, MOST_SIDE);
+        uint8_t *file = NULL;
+        size_t size = 0;
+        CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+        const size_t of_one = least_limit(&page, file, size, 1U);
+        const size_t of_many = least_limit(&page, file, size, 8U);
+        CHECK(of_many <= of_one);
+        smaller += (of_many < of_one) ? 1U : 0U;
+        titellus_free(file);
+        free((void *)(uintptr_t)page.pixels);
+    }
+    CHECK(smaller > 0U);
 }
 
 int main(void) {
@@ -118,8 +136,6 @@ int main(void) {
         check_limit(file, size, limit, noise[0][0]);
     }
     titellus_free(file);
-    for (uint32_t i = 1; i <= PAGES; ++i) {
-        check_same_answers(i);
-    }
+    check_same_answers();
     return 0;
 }

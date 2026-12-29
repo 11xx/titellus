@@ -153,45 +153,42 @@ static uint8_t *output_at(const page_job *job, uint32_t y) {
            ((int64_t)y + f->top - o->area.top) * o->step_y;
 }
 
-/* Lets strips begin where a new piece of memory does. */
-static titellus_status cut_strips(page_job *job) {
-    const tit_area area = job->page->area;
-    const uint32_t bottom = area.top + area.height;
-    for (uint32_t round = 0; round < 2U; ++round) {
-        uint32_t count = 0;
-        uintptr_t last = 0;
-        for (uint32_t y = area.top; y < bottom; ++y) {
-            const uintptr_t memory = (uintptr_t)output_at(job, y) / STRIP_BYTES;
-            if (y > area.top && memory == last) {
-                continue;
-            }
-            last = memory;
-            if (round == 1U) {
-                job->strips[count] = (strip){.top = y, .bottom = bottom, .state = STRIP_NEW};
-                job->tops[count] = y;
-                if (count > 0U) {
-                    job->strips[count - 1U].bottom = y;
-                }
-            }
-            count += 1U;
-        }
-        if (round == 0U) {
-            job->strip_count = count;
-            job->strips = tit_guard_alloc(job->guard, count, sizeof *job->strips);
-            job->tops = tit_guard_alloc(job->guard, count, sizeof *job->tops);
-            if (job->strips == NULL || job->tops == NULL) {
-                return tit_guard_status(job->guard);
-            }
-        }
-    }
-    return TITELLUS_OK;
-}
-
 static uint32_t row_of(const page_job *job, uint32_t y) {
     return y / job->page->direct->frame->header.group_dim - job->first_row;
 }
 
-static titellus_status open_job(page_job *job) {
+/*
+ * Lets strips begin where a new piece of memory does. A thread that works alone gains nothing by that, and takes the
+ * rows of groups one by one. The room for the list is the same in both cases, wherever the memory lies.
+ */
+static titellus_status cut_strips(page_job *job, bool is_alone) {
+    const tit_area area = job->page->area;
+    const uint32_t bottom = area.top + area.height;
+    const int64_t step = job->page->direct->output->step_y;
+    const uint64_t bytes = (uint64_t)((step < 0) ? -step : step) * area.height;
+    const size_t room = (size_t)(bytes / STRIP_BYTES) + job->row_count + 2U;
+    job->strips = tit_guard_alloc(job->guard, room, sizeof *job->strips);
+    job->tops = tit_guard_alloc(job->guard, room, sizeof *job->tops);
+    if (job->strips == NULL || job->tops == NULL) {
+        return tit_guard_status(job->guard);
+    }
+    uintptr_t last = 0;
+    for (uint32_t y = area.top; y < bottom; ++y) {
+        const uintptr_t piece = is_alone ? row_of(job, y) : (uintptr_t)output_at(job, y) / STRIP_BYTES;
+        if (y > area.top && piece == last) {
+            continue;
+        }
+        last = piece;
+        if (job->strip_count > 0U) {
+            job->strips[job->strip_count - 1U].bottom = y;
+        }
+        job->tops[job->strip_count] = y;
+        job->strips[job->strip_count++] = (strip){.top = y, .bottom = bottom, .state = STRIP_NEW};
+    }
+    return TITELLUS_OK;
+}
+
+static titellus_status open_job(page_job *job, bool is_alone) {
     const tit_page *page = job->page;
     const uint32_t dim = page->direct->frame->header.group_dim;
     const tit_area a = page->area;
@@ -207,7 +204,7 @@ static titellus_status open_job(page_job *job) {
     if (job->rows == NULL || job->grounds == NULL) {
         return tit_guard_status(job->guard);
     }
-    const titellus_status status = cut_strips(job);
+    const titellus_status status = cut_strips(job, is_alone);
     if (status != TITELLUS_OK) {
         return status;
     }
@@ -464,7 +461,7 @@ titellus_status tit_page_draw(const tit_page *page, tit_pool *pool) {
     page_job job = {.page = page, .guard = page->direct->context->guard};
     pthread_mutex_init(&job.lock, NULL);
     pthread_cond_init(&job.wake, NULL);
-    const titellus_status status = open_job(&job);
+    const titellus_status status = open_job(&job, pool == NULL);
     if (status == TITELLUS_OK && pool != NULL) {
         tit_pool_run(pool, tit_pool_threads(pool), help_with_page, &job);
     } else if (status == TITELLUS_OK) {

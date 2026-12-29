@@ -392,7 +392,7 @@ void tit_drawing_open_heap(tit_drawing *d) {
 
 /* Lets up to this many threads work from here on. */
 static titellus_status start_threads(tit_drawing *d, uint32_t threads) {
-    if (threads <= 1U || (d->pool != NULL && tit_pool_threads(d->pool) >= threads)) {
+    if (d->is_alone || threads <= 1U || (d->pool != NULL && tit_pool_threads(d->pool) >= threads)) {
         return TITELLUS_OK;
     }
     tit_pool_close(d->pool);
@@ -404,7 +404,7 @@ static titellus_status start_threads(tit_drawing *d, uint32_t threads) {
 void tit_drawing_stop_threads(tit_drawing *d) {
     tit_pool_close(d->pool);
     d->pool = NULL;
-    d->threads = 1U;
+    d->is_alone = true;
 }
 
 static titellus_status run(const tit_drawing *d, uint32_t count, tit_task task, void *job) {
@@ -452,7 +452,8 @@ static titellus_status open_frames(tit_drawing *d, tit_area area) {
     const tit_read_frame *last = &d->frames[d->count - 1U];
     const tit_frame_header *f = &last->header;
     early_job job = {.drawing = d};
-    if (d->threads <= 1U || !f->has_patches || !f->covers || area.width < f->width || area.height < f->height) {
+    if (d->is_tight || d->threads <= 1U || !f->has_patches || !f->covers || area.width < f->width ||
+        area.height < f->height) {
         return TITELLUS_OK;
     }
     add_early(&job, (int32_t)d->count - 1);
