@@ -7,6 +7,7 @@
 #include "photo_plan.h"
 #include "photo_rows.h"
 #include "photo_stream.h"
+#include "photo_ways.h"
 
 enum {
     HEADER_BYTES = 32,
@@ -198,6 +199,7 @@ static photo_worker *open_worker(photo_job *job, uint32_t worker) {
         return NULL;
     }
     w->strip.is_sparse = job->pixels->cells != NULL;
+    memcpy(w->strip.is_light, job->limits.is_light, sizeof w->strip.is_light);
     return w;
 }
 
@@ -571,6 +573,10 @@ static bool make_plan(photo_job *job) {
 
 static bool run_job(photo_job *job, tit_pool *pool) {
     tit_photo *photo = job->photo;
+    if (job->pixels->cells != NULL &&
+        !tit_photo_choose_ways(job->limits.is_light, pool, job->pixels, job->group_dim, job->limits.plain)) {
+        return false;
+    }
     tit_pool_run(pool, job->count, look_at_group, job);
     atomic_store(&job->too_large, false);
     if (atomic_load(&job->failed) || open_worker(job, 0U) == NULL) {

@@ -604,7 +604,8 @@ static uint32_t add_region(const tree_builder *b, uint32_t box) {
     if (b->tree->count == TIT_TREE_NODES) {
         return NO_NODE;
     }
-    const uint32_t node = tit_add_leaf(b->tree, predictors[r->guess], 0, r->code);
+    const tit_predictor predictor = b->p->limits->is_light[b->channel] ? TIT_PREDICT_GRADIENT : predictors[r->guess];
+    const uint32_t node = tit_add_leaf(b->tree, predictor, 0, r->code);
     b->leaves[node] = 1U;
     return node;
 }
@@ -665,8 +666,9 @@ static uint32_t build_errors(const tree_builder *b, const error_part *parts, uin
     const uint32_t below = build_errors(b, parts, half);
     const uint32_t above = build_errors(b, parts + half, count - half);
     const error_part cut = parts[half].negative || parts[half].level == 0U ? parts[half - 1U] : parts[half];
-    const int32_t limit = tit_error_limits[b->p->grid->error[cut.level] - 1U];
-    return ask(b, TIT_WEIGHTED_ERROR, cut.negative ? -limit - 1 : limit, above, below);
+    const bool is_light = b->p->limits->is_light[b->channel];
+    const int32_t limit = (is_light ? tit_miss_limits : tit_error_limits)[b->p->grid->error[cut.level] - 1U];
+    return ask(b, is_light ? TIT_LEFT_LESS_GUESS : TIT_WEIGHTED_ERROR, cut.negative ? -limit - 1 : limit, above, below);
 }
 
 static uint32_t build_channel(const tree_builder *b) {
@@ -705,7 +707,7 @@ static uint32_t guard_channel(const tree_builder *b, uint32_t node) {
     while (tree->nodes[leaf].property != TIT_LEAF) {
         leaf = tree->nodes[leaf].data.question.below;
     }
-    return ask(b, TIT_WEIGHTED_ERROR, NEVER, leaf, node);
+    return ask(b, b->p->limits->is_light[b->channel] ? TIT_LEFT_LESS_GUESS : TIT_WEIGHTED_ERROR, NEVER, leaf, node);
 }
 
 /* The root has to be the first node. False when the tree is larger than a reader takes. */

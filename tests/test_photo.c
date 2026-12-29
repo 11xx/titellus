@@ -2,6 +2,7 @@
 #include "photo_pairs.h"
 #include "photo_quick.h"
 #include "photo_rows.h"
+#include "photo_ways.h"
 
 #include <string.h>
 
@@ -10,7 +11,7 @@
 #include "memory.h"
 #include "titellus.h"
 
-/* Bytes must not depend on vector instructions, on the number of threads or on the form of the pixels. */
+/* Bytes must not depend on vector instructions or on the number of threads. */
 typedef enum drawing {
     DRAW_FLAT,
     DRAW_NOISE,
@@ -24,7 +25,6 @@ typedef enum drawing {
 enum {
     DRAWINGS = DRAW_PATCHWORK + 1,
     QUICK_ENOUGH = 1 << 14, /* pixels for which the format allows the trees of the quick ways */
-    SMALL_ENOUGH = 1 << 18, /* pixels for which the form that they come in makes no difference */
 };
 
 static uint32_t next_random(uint32_t *state) {
@@ -169,6 +169,36 @@ static void check_quick(tit_pool *one, tit_pool *many, const tit_pixels *p, uint
     tit_photo_release(&shared_out);
 }
 
+/* Channels of sheets that were written with the gradient alone, and those that were not. */
+static uint32_t light_channels;
+static uint32_t weighed_channels;
+
+static void check_sheet(tit_pool *one, tit_pool *many, const tit_pixels *p) {
+    bool is_light[3][TIT_PHOTO_CHANNELS];
+    const bool no_vectors = !tit_cpu_has_avx2();
+    CHECK(tit_photo_choose_ways(is_light[0], one, p, TIT_MIN_GROUP_DIM, true));
+    CHECK(tit_photo_choose_ways(is_light[1], one, p, TIT_MIN_GROUP_DIM, no_vectors));
+    CHECK(tit_photo_choose_ways(is_light[2], many, p, TIT_MIN_GROUP_DIM, no_vectors));
+    CHECK(memcmp(is_light[0], is_light[1], sizeof *is_light) == 0);
+    CHECK(memcmp(is_light[0], is_light[2], sizeof *is_light) == 0);
+    for (uint32_t c = 0; c < 3U; ++c) {
+        light_channels += is_light[0][c] ? 1U : 0U;
+        weighed_channels += is_light[0][c] ? 0U : 1U;
+    }
+    tit_photo plain;
+    tit_photo fast;
+    tit_photo shared_out;
+    CHECK(tit_photo_code_plainly(&plain, one, p, TIT_MIN_GROUP_DIM));
+    CHECK(tit_photo_code(&fast, one, p, TIT_MIN_GROUP_DIM));
+    CHECK(tit_photo_code(&shared_out, many, p, TIT_MIN_GROUP_DIM));
+    CHECK(is_same(&plain, &fast));
+    CHECK(is_same(&plain, &shared_out));
+    check_reading(&plain, p, TIT_MIN_GROUP_DIM);
+    tit_photo_release(&plain);
+    tit_photo_release(&fast);
+    tit_photo_release(&shared_out);
+}
+
 static void check_rgba(tit_pool *one, tit_pool *many, const tit_pixels *p) {
     tit_photo plain;
     tit_photo fast;
@@ -192,11 +222,8 @@ static void check_rgba(tit_pool *one, tit_pool *many, const tit_pixels *p) {
             }
         }
         const tit_pixels q = {.cells = rows, .width = p->width, .height = p->height, .has_time = p->has_time};
-        tit_photo from_cells;
-        CHECK(tit_photo_code(&from_cells, many, &q, TIT_MIN_GROUP_DIM));
-        CHECK(is_same(&plain, &from_cells) || (size_t)p->width * p->height > SMALL_ENOUGH);
+        check_sheet(one, many, &q);
         check_quick(one, many, &q, TIT_MIN_GROUP_DIM);
-        tit_photo_release(&from_cells);
         free(rows);
         free(cells);
     }
@@ -507,5 +534,6 @@ int main(void) {
     tit_pool_close(many);
     tit_pool_close(one);
     free(rgba);
+    CHECK(light_channels > 0U && weighed_channels > 0U);
     return 0;
 }

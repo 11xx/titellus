@@ -16,6 +16,7 @@ enum {
 };
 
 const int16_t tit_error_limits[TIT_ERROR_LEVELS - 1] = {0, 2, 4, 7, 11, 16, 23, 33, 47, 70, 110, 180, 300};
+const int16_t tit_miss_limits[TIT_ERROR_LEVELS - 1] = {0, 1, 2, 3, 5, 8, 12, 18, 27, 40, 60, 90, 140};
 const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1] = {0, 1, 3, 8, 20};
 const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1] = {0, 2, 6, 14, 30};
 
@@ -388,18 +389,39 @@ static int32_t gradient_error(const int16_t *at, const int16_t *up, uint32_t x, 
     return at[x] - gradient(n, left, corner);
 }
 
+/* How far samples are from the plane through their neighbours, for a channel in which nothing is weighed. */
+static void miss_row(tit_strip *s, uint32_t channel, uint32_t row, uint32_t width) {
+    const bool has_up = s->first + row > 0U;
+    const int16_t *at = sample_row(s, channel, row);
+    const int16_t *up = at - s->stride;
+    int16_t *errors = s->errors[channel] + (1U + row) * s->stride;
+    errors[0] = (int16_t)(at[0] - (has_up ? up[0] : 0));
+    for (uint32_t x = 1; x < width; ++x) {
+        errors[x] = (int16_t)(at[x] - at[x - 1U] - (has_up ? up[x] - up[x - 1U] : 0));
+    }
+}
+
+/* The level of what a cell is told by most: the errors around it, or how far the last guess missed. */
+static uint32_t error_level(const tit_strip *s, uint32_t channel, uint32_t row, uint32_t x, uint32_t width) {
+    const int16_t *errors = s->errors[channel] + (1U + row) * s->stride;
+    const int16_t *errors_up = errors - s->stride;
+    if (s->is_light[channel]) {
+        const int32_t first = (s->first + row > 0U) ? sample_row(s, channel, row)[-(ptrdiff_t)s->stride] : 0;
+        return level_of(abs((x > 0U) ? errors[x - 1U] : first), tit_miss_limits, TIT_ERROR_LEVELS - 1U);
+    }
+    int32_t error = larger(errors_up[x], (x > 0U) ? larger(errors[x - 1U], errors_up[x - 1U]) : 0);
+    error = larger(error, (x + 1U < width) ? errors_up[x + 1U] : 0);
+    return level_of(error, tit_error_limits, TIT_ERROR_LEVELS - 1U);
+}
+
 /* The cell and both numbers of one sample. */
 static void describe(tit_strip *s, uint32_t channel, uint32_t row, uint32_t x, uint32_t width) {
     const bool has_up = s->first + row > 0U;
     const int16_t *at = sample_row(s, channel, row);
     const int16_t *up = at - s->stride;
     const int16_t *errors = s->errors[channel] + (1U + row) * s->stride;
-    const int16_t *errors_up = errors - s->stride;
     const size_t place = row * s->stride + x;
-    const int32_t error_n = errors_up[x];
-    int32_t error = larger(error_n, (x > 0U) ? larger(errors[x - 1U], errors_up[x - 1U]) : 0);
-    error = larger(error, (x + 1U < width) ? errors_up[x + 1U] : 0);
-    uint32_t cell = level_of(error, tit_error_limits, TIT_ERROR_LEVELS - 1U) * TIT_BEFORE_LEVELS;
+    uint32_t cell = error_level(s, channel, row, x, width) * TIT_BEFORE_LEVELS;
     if (tit_has_before(channel)) {
         const int16_t *before = sample_row(s, channel - 1U, row);
         const int32_t size = abs(gradient_error(before, before - s->stride, x, has_up));
@@ -413,12 +435,17 @@ static void describe(tit_strip *s, uint32_t channel, uint32_t row, uint32_t x, u
     s->cells[place] = (uint16_t)cell;
     const uint32_t gradient_number = tit_pack_signed(gradient_error(at, up, x, has_up));
     s->gradients[place] = (uint16_t)gradient_number;
-    s->numbers[place] = tit_pack_signed(-((errors[x] + 3) >> 3)) | gradient_number << 16U;
+    s->numbers[place] =
+        (s->is_light[channel] ? gradient_number : tit_pack_signed(-((errors[x] + 3) >> 3))) | gradient_number << 16U;
 }
 
 void tit_strip_predict(tit_strip *s, const tit_photo_group *g, uint32_t channel, bool plain) {
     const bool in_lanes = !plain && g->width >= TIT_LANES_WIDTH;
-    if (s->first == 0U) {
+    if (s->is_light[channel]) {
+        for (uint32_t row = 0; row < s->rows; ++row) {
+            miss_row(s, channel, row, g->width);
+        }
+    } else if (s->first == 0U) {
         weigh_first_row(s, channel, g->width);
     } else if (in_lanes) {
         tit_lanes_weigh(s, channel, g->width);
@@ -427,7 +454,7 @@ void tit_strip_predict(tit_strip *s, const tit_photo_group *g, uint32_t channel,
             weigh_row(s, channel, row, g->width);
         }
     }
-    for (uint32_t row = 0; in_lanes && row <= s->rows; ++row) {
+    for (uint32_t row = 0; in_lanes && !s->is_light[channel] && row <= s->rows; ++row) {
         s->errors[channel][row * s->stride + g->width] = 0;
     }
     for (uint32_t row = 0; row < s->rows; ++row) {

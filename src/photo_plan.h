@@ -72,6 +72,7 @@ typedef struct tit_plan_limits {
     uint32_t most_codes;
     float share; /* one pixel in so many was counted; 1 says that every number to be written was seen */
     uint32_t max_leaves; /* of the tree */
+    bool is_light[TIT_PHOTO_CHANNELS]; /* nothing is weighed, as in photo_rows.h */
     bool plain; /* without vector instructions, for the same result */
 } tit_plan_limits;
 

@@ -26,6 +26,7 @@ static inline bool tit_has_before(uint32_t channel) {
 
 /* A number is on the level that says how many of these it is greater than. */
 extern const int16_t tit_error_limits[TIT_ERROR_LEVELS - 1];
+extern const int16_t tit_miss_limits[TIT_ERROR_LEVELS - 1]; /* in the place of these where nothing is weighed */
 extern const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1];
 extern const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1];
 
@@ -86,6 +87,7 @@ tit_photo_group tit_photo_group_at(const tit_pixels *pixels, uint32_t channels, 
 typedef struct tit_strip {
     size_t stride;
     bool is_sparse; /* long stretches of 0 are worth looking for */
+    bool is_light[TIT_PHOTO_CHANNELS]; /* nothing is weighed: both numbers are the gradient's, and errors its misses */
     uint32_t first; /* the row of the group that comes first */
     uint32_t rows;
     int16_t *samples[TIT_PHOTO_CHANNELS]; /* two rows more, above the first */
