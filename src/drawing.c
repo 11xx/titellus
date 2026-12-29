@@ -1,6 +1,7 @@
 #include "drawing.h"
 
 #include <stdatomic.h>
+#include <string.h>
 
 #include "cells.h"
 #include "colours.h"
@@ -18,7 +19,7 @@ enum {
     MAX_COLOURS = 32000, /* in a group; with more, places in a palette take more than changes between neighbours */
     KINDS = 8, /* which of the neighbours are alike, a bit for each question */
     KIND_BITS = 3,
-    LEVELS = 8, /* of a place in the palette: 0, 1, 2 to 3, 4 to 7 and so on */
+    LEVELS = 8, /* of a place in the palette, cut at these limits */
     BOXES = KINDS * LEVELS * LEVELS, /* a kind, the level of the pixel to the left and that of the one above */
     GUESSES = 3,
     TOKENS = 64, /* that are told apart when the tree is grown; the rest count as the last */
@@ -103,9 +104,14 @@ static int32_t channel_of(const tit_drawing *d, uint32_t pixel, uint32_t channel
     return (int32_t)(pixel >> (8U * channel) & 0xFFU);
 }
 
+/* The channel that stands for one in a key. Keys sort by green first, but red first makes smaller drawings. */
+static uint32_t key_place(uint32_t channel) {
+    return (channel < 2U) ? 1U - channel : channel;
+}
+
 static uint64_t key_of(const tit_drawing *d, uint32_t pixel) {
-    return tit_colour_key(channel_of(d, pixel, 0U), channel_of(d, pixel, 1U), channel_of(d, pixel, 2U),
-                          channel_of(d, pixel, 3U));
+    return tit_colour_key(channel_of(d, pixel, key_place(0U)), channel_of(d, pixel, key_place(1U)),
+                          channel_of(d, pixel, 2U), channel_of(d, pixel, 3U));
 }
 
 /*
@@ -206,9 +212,16 @@ static bool find_places(coder *c, group *g) {
     return ok;
 }
 
+/* A place is on the level that says how many of these it is greater than. The classes of the palette end at some. */
+enum { LIMIT_0 = 0, LIMIT_1 = 1, LIMIT_2 = 3, LIMIT_3 = 7, LIMIT_4 = 15, LIMIT_5 = 127, LIMIT_6 = 1023 };
+static const int32_t level_limits[LEVELS - 1] = {LIMIT_0, LIMIT_1, LIMIT_2, LIMIT_3, LIMIT_4, LIMIT_5, LIMIT_6};
+
 static inline uint32_t level_of(uint32_t place) {
-    return (uint32_t)(place > 0U) + (uint32_t)(place > 1U) + (uint32_t)(place > 3U) + (uint32_t)(place > 7U) +
-           (uint32_t)(place > 15U) + (uint32_t)(place > 31U) + (uint32_t)(place > 63U);
+    uint32_t level = 0;
+    for (uint32_t i = 0; i < LEVELS - 1U; ++i) {
+        level += (place > (uint32_t)level_limits[i]) ? 1U : 0U;
+    }
+    return level;
 }
 
 static inline uint32_t box_of(uint32_t left, uint32_t up, uint32_t up_left, uint32_t up_right) {
@@ -235,10 +248,12 @@ static inline __attribute__((always_inline)) void find_inner_boxes(const tit_pix
         const uint16_t up = ups[i];
         const uint16_t kind =
             (uint16_t)(same(left, up_lefts[i]) + 2U * same(up_lefts[i], up) + 4U * same(up, up_rights[i]));
-        const uint16_t left_level = (uint16_t)(over(left, 0U) + over(left, 1U) + over(left, 3U) + over(left, 7U) +
-                                               over(left, 15U) + over(left, 31U) + over(left, 63U));
-        const uint16_t up_level = (uint16_t)(over(up, 0U) + over(up, 1U) + over(up, 3U) + over(up, 7U) + over(up, 15U) +
-                                             over(up, 31U) + over(up, 63U));
+        const uint16_t left_level =
+            (uint16_t)(over(left, LIMIT_0) + over(left, LIMIT_1) + over(left, LIMIT_2) + over(left, LIMIT_3) +
+                       over(left, LIMIT_4) + over(left, LIMIT_5) + over(left, LIMIT_6));
+        const uint16_t up_level =
+            (uint16_t)(over(up, LIMIT_0) + over(up, LIMIT_1) + over(up, LIMIT_2) + over(up, LIMIT_3) +
+                       over(up, LIMIT_4) + over(up, LIMIT_5) + over(up, LIMIT_6));
         boxes[i + 1U] = (uint16_t)(kind + left_level * KINDS + up_level * (KINDS * LEVELS));
     }
 }
@@ -466,7 +481,7 @@ static uint16_t grow(coder *c, const branch *b, uint32_t room) {
     const bool asks_left = best.question == KIND_BITS;
     (asks_left ? low.left : low.up)[1] = best.level;
     (asks_left ? high.left : high.up)[0] = best.level;
-    const int32_t threshold = (int32_t)(1U << (best.level - 1U)) - 1;
+    const int32_t threshold = level_limits[best.level - 1U];
     const uint32_t root = tit_add_question(&c->tree, asks_left ? TIT_LEFT : TIT_UP, threshold);
     const uint16_t above = grow(c, &high, room / 2U);
     const uint16_t below = grow(c, &low, room - room / 2U);
@@ -475,7 +490,7 @@ static uint16_t grow(coder *c, const branch *b, uint32_t room) {
     return (uint16_t)root;
 }
 
-/* Whether pixels take so many bits that hardly any copies pay. */
+/* Whether pixels take so many bits that hardly any copies pay, but in groups that repeat themselves. */
 static bool is_dense(const coder *c) {
     return c->bits > (float)(DENSE_BITS * c->counted);
 }
@@ -512,7 +527,7 @@ static bool push_keys(tit_symbols *s, const uint64_t *keys, uint32_t count, uint
     }
     for (uint32_t channel = 0; channel < channels; ++channel) {
         for (uint32_t i = 0; i < count; ++i) {
-            palette[(size_t)channel * count + i] = tit_key_channel(keys[i], channel);
+            palette[(size_t)channel * count + i] = tit_key_channel(keys[i], key_place(channel));
         }
     }
     const bool ok = tit_push_palette(s, palette, count, channels);
@@ -535,19 +550,51 @@ static bool push_colours(const coder *c, group *g) {
     return ok;
 }
 
+/*
+ * Whether many stretches of a group have come before in it, by a look at those that begin at every sixteenth pixel.
+ * Stretches of a single place do not count: they take few bits anyway.
+ */
+static bool has_repeats(const group *g) {
+    enum { STRETCH = 16, WORDS = STRETCH / 4, SLOT_BITS = 12, SHARE = 4 };
+    uint32_t seen[1U << SLOT_BITS] = {0};
+    uint32_t stretches = 0;
+    uint32_t repeats = 0;
+    for (uint32_t y = 0; y < g->height; ++y) {
+        for (uint32_t x = 0; x + STRETCH <= g->width; x += STRETCH) {
+            uint64_t words[WORDS];
+            memcpy(words, g->places + (size_t)y * g->width + x, sizeof words);
+            if (words[0] == words[1] && words[0] == words[2] && words[0] == words[3]) {
+                continue;
+            }
+            uint64_t hash = 0;
+            for (uint32_t i = 0; i < WORDS; ++i) {
+                hash = (hash ^ words[i]) * UINT64_C(0x9E3779B97F4A7C15);
+                hash ^= hash >> 32U;
+            }
+            uint32_t *slot = &seen[(uint32_t)hash >> (32U - SLOT_BITS)];
+            const uint32_t mark = (uint32_t)(hash >> 32U) | 1U;
+            repeats += (*slot == mark) ? 1U : 0U;
+            stretches += 1U;
+            *slot = mark;
+        }
+    }
+    return repeats * SHARE > stretches;
+}
+
 static void number_group(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
     const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
     group *g = &c->groups[index];
     const uint32_t count = g->width * g->height;
-    uint32_t *numbers = tit_new((is_dense(c) ? (size_t)count : 2U * (size_t)count + 1U) * sizeof *numbers);
+    const bool may_copy = !is_dense(c) || has_repeats(g);
+    uint32_t *numbers = tit_new((may_copy ? 2U * (size_t)count + 1U : (size_t)count) * sizeof *numbers);
     tit_copies copies = {0};
     g->symbols.counts = &c->symbol_counts[sum];
     bool ok = numbers != NULL && push_colours(c, g) && tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
     if (ok) {
         uint32_t *spent = numbers + count;
-        number_pixels(c, g, numbers, is_dense(c) ? NULL : spent);
-        ok = is_dense(c) || tit_find_copies(&copies, numbers, spent, count);
+        number_pixels(c, g, numbers, may_copy ? spent : NULL);
+        ok = !may_copy || tit_find_copies(&copies, numbers, spent, count);
     }
     if (ok) {
         const uint32_t width = (g->colours > g->width) ? g->colours : g->width; /* of the widest channel */
