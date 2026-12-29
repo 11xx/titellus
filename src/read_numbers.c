@@ -1357,21 +1357,50 @@ static inline __attribute__((always_inline)) void put_row(const int16_t *from, u
     }
 }
 
+/* Writes a row of a lane that is done, if the row lies on its part. */
+static inline __attribute__((always_inline)) void
+store_row(const tit_lane_batch *b, uint32_t lane, const tit_lane_target *t, const uint64_t *tints, uint32_t y) {
+    const tit_lane_numbers *n = &b->numbers[lane / LANES];
+    if (y < t->part.top || y - t->part.top >= t->part.height) {
+        return;
+    }
+    const int16_t *from = n->samples + (size_t)y * n->row + (size_t)t->part.left * LANES + lane % LANES;
+    const ptrdiff_t at = (ptrdiff_t)(y - t->part.top);
+    if (t->mixed != NULL) {
+        put_row(from, t->part.width, tints, 8U, (uint8_t *)(t->mixed + at * t->mixed_stride));
+    } else if (t->pixel_bytes == 4U) {
+        put_row(from, t->part.width, tints, 4U, t->bytes + at * t->bytes_stride);
+    } else {
+        put_row(from, t->part.width, tints, 3U, t->bytes + at * t->bytes_stride);
+    }
+}
+
 void tit_numbers_store(tit_lane_batch *b, const tit_lane_target *targets) {
     tint_maker maker = {.shared = NULL};
-    for (uint32_t lane = 0; lane < b->count; ++lane) {
-        const tit_lane_target *t = &targets[lane];
-        const tit_lane_numbers *n = &b->numbers[lane / LANES];
-        const uint64_t *tints = b->done[lane] ? find_tints(&maker, b, &b->colours[lane], t) : NULL;
-        b->done[lane] = tints != NULL;
-        for (uint32_t y = 0; tints != NULL && y < t->part.height; ++y) {
-            const int16_t *from = n->samples + (t->part.top + y) * n->row + (size_t)t->part.left * LANES + lane % LANES;
-            if (t->mixed != NULL) {
-                put_row(from, t->part.width, tints, 8U, (uint8_t *)(t->mixed + (ptrdiff_t)y * t->mixed_stride));
-            } else if (t->pixel_bytes == 4U) {
-                put_row(from, t->part.width, tints, 4U, t->bytes + (ptrdiff_t)y * t->bytes_stride);
-            } else {
-                put_row(from, t->part.width, tints, 3U, t->bytes + (ptrdiff_t)y * t->bytes_stride);
+    for (uint32_t first = 0; first < b->count; first += LANES) {
+        const uint32_t end = (b->count - first < LANES) ? b->count : first + LANES;
+        uint32_t together[LANES]; /* lanes with the same tints go row by row, since their numbers lie side by side */
+        uint32_t count = 0;
+        uint32_t rows = 0; /* behind the last one of these */
+        const uint64_t *tints = NULL;
+        for (uint32_t lane = first; lane < end; ++lane) {
+            const tit_area part = targets[lane].part;
+            const tit_lane_colours *c = &b->colours[lane];
+            const uint64_t *own = b->done[lane] ? find_tints(&maker, b, c, &targets[lane]) : NULL;
+            b->done[lane] = own != NULL;
+            if (own != NULL && c->own == NULL && c->places == NULL) {
+                tints = own;
+                together[count++] = lane;
+                rows = larger(rows, part.top + part.height);
+                continue;
+            }
+            for (uint32_t y = part.top; own != NULL && y < part.top + part.height; ++y) {
+                store_row(b, lane, &targets[lane], own, y);
+            }
+        }
+        for (uint32_t y = 0; y < rows; ++y) {
+            for (uint32_t i = 0; i < count; ++i) {
+                store_row(b, together[i], &targets[together[i]], tints, y);
             }
         }
     }

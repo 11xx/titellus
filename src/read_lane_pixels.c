@@ -140,9 +140,16 @@ TIT_LANE_INLINE void put_mixed(const tit_lane_target *t, uint32_t x, uint32_t y,
     const ptrdiff_t column = (ptrdiff_t)x + from - t->part.left;
     const ptrdiff_t row = (ptrdiff_t)y - t->part.top;
     __m256i pixels[4];
+    int16_t *place = t->mixed + row * t->mixed_stride + column * 4;
     join_channels(v, pixels);
-    memcpy(t->mixed + row * t->mixed_stride + column * 4, (const int16_t *)(const void *)pixels + (size_t)from * 4U,
-           (size_t)(to - from) * 8U);
+    if (to - from == COLUMNS) {
+#pragma GCC unroll 4
+        for (uint32_t i = 0; i < 4U; ++i) {
+            _mm256_storeu_si256((__m256i *)(void *)place + i, pixels[i]);
+        }
+        return;
+    }
+    memcpy(place, (const int16_t *)(const void *)pixels + (size_t)from * 4U, (size_t)(to - from) * 8U);
 }
 
 /* Samples of a part of a row, those of each lane together. */
