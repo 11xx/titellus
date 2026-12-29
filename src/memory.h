@@ -21,6 +21,12 @@ typedef struct tit_heap_worker tit_heap_worker;
 tit_heap *tit_heap_open(uint32_t threads, size_t most);
 void tit_heap_close(tit_heap *heap);
 
+/*
+ * Asks the system for large pages behind the whole ones of these, before they are first touched. Many systems give them
+ * only to memory that asks. It is no error where there are none.
+ */
+void tit_ask_large_pages(void *memory, size_t size);
+
 /* Readies some memory, while the other threads have something better to do. */
 void tit_heap_prepare(tit_heap *heap);
 

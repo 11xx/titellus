@@ -1,3 +1,7 @@
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE /* for madvise */
+#endif
+
 #include "memory.h"
 
 #include <assert.h>
@@ -6,6 +10,9 @@
 #include <string.h>
 
 #include <pthread.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 enum {
     UNIT = 64, /* what blocks are aligned to, and their smallest size */
@@ -69,6 +76,18 @@ struct tit_heap {
 };
 
 static _Thread_local tit_heap_worker *own_heap;
+
+void tit_ask_large_pages(void *memory, size_t size) {
+#if defined(MADV_HUGEPAGE)
+    const size_t before = (PAGE - (uintptr_t)memory % PAGE) % PAGE;
+    if (size > before && size - before >= PAGE) {
+        (void)madvise((uint8_t *)memory + before, (size - before) & ~((size_t)PAGE - 1U), MADV_HUGEPAGE);
+    }
+#else
+    (void)memory;
+    (void)size;
+#endif
+}
 
 static_assert(sizeof(block) <= UNIT && sizeof(reservation) <= UNIT, "headers fit in a unit");
 
@@ -144,6 +163,7 @@ static uint8_t *reserve(tit_heap *heap, size_t size) {
         if (r == NULL) {
             return NULL;
         }
+        tit_ask_large_pages(r, larger);
         r->size = larger;
         r->used = PAGE - (uintptr_t)r % PAGE; /* so that they are pages of the system too */
         r->used += (r->used < UNIT) ? PAGE : 0U;

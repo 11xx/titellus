@@ -1,3 +1,4 @@
+#include "memory.h"
 #include "titellus.h"
 
 #include <stdatomic.h>
@@ -304,7 +305,12 @@ static uint8_t *new_pixels(uint64_t bytes) {
     if (bytes < LARGE_PAGE) {
         return malloc((size_t)bytes);
     }
-    return aligned_alloc(LARGE_PAGE, ((size_t)bytes + LARGE_PAGE - 1U) & ~((size_t)LARGE_PAGE - 1U));
+    const size_t size = ((size_t)bytes + LARGE_PAGE - 1U) & ~((size_t)LARGE_PAGE - 1U);
+    uint8_t *pixels = aligned_alloc(LARGE_PAGE, size);
+    if (pixels != NULL) {
+        tit_ask_large_pages(pixels, size);
+    }
+    return pixels;
 }
 
 titellus_status titellus_read_new(const uint8_t *file, size_t size, const titellus_options *options,
