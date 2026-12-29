@@ -21,7 +21,7 @@ typedef struct tit_mark {
 } tit_mark;
 
 enum {
-    TIT_MARK_REACH = 6, /* pixels of even ground between marks of a word */
+    TIT_MARK_REACH = 2, /* pixels of even ground between marks of a word */
 };
 
 /* Behind a region the ground is black, so its pixels stay as they are when the ground is taken off. */
