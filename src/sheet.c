@@ -30,6 +30,7 @@ typedef struct sheet {
     const tit_words *words;
     const tit_matches *matches;
     tit_sheet_kind kind;
+    bool is_part; /* of a long page, which has more sheets like it */
     tit_spot *corners; /* of each piece, whatever its sheet */
     uint32_t width;
     uint32_t height;
@@ -122,15 +123,19 @@ static bool arrange(sheet *s) {
     uint32_t own = 0;
     uint32_t limit = (s->kind == TIT_LETTERS) ? TIT_LETTER_WIDTH : TIT_PHOTO_WIDTH;
     uint64_t area = 0;
+    uint32_t widest = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const tit_piece *p = &s->matches->pieces[i];
         if (p->sheet == s->kind) {
             const uint64_t depth = UINT16_MAX - ((p->height < UINT16_MAX) ? p->height : UINT16_MAX);
             keys[own++] = ((uint64_t)p->pixel_class << 16U | depth) << 32U | i;
-            limit = (p->width > limit) ? p->width : limit;
+            widest = (p->width > widest) ? p->width : widest;
             area += (uint64_t)p->width * p->height;
         }
     }
+    /* Beside pieces that a slice cut off a photograph there would be scraps at best, and much that is empty. */
+    const bool is_column = s->is_part && s->kind == TIT_PHOTOS && widest > TIT_PHOTO_WIDTH / 2;
+    limit = (is_column || widest > limit) ? widest : limit;
     limit = (area / TALL > limit) ? (uint32_t)(area / TALL) : limit;
     tit_sort_keys(keys, keys + count, own, 32U, 52U);
     bool ok = true;
@@ -656,7 +661,11 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
                     .patches = patches,
                     .has_alpha = has_alpha};
     for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
-        w.sheets[kind] = (sheet){.words = words, .matches = matches, .kind = (tit_sheet_kind)kind, .corners = corners};
+        w.sheets[kind] = (sheet){.words = words,
+                                 .matches = matches,
+                                 .kind = (tit_sheet_kind)kind,
+                                 .is_part = matcher == NULL,
+                                 .corners = corners};
     }
     bool ok = corners != NULL;
     if (ok) {
