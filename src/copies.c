@@ -1,5 +1,7 @@
 #include "copies.h"
 
+#include <string.h>
+
 #include "memory.h"
 
 enum {
@@ -23,19 +25,19 @@ static uint32_t hash_of(const uint32_t *v) {
 }
 
 /* What a copy saves that starts here, from the last place where the same numbers stood. */
-static int32_t find_copy(const uint32_t *heads, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
+static int32_t find_copy(uint32_t candidate, const uint32_t *numbers, const uint32_t *spent, uint32_t at,
                          uint32_t count, tit_copy *copy) {
-    const uint32_t candidate = heads[hash_of(numbers + at)];
-    if (candidate == 0U) {
+    const uint32_t from = candidate - (uint32_t)(candidate != 0U);
+    uint64_t here[2];
+    uint64_t there[2];
+    memcpy(here, numbers + at, sizeof here);
+    memcpy(there, numbers + from, sizeof there);
+    if (((here[0] ^ there[0]) | (here[1] ^ there[1]) | (uint64_t)(candidate == 0U)) != 0U) {
         return 0;
     }
-    const uint32_t from = candidate - 1U;
-    uint32_t length = 0;
+    uint32_t length = PROBE;
     while (at + length < count && numbers[from + length] == numbers[at + length]) {
         length += 1U;
-    }
-    if (length < PROBE) {
-        return 0;
     }
     const uint32_t distance = at - from;
     const uint32_t cost =
@@ -62,19 +64,21 @@ bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t
             continue;
         }
         tit_copy copy = {0};
-        int32_t saved = find_copy(heads, numbers, spent, at, count, &copy);
-        remember(heads, numbers, at);
+        uint32_t *head = &heads[hash_of(numbers + at)];
+        int32_t saved = find_copy(*head, numbers, spent, at, count, &copy);
+        *head = at + 1U;
         if (saved <= 0) {
             at += 1U;
             continue;
         }
         while (copy.length < ENTIRE && copy.at + 1U + PROBE < count) {
             tit_copy later = {0};
-            const int32_t more = find_copy(heads, numbers, spent, copy.at + 1U, count, &later);
+            head = &heads[hash_of(numbers + copy.at + 1U)];
+            const int32_t more = find_copy(*head, numbers, spent, copy.at + 1U, count, &later);
             if (more <= saved) {
                 break;
             }
-            remember(heads, numbers, copy.at + 1U);
+            *head = copy.at + 2U;
             saved = more;
             copy = later;
         }
