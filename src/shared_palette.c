@@ -1,6 +1,5 @@
 #include "shared_palette.h"
 
-#include <stdatomic.h>
 #include <string.h>
 
 #include "memory.h"
@@ -10,79 +9,101 @@ enum {
     SHARE_SHIFT = TIT_KEY_BITS - 5, /* which leaves the bits that tell one of TIT_KEY_SHARES */
 };
 
-/* The keys that lie in one part of their range. */
-typedef struct share {
-    uint64_t *keys;
-    size_t capacity;
-    uint32_t count;
-} share;
-
 typedef struct join_work {
     const tit_key_list *lists;
     uint32_t count;
-    share shares[TIT_KEY_SHARES];
-    _Atomic bool failed;
+    size_t *places; /* where the keys of each list go in each share, share by share within a list */
+    size_t starts[TIT_KEY_SHARES + 1]; /* of the shares among all keys */
+    uint32_t kept[TIT_KEY_SHARES]; /* of the keys in each, once each is there only once */
+    uint64_t *keys;
+    uint64_t *scratch;
 } join_work;
 
 static uint32_t share_of(uint64_t key) {
     return (uint32_t)(key >> SHARE_SHIFT);
 }
 
-static bool gather(share *s, const tit_key_list *list, uint32_t index) {
-    uint64_t *keys = tit_grow(s->keys, &s->capacity, (size_t)s->count + list->count, sizeof *keys);
-    if (keys == NULL) {
-        return false;
+static void count_list(void *context, uint32_t worker, uint32_t index) {
+    const join_work *w = context;
+    (void)worker;
+    size_t *counts = w->places + (size_t)index * TIT_KEY_SHARES;
+    for (uint32_t i = 0; i < w->lists[index].count; ++i) {
+        counts[share_of(w->lists[index].keys[i])] += 1U;
     }
-    s->keys = keys;
-    for (uint32_t i = 0; i < list->count; ++i) { /* written each time and kept only where it belongs */
-        keys[s->count] = list->keys[i];
-        s->count += (uint32_t)(share_of(list->keys[i]) == index);
-    }
-    return true;
 }
 
-static void join_share(void *context, uint32_t worker, uint32_t index) {
+static void place_list(void *context, uint32_t worker, uint32_t index) {
+    const join_work *w = context;
+    (void)worker;
+    size_t *places = w->places + (size_t)index * TIT_KEY_SHARES;
+    for (uint32_t i = 0; i < w->lists[index].count; ++i) {
+        const uint64_t key = w->lists[index].keys[i];
+        w->keys[places[share_of(key)]++] = key;
+    }
+}
+
+/* Sorts the keys of a share, and leaves each of them once. */
+static void sort_share(void *context, uint32_t worker, uint32_t index) {
     join_work *w = context;
     (void)worker;
-    share *s = &w->shares[index];
-    bool ok = true;
-    for (uint32_t i = 0; ok && i < w->count; ++i) {
-        ok = gather(s, &w->lists[i], index);
-    }
-    uint64_t *scratch = tit_new((s->count + 1U) * sizeof *scratch);
-    if (!ok || scratch == NULL) {
-        tit_drop(scratch);
-        atomic_store(&w->failed, true);
-        return;
-    }
-    tit_sort_keys(s->keys, scratch, s->count, 0U, SHARE_SHIFT);
-    tit_drop(scratch);
+    uint64_t *keys = w->keys + w->starts[index];
+    const size_t count = w->starts[index + 1U] - w->starts[index];
     uint32_t kept = 0;
-    for (uint32_t i = 0; i < s->count; ++i) {
-        if (kept == 0U || s->keys[kept - 1U] != s->keys[i]) {
-            s->keys[kept++] = s->keys[i];
+    tit_sort_keys(keys, w->scratch + w->starts[index], count, 0U, SHARE_SHIFT);
+    for (size_t i = 0; i < count; ++i) {
+        if (kept == 0U || keys[kept - 1U] != keys[i]) {
+            keys[kept++] = keys[i];
         }
     }
-    s->count = kept;
+    w->kept[index] = kept;
+}
+
+/* Turns the counts of all lists into places. */
+static void settle_places(join_work *w) {
+    size_t sum = 0;
+    for (uint32_t share = 0; share < TIT_KEY_SHARES; ++share) {
+        w->starts[share] = sum;
+        for (uint32_t i = 0; i < w->count; ++i) {
+            size_t *place = &w->places[(size_t)i * TIT_KEY_SHARES + share];
+            const size_t keys = *place;
+            *place = sum;
+            sum += keys;
+        }
+    }
+    w->starts[TIT_KEY_SHARES] = sum;
 }
 
 bool tit_join_palettes(tit_shared_palette *p, tit_pool *pool, const tit_key_list *lists, uint32_t count) {
-    join_work w = {.lists = lists, .count = count};
+    join_work w = {
+        .lists = lists,
+        .count = count,
+        .places = tit_new_zeroed((size_t)count * TIT_KEY_SHARES + 1U, sizeof *w.places),
+    };
     *p = (tit_shared_palette){0};
-    tit_pool_run(pool, TIT_KEY_SHARES, join_share, &w);
-    for (uint32_t i = 0; i < TIT_KEY_SHARES; ++i) {
-        p->starts[i] = p->count;
-        p->count += w.shares[i].count;
+    size_t all = 1;
+    for (uint32_t i = 0; i < count; ++i) {
+        all += lists[i].count;
     }
-    p->starts[TIT_KEY_SHARES] = p->count;
-    p->keys = tit_new(((size_t)p->count + 1U) * sizeof *p->keys);
-    const bool ok = !atomic_load(&w.failed) && p->keys != NULL;
-    for (uint32_t i = 0; i < TIT_KEY_SHARES; ++i) {
-        if (ok && w.shares[i].count > 0U) {
-            memcpy(p->keys + p->starts[i], w.shares[i].keys, w.shares[i].count * sizeof *p->keys);
+    w.keys = tit_new(all * sizeof *w.keys);
+    w.scratch = tit_new(all * sizeof *w.scratch);
+    const bool ok = w.places != NULL && w.keys != NULL && w.scratch != NULL;
+    if (ok) {
+        tit_pool_run(pool, count, count_list, &w);
+        settle_places(&w);
+        tit_pool_run(pool, count, place_list, &w);
+        tit_pool_run(pool, TIT_KEY_SHARES, sort_share, &w);
+        for (uint32_t i = 0; i < TIT_KEY_SHARES; ++i) {
+            memmove(w.keys + p->count, w.keys + w.starts[i], w.kept[i] * sizeof *w.keys);
+            p->starts[i] = p->count;
+            p->count += w.kept[i];
         }
-        tit_drop(w.shares[i].keys);
+        p->starts[TIT_KEY_SHARES] = p->count;
+        p->keys = w.keys;
+    } else {
+        tit_drop(w.keys);
     }
+    tit_drop(w.places);
+    tit_drop(w.scratch);
     return ok;
 }
 
