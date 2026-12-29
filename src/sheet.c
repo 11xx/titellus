@@ -308,6 +308,23 @@ static bool sort_pieces(const tit_pieces *pieces, tit_matches *matches, uint32_t
     return true;
 }
 
+/* Sorts the places of a cut, which mostly come nearly in order. scratch has room for as many. */
+static void sort_places(uint64_t *keys, uint64_t *scratch, uint32_t count) {
+    size_t moves = 4U * (size_t)count; /* more take longer than to sort them without a look at their order */
+    for (uint32_t i = 1; i < count; ++i) {
+        const uint64_t key = keys[i];
+        uint32_t at = i;
+        for (; at > 0U && keys[at - 1U] > key && moves > 0U; --at, --moves) {
+            keys[at] = keys[at - 1U];
+        }
+        keys[at] = key;
+        if (moves == 0U) {
+            tit_sort_keys(keys, scratch, count, 0U, 64U);
+            return;
+        }
+    }
+}
+
 /* Lists the cuts with the places of each from top to bottom and left to right. */
 static bool list_patches(const tit_matches *m, const tit_spot *corners, tit_patch *list, tit_spot *spots) {
     uint64_t *keys = tit_new((2U * (size_t)m->place_count + 1U) * sizeof *keys);
@@ -327,19 +344,16 @@ static bool list_patches(const tit_matches *m, const tit_spot *corners, tit_patc
         };
         first += cut->uses;
     }
-    for (uint32_t i = 0; i < m->place_count; ++i) { /* twice, because a place and its number do not fit in one key */
-        keys[i] = (uint64_t)m->places[i].x << 32U | i;
-    }
-    tit_sort_keys(keys, keys + m->place_count, m->place_count, 32U, 64U);
     for (uint32_t i = 0; i < m->place_count; ++i) {
-        const uint32_t place = (uint32_t)keys[i];
-        keys[i] = (uint64_t)m->places[place].y << 32U | place;
-    }
-    tit_sort_keys(keys, keys + m->place_count, m->place_count, 32U, 64U);
-    for (uint32_t i = 0; i < m->place_count; ++i) {
-        const tit_place *place = &m->places[(uint32_t)keys[i]];
+        const tit_place *place = &m->places[i];
         tit_patch *p = &list[place->cut];
-        spots[p->first + p->count++] = (tit_spot){.x = place->x, .y = place->y};
+        keys[p->first + p->count++] = (uint64_t)place->y << 32U | place->x;
+    }
+    for (uint32_t i = 0; i < m->cut_count; ++i) {
+        sort_places(keys + list[i].first, keys + m->place_count, list[i].count);
+    }
+    for (uint32_t i = 0; i < m->place_count; ++i) {
+        spots[i] = (tit_spot){.x = (uint32_t)keys[i], .y = (uint32_t)(keys[i] >> 32U)};
     }
     tit_drop(keys);
     return true;
