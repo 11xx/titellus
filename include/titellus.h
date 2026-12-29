@@ -122,7 +122,7 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
 
 /*
  * The same file from rows that a function gives, and to a sink, which is always called by the calling thread. Rows are
- * forgotten as soon as what they hold is known, but for those of pictures up to 32 Mi pixels that memory allows for, of
+ * forgotten as soon as what they hold is known, but for those of pictures up to 64 Mi pixels that memory allows for, of
  * grey pictures and of those of 16 bits, which are kept until the file is made. The sink gets a page of photographs in
  * parts, while there are rows to come; one of text is mostly gathered to its end.
  */

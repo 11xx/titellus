@@ -216,7 +216,7 @@ static size_t check_page(const titellus_picture *page, size_t memory, uint32_t s
 
 /* A page of text that is long by itself is one frame, and hardly larger than half of it twice. */
 static void check_text(void) {
-    enum { ROWS = 104000 };
+    enum { ROWS = 204000 };
     titellus_picture page = draw(PAGE_TEXT, ROWS);
     bool is_early = false;
     const size_t size = check_page(&page, 0U, 1U, &is_early);
