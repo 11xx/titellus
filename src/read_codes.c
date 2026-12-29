@@ -7,6 +7,7 @@ enum {
     MIN_RUN = 4,
     MIN_ANS_SYMBOLS = 3,
     LENGTH_SYMBOLS = 18,
+    SHORT_CODE_PLACES = 8, /* in the table of a code with up to four symbols */
     LENGTH_BITS = 5, /* the longest code of a code length */
     LENGTH_REPEAT = 16, /* repeats the last length that was not zero */
     LENGTH_ZEROS = 17,
@@ -411,8 +412,8 @@ static bool read_lengths(tit_in *in, uint32_t skipped, uint32_t alphabet, uint8_
 typedef struct prefix_work {
     size_t used; /* entries */
     size_t capacity;
-    uint16_t order[1 << TIT_PREFIX_MAX_BITS];
-    uint8_t lengths[1 << TIT_PREFIX_MAX_BITS];
+    uint8_t *lengths; /* of the symbols, behind their order */
+    uint16_t order[]; /* for the largest alphabet */
 } prefix_work;
 
 /* Makes room behind the tables that are there. */
@@ -436,7 +437,7 @@ static titellus_status read_prefix_table(tit_guard *guard, tit_in *in, uint32_t 
     const uint32_t shape = (alphabet == 1U) ? 1U : tit_in_read(in, 2U);
     uint32_t root = 0;
     /* A second table of 32 places holds six symbols or more. */
-    const size_t most = ((size_t)1U << TIT_ROOT_BITS) + ((shape == 1U) ? 0U : 6U * (size_t)alphabet);
+    const size_t most = (shape == 1U) ? SHORT_CODE_PLACES : ((size_t)1U << TIT_ROOT_BITS) + 6U * (size_t)alphabet;
     const titellus_status status = reserve_entries(guard, codes, work, most);
     if (status != TITELLUS_OK) {
         return status;
@@ -471,16 +472,20 @@ static titellus_status read_prefix_table(tit_guard *guard, tit_in *in, uint32_t 
 
 static titellus_status read_prefix_codes(tit_guard *guard, tit_in *in, tit_codes *codes) {
     uint32_t alphabets[TIT_CODES_MAX];
+    uint32_t largest = 0;
     for (uint32_t c = 0; c < codes->count; ++c) {
         alphabets[c] = read_small(in, 4U) + 1U;
         if (alphabets[c] > 1U << TIT_PREFIX_MAX_BITS) {
             return TITELLUS_DAMAGED;
         }
+        largest = (alphabets[c] > largest) ? alphabets[c] : largest;
     }
-    prefix_work *work = tit_guard_alloc(guard, 1U, sizeof *work);
+    prefix_work *work =
+        tit_guard_alloc(guard, 1U, sizeof *work + largest * (sizeof *work->order + sizeof *work->lengths));
     if (work == NULL) {
         return tit_guard_status(guard);
     }
+    work->lengths = (uint8_t *)(work->order + largest);
     work->used = 0;
     work->capacity = 0;
     titellus_status status = TITELLUS_OK;
