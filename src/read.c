@@ -255,7 +255,7 @@ titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle
     tit_heap_worker *former = tit_heap_enter(d->heap, 0U);
     titellus_status status = tit_draw(d, &output);
     if (status == TITELLUS_TOO_LARGE && d->pool != NULL && atomic_load(&reader->guard.is_short)) {
-        /* How much several threads need at once is up to chance. One doing the same needs the least, and always so. */
+        /* How much several threads need at once is up to chance. One doing the same needs the least. */
         tit_drawing_stop_threads(d);
         tit_guard_start(&reader->guard, work_for(d));
         status = tit_draw(d, &output);

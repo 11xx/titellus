@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "check.h"
+#include "cpu.h"
 #include "draw_page.h"
 #include "titellus.h"
 
@@ -117,7 +118,7 @@ static void check_same_answers(void) {
         titellus_free(file);
         free((void *)(uintptr_t)page.pixels);
     }
-    CHECK(smaller > 0U);
+    CHECK(smaller > 0U || !tit_cpu_has_avx2()); /* without vectors all pieces are single groups */
 }
 
 int main(void) {

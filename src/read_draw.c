@@ -733,7 +733,8 @@ static titellus_status draw_batches(direct_job *job) {
         status = share_batches(job, job->count, job->count);
         return (status == TITELLUS_OK) ? run(d, job->count, draw_batch, job) : status;
     }
-    status = share_batches(job, sheets, UINT32_MAX);
+    /* How much of the ground is there at once depends on the order in which its groups are read. */
+    status = share_batches(job, sheets, d->is_tight ? 1U : UINT32_MAX);
     const tit_page page = {
         .direct = job->direct,
         .below = job->below,
@@ -743,7 +744,7 @@ static titellus_status draw_batches(direct_job *job) {
         .prepare_count = sheets,
         .failed = &job->failed,
     };
-    return (status == TITELLUS_OK) ? tit_page_draw(&page, d->pool) : status;
+    return (status == TITELLUS_OK) ? tit_page_draw(&page, d->is_tight ? NULL : d->pool) : status;
 }
 
 /* The frame that the last one is added to as it is, or TIT_NO_FRAME when it is made in another way. */

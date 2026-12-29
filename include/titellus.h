@@ -73,7 +73,11 @@ typedef struct titellus_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses by the size of the picture */
     bool (*cancelled)(void *context); /* or null; asked now and then, by any thread */
     void *cancel_context;
-    size_t memory; /* most bytes that reading may take beside file, pixels and threads; 0 chooses by the picture */
+    /*
+     * Most bytes that reading may take beside file, pixels and threads; 0 chooses by the picture. Below that, which is
+     * 256 MiB and 64 bytes for each pixel, pages are drawn by one thread, so that the same limit is enough every time.
+     */
+    size_t memory;
 } titellus_options;
 
 /* Writes a complete file to memory that titellus_free releases. */

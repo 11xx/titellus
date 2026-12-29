@@ -17,7 +17,7 @@ typedef struct tit_drawing {
     tit_pool *pool; /* or null while one thread has been enough */
     uint32_t threads; /* that may be started, by which the work is cut */
     bool is_alone; /* one thread does all of it after all */
-    bool is_tight; /* memory may run out, so frames are opened in turn: what they need must not be chance */
+    bool is_tight; /* memory may run out, so what depends on the order of the work is done in a fixed one */
     bool is_cut; /* the file ends before its last frame does */
 } tit_drawing;
 
@@ -25,8 +25,8 @@ typedef struct tit_drawing {
 void tit_drawing_open_heap(tit_drawing *drawing);
 
 /*
- * Goes on with one thread. The work stays cut as it was, so that this never needs more memory than several threads did
- * that happened to work one after the other.
+ * Goes on with one thread. The work stays cut as it was, so that this needs no more memory than several threads that
+ * happen to work one after the other in the same order.
  */
 void tit_drawing_stop_threads(tit_drawing *drawing);
 
