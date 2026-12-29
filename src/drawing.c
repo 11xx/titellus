@@ -550,22 +550,33 @@ static bool push_colours(const coder *c, group *g) {
     return ok;
 }
 
-/*
- * Whether many stretches of a group have come before in it, by a look at those that begin at every sixteenth pixel.
- * Stretches of a single place do not count: they take few bits anyway.
- */
-static bool has_repeats(const group *g) {
-    enum { STRETCH = 16, WORDS = STRETCH / 4, SLOT_BITS = 12, SHARE = 4 };
+enum {
+    STRETCH = 16, /* places that are compared at once */
+    REPEAT_SHARE = 4, /* one in so many that repeats is worth a search for copies */
+};
+
+static bool is_same_stretch(const uint16_t *a, const uint16_t *b) {
+    return memcmp(a, b, STRETCH * sizeof *a) == 0;
+}
+
+static bool is_flat_stretch(const uint16_t *places) {
+    return memcmp(places, places + 1, (STRETCH - 1U) * sizeof *places) == 0;
+}
+
+/* Whether many of the stretches that begin at every sixteenth pixel have come before in the group. */
+static bool has_known_stretches(const group *g) {
+    enum { WORDS = STRETCH / 4, SLOT_BITS = 12 };
     uint32_t seen[1U << SLOT_BITS] = {0};
     uint32_t stretches = 0;
     uint32_t repeats = 0;
     for (uint32_t y = 0; y < g->height; ++y) {
         for (uint32_t x = 0; x + STRETCH <= g->width; x += STRETCH) {
-            uint64_t words[WORDS];
-            memcpy(words, g->places + (size_t)y * g->width + x, sizeof words);
-            if (words[0] == words[1] && words[0] == words[2] && words[0] == words[3]) {
+            const uint16_t *places = g->places + (size_t)y * g->width + x;
+            if (is_flat_stretch(places)) {
                 continue;
             }
+            uint64_t words[WORDS];
+            memcpy(words, places, sizeof words);
             uint64_t hash = 0;
             for (uint32_t i = 0; i < WORDS; ++i) {
                 hash = (hash ^ words[i]) * UINT64_C(0x9E3779B97F4A7C15);
@@ -578,7 +589,32 @@ static bool has_repeats(const group *g) {
             *slot = mark;
         }
     }
-    return repeats * SHARE > stretches;
+    return repeats * REPEAT_SHARE > stretches;
+}
+
+/* Whether many rows go on as they began, after any number of pixels. */
+static bool has_periods(const group *g) {
+    enum { APART = 16, LEAST = 2 };
+    uint32_t rows = 0;
+    uint32_t repeats = 0;
+    for (uint32_t y = APART / 2U; y < g->height; y += APART) {
+        const uint16_t *row = g->places + (size_t)y * g->width;
+        rows += 1U;
+        if (g->width < STRETCH || is_flat_stretch(row)) {
+            continue;
+        }
+        uint32_t x = 1;
+        while (x + STRETCH <= g->width && !(row[x] == row[0] && is_same_stretch(row, row + x))) {
+            x += 1U;
+        }
+        repeats += (x + STRETCH <= g->width) ? 1U : 0U;
+    }
+    return repeats >= LEAST && repeats * REPEAT_SHARE > rows;
+}
+
+/* Stretches of a single place do not count: they take few bits anyway. */
+static bool has_repeats(const group *g) {
+    return has_known_stretches(g) || has_periods(g);
 }
 
 static void number_group(void *context, uint32_t worker, uint32_t index) {
@@ -772,6 +808,7 @@ static bool is_beyond_limit(const coder *c) {
         PALETTE_BITS = 10, /* at least, of a colour in the palette of a group */
         DENSE_TENTHS = 10, /* of the limit that an estimate must pass, where copies hardly help */
         TENTHS = 14, /* and where they may */
+        PROBES = 8, /* groups that are searched for repeats */
     };
     const tit_frame *f = &c->drawing->frame;
     float bits = c->bits / (float)c->counted * (float)f->width * (float)f->height;
@@ -779,7 +816,16 @@ static bool is_beyond_limit(const coder *c) {
         bits += (float)(c->groups[i].colours * PALETTE_BITS);
     }
     const float limit = (float)c->drawing->limit * 8.0F / 10.0F;
-    return limit > 0.0F && bits > limit * (float)(is_dense(c) ? DENSE_TENTHS : TENTHS);
+    if (limit == 0.0F || bits <= limit * (float)(is_dense(c) ? DENSE_TENTHS : TENTHS)) {
+        return false;
+    }
+    const uint32_t probes = (c->count < PROBES) ? c->count : PROBES;
+    for (uint32_t i = 0; i < probes; ++i) {
+        if (has_repeats(&c->groups[(uint64_t)i * c->count / probes])) {
+            return false; /* copies may take much less */
+        }
+    }
+    return true;
 }
 
 uint32_t tit_drawing_group_dim(uint32_t width, uint32_t height) {

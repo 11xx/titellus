@@ -179,6 +179,41 @@ static void check_table(void) {
     titellus_free(file);
 }
 
+/* Patterns that repeat, where one mark or a few pixels tell all: dotted paper, tiles of a noisy ramp, and rows of their own. */
+static void check_patterns(void) {
+    enum { SIDE = 512, APART = 16, ACROSS = 32, DOWN = 32, ODD = 17, DOTS = 0, RAMP, ROWS, KINDS };
+    static const size_t enough[KINDS] = {600, 14000, 40000};
+    static uint8_t rgba[SIDE][SIDE][4];
+    for (uint32_t kind = 0; kind < KINDS; ++kind) {
+        uint32_t random = 7U;
+        uint8_t tile[DOWN][ACROSS];
+        for (uint32_t i = 0; i < DOWN * ACROSS; ++i) {
+            random = random * 1664525U + 1013904223U;
+            tile[i / ACROSS][i % ACROSS] = (uint8_t)(random >> 24U);
+        }
+        for (uint32_t y = 0; y < SIDE; ++y) {
+            for (uint32_t x = 0; x < SIDE; ++x) {
+                const int32_t dx = (int32_t)(x % APART) - APART / 2;
+                const int32_t dy = (int32_t)(y % APART) - APART / 2;
+                const uint8_t dot = (dx * dx + dy * dy <= 5) ? 90U : 255U;
+                const uint8_t ramp = (uint8_t)(4U * (x % ACROSS) + 2U * (y % DOWN) + tile[y % DOWN][x % ACROSS] % 3U);
+                const uint8_t tiled = (uint8_t)((x % ODD + ODD * y + 1U) * 2654435761U >> 24U);
+                const uint8_t shade = (kind == DOTS) ? dot : (kind == RAMP) ? ramp : tiled;
+                const uint8_t pixel[4] = {shade, shade, shade, (kind == RAMP) ? 128U : 255U};
+                memcpy(rgba[y][x], pixel, sizeof pixel);
+            }
+        }
+        const titellus_picture page = {
+            .pixels = rgba[0][0], .stride = sizeof rgba[0], .width = SIDE, .height = SIDE, .layout = TITELLUS_RGBA};
+        uint8_t *file = NULL;
+        size_t size = 0;
+        CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+        CHECK(size < enough[kind]);
+        check_file(&page, file, size, 2U);
+        titellus_free(file);
+    }
+}
+
 /*
  * Columns of single pixels that go down in step, so close together that the boxes of the words cover each pixel many
  * times. Such a picture is written in one piece.
@@ -354,6 +389,7 @@ int main(void) {
     check_highest_state();
     check_padding();
     check_table();
+    check_patterns();
     check_tangle();
     check_many_colours(33000U);
     check_many_colours(66000U);
