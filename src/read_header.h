@@ -6,7 +6,7 @@
 
 /*
  * What stands in front of the samples: the header of the picture, and for each frame a header and a table of sections.
- * Everything is parsed, also what this library cannot draw, so that frames which are not needed can be stepped over.
+ * Everything is parsed, also what this library cannot draw, so that such a file is not taken for a broken one.
  */
 enum {
     TIT_MAX_EXTRAS = 256,

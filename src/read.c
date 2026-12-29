@@ -171,14 +171,17 @@ titellus_status titellus_read_info(const uint8_t *file, size_t size, titellus_in
     tit_guard_init(&r->guard, memory_to_open(NULL, size), NULL);
     tit_guard_start(&r->guard, WORK_LEAST + (uint64_t)size * WORK_PER_BYTE);
     tit_in in;
-    const titellus_status status = open_picture(r, file, size, &in);
+    titellus_status status = open_picture(r, file, size, &in);
     if (status == TITELLUS_OK) {
-        titellus_info found = info_of(&r->drawing.picture);
         const titellus_status frames =
             r->drawing.picture.supported ? read_frames(&r->drawing, in) : TITELLUS_UNSUPPORTED;
-        found.can_read = r->stream.rest != TITELLUS_DAMAGED &&
-                         (frames == TITELLUS_OK || frames == TITELLUS_CUT_OFF); /* the first part of a file may do */
-        *info = found;
+        if (frames == TITELLUS_NO_MEMORY) {
+            status = frames;
+        } else {
+            *info = info_of(&r->drawing.picture);
+            info->can_read = r->stream.rest != TITELLUS_DAMAGED &&
+                             (frames == TITELLUS_OK || frames == TITELLUS_CUT_OFF); /* the first part may do */
+        }
     }
     close_parts(r);
     free(r);

@@ -9,7 +9,7 @@ const char *titellus_status_text(titellus_status status) {
     case TITELLUS_BAD_ARGUMENT:
         return "An argument makes no sense.";
     case TITELLUS_TOO_LARGE:
-        return "The picture is too large.";
+        return "The picture is too large, or needs more memory than allowed.";
     case TITELLUS_SOURCE_FAILED:
         return "The rows of the picture could not be read.";
     case TITELLUS_SINK_FAILED:

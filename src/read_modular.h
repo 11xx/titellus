@@ -79,7 +79,7 @@ titellus_status tit_plane_reserve(tit_guard *guard, tit_plane *plane, bool zero)
 /* Reads the front of a stream and changes the planes as its transforms ask. */
 titellus_status tit_modular_read_front(tit_guard *guard, tit_in *in, tit_modular *m);
 
-/* The number of planes that a stream holds itself: all up to the first one with a side longer than this. */
+/* How many planes a stream holds itself: palettes, and the others up to the first with a side longer than this. */
 uint32_t tit_modular_here(const tit_modular *m, uint32_t longest);
 
 /* Reads the samples of the first planes. shared may be null when the frame has no tree of its own. */

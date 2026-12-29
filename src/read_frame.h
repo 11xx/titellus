@@ -25,8 +25,8 @@ typedef struct tit_area {
 struct tit_lane_plan;
 
 /*
- * Whether the samples of a group stand mixed for patches: not yet, or not at all because they need too many bits or
- * have yet to be made from those of the whole frame.
+ * Whether the samples of a group stand mixed for patches: not yet, or already, or never, because they need too many
+ * bits or have yet to be made from those of the whole frame.
  */
 typedef enum tit_mix_state {
     TIT_MIX_NONE = 0,

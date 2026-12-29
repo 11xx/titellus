@@ -8,11 +8,12 @@
 /*
  * titellus writes and reads lossless JPEG XL pictures of 8 bits a channel.
  *
- * Pointers are never null unless a comment says so, and are used only during the call that they are passed to. A
- * function that fails leaves its results as they were, all but the pixels of a picture that it was reading. There is no
- * global state: any number of threads may use the library at once, each with its own arguments, and so may the
- * functions that it calls. Pixels are written as sRGB, their alpha is not multiplied in, and rows go from top to
- * bottom, each one stride bytes behind the one before. A stride is at least the bytes of the pixels in a row.
+ * Unless a comment says otherwise, pointers are not null and are used only during the call that they are passed to. A
+ * context can be anything, and goes to the functions beside it. A function that fails leaves its results as they were,
+ * all but the pixels of a picture that it was reading. There is no global state: any number of threads may use the
+ * library at once, each with its own arguments, and so may the functions that it calls. Pixels are written as sRGB,
+ * their alpha is not multiplied in, and rows go from top to bottom, each one stride bytes behind the one before. A
+ * stride is at least the bytes of the pixels in a row.
  */
 #ifdef __cplusplus
 extern "C" {
@@ -103,6 +104,7 @@ typedef struct titellus_rectangle {
  * Looks at the headers of a file, of which the first part may do. Files that were not written losslessly with pixels
  * of 1, 2, 4 or 8 bits a channel can be left to another library; can_read tells most of them. Pixels are read as they
  * are stored: a caller that has_other_colours matters to has to convert them, or to leave such files to others as well.
+ * What can_read promises may still turn out wrong while the picture is read.
  */
 titellus_status titellus_read_info(const uint8_t *file, size_t size, titellus_info *info);
 
@@ -117,7 +119,7 @@ titellus_status titellus_read(const uint8_t *file, size_t size, const titellus_o
 
 /*
  * The same into new memory that titellus_free releases, whose rows follow each other without gaps. For large pictures
- * it is faster than memory from malloc, since it takes large pages where the system has them. info may be null.
+ * it can be faster than memory from malloc, as the system may give it large pages. info may be null.
  */
 titellus_status titellus_read_new(const uint8_t *file, size_t size, const titellus_options *options,
                                   titellus_layout layout, uint8_t **pixels, titellus_info *info);

@@ -339,7 +339,7 @@ TIT_LANE_INLINE __m256i logarithm_above(__m256i v, int32_t least) {
     return _mm256_sub_epi32(exponent, _mm256_set1_epi32(127 + least));
 }
 
-/* sizes are the errors plus one, but at least 32. */
+/* sizes have the leading bit of the errors plus one, or are 32 to 63 where that is less. */
 TIT_LANE_INLINE __m256i weights_of(__m256i errors, __m256i sizes) {
     const __m256i shift = logarithm_above(sizes, 5);
     const __m256i quotient = divide(_mm256_add_epi32(_mm256_srlv_epi32(errors, shift), _mm256_set1_epi32(1)));

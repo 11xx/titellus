@@ -166,7 +166,7 @@ static void touch(uint8_t *memory, size_t size) {
     }
 }
 
-/* Takes a part of a page. When it does not fit into the one in use, the one with more room left is used from then on. */
+/* Takes a part of a page. If the one in use has no room for it, the one with more room left is used from then on. */
 static uint8_t *take_part(tit_heap *heap, size_t size) {
     pthread_mutex_lock(&heap->lock);
     uint8_t *memory = heap->at;

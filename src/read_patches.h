@@ -50,8 +50,8 @@ typedef struct tit_plane_kinds {
 } tit_plane_kinds;
 
 /*
- * Puts a row of samples on another one, plane by plane. False when the result has a fraction, or could only be told
- * with more bits than there are.
+ * Puts a row of samples on another one, plane by plane. False when the result has a fraction, or samples are so large
+ * that it might need more bits than there are.
  */
 bool tit_blend_row(const tit_plane_kinds *kinds, const tit_blend *blends, const int32_t *const *from,
                    int32_t *const *onto, uint32_t width);

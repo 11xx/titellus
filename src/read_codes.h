@@ -147,7 +147,7 @@ static inline uint32_t *tit_symbols_at(const tit_symbols *s, uint32_t at) {
     return s->window + (size_t)(s->places[at / TIT_WINDOW_BLOCK] - 1U) * TIT_WINDOW_BLOCK + at % TIT_WINDOW_BLOCK;
 }
 
-/* Finds room for a block, and puts down the zeros that come before its first other number. The guard notes a failure. */
+/* Finds room for a block, and puts down the zeros that come before its first other number. The guard notes failures. */
 void tit_symbols_begin_block(tit_symbols *s, uint32_t at);
 
 /* Keeps a number for copies, if there may be any. */

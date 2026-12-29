@@ -24,7 +24,7 @@ typedef struct tit_read_node {
 typedef struct tit_read_tree {
     tit_read_node *nodes; /* the root comes first, and each node before those that it leads to */
     uint32_t count;
-    uint32_t height; /* the most questions on a way */
+    uint32_t height; /* no way has more questions */
     uint32_t asked; /* a bit for each plain property */
     uint32_t earlier; /* how many earlier channels questions reach back to */
     uint32_t predictors; /* a bit for each one used */
