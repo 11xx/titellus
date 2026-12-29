@@ -42,6 +42,7 @@ typedef struct tit_lane_colours {
     const int16_t *own;
     size_t stride;
     uint32_t count;
+    uint32_t shared_count; /* of the whole shared palette */
     int32_t *places; /* or null; where the colours of a group are in the shared palette. They belong to the batch. */
 } tit_lane_colours;
 
@@ -66,7 +67,8 @@ typedef struct tit_lane_batch {
     size_t channel; /* and from one channel to the next */
     tit_lane_numbers numbers[TIT_MOST_LANES / TIT_LANES];
     tit_lane_colours colours[TIT_MOST_LANES]; /* of groups of palette numbers */
-    uint64_t *tints; /* room for the colours of one */
+    uint64_t *tints; /* room for the colours of one, and behind them for a shared palette that groups pick from */
+    uint32_t tint_count; /* of one */
     struct tit_pairs_work *pairs; /* or null; then samples are only made while they are stored */
 } tit_lane_batch;
 

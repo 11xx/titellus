@@ -91,15 +91,12 @@ TIT_LANE_INLINE __m256i tit_look_up(const void *table, __m256i places, size_t si
     return _mm256_inserti128_si256(_mm256_castsi128_si256(low), high, 1);
 }
 
-/* The slots of all lanes, as one vector for each of their fields. */
-TIT_LANE_INLINE void tit_load_slots(const tit_lane_slot *slots, __m256i numbers, __m256i fields[4]) {
-    uint32_t at[TIT_LANES] __attribute__((aligned(32)));
+/* Slots that the lanes point to, as one vector for each of their fields. */
+TIT_LANE_INLINE void tit_load_slots(const uint8_t *const from[TIT_LANES], __m256i fields[4]) {
     __m256i pairs[4];
-    const uint8_t *from = (const uint8_t *)slots;
-    tit_spread(at, _mm256_slli_epi32(numbers, 4));
     for (uint32_t i = 0; i < 4U; ++i) {
-        const __m128i low = _mm_loadu_si128((const __m128i *)(const void *)(from + at[i]));
-        const __m128i high = _mm_loadu_si128((const __m128i *)(const void *)(from + at[i + 4U]));
+        const __m128i low = _mm_loadu_si128((const __m128i *)(const void *)from[i]);
+        const __m128i high = _mm_loadu_si128((const __m128i *)(const void *)from[i + 4U]);
         pairs[i] = _mm256_inserti128_si256(_mm256_castsi128_si256(low), high, 1);
     }
     const __m256i a = _mm256_unpacklo_epi32(pairs[0], pairs[1]);
@@ -112,21 +109,22 @@ TIT_LANE_INLINE void tit_load_slots(const tit_lane_slot *slots, __m256i numbers,
     fields[3] = _mm256_unpackhi_epi64(b, d);
 }
 
+/* Which slot of a code each state is in. */
+TIT_LANE_INLINE __m256i tit_slot_numbers(const tit_lane_source *s, __m256i states) {
+    const __m256i place = _mm256_and_si256(states, _mm256_set1_epi32(TIT_ANS_SCALE - 1));
+    return _mm256_srl_epi32(place, _mm_cvtsi32_si128(TIT_ANS_LOG_SCALE - (int32_t)s->log_alphabet));
+}
+
 TIT_LANE_INLINE __m256i tit_load_bits(const tit_lane_source *s, __m256i places) {
     const __m256i bytes = _mm256_min_epu32(_mm256_srli_epi32(places, 3), s->stops);
     const __m256i words = tit_look_up(s->data, bytes, 1U);
     return _mm256_srlv_epi32(words, _mm256_and_si256(places, _mm256_set1_epi32(7)));
 }
 
-/* The next number of each lane, in the code whose slots start at codes. Raw bits stand above low_bits others. */
-TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_state *at, __m256i codes,
+/* The next number of each lane, from the fields of the slot that it is in. Raw bits stand above low_bits others. */
+TIT_LANE_INLINE __m256i tit_take_numbers(const tit_lane_source *s, tit_lane_state *at, const __m256i slot[4],
                                          uint32_t low_bits) {
-    const __m128i slot_bits = _mm_cvtsi32_si128(TIT_ANS_LOG_SCALE - (int32_t)s->log_alphabet);
-    const __m256i within_mask = _mm256_set1_epi32((TIT_ANS_SCALE >> s->log_alphabet) - 1);
-    const __m256i place = _mm256_and_si256(at->states, _mm256_set1_epi32(TIT_ANS_SCALE - 1));
-    const __m256i within = _mm256_and_si256(place, within_mask);
-    __m256i slot[4]; /* the fields of a tit_lane_slot */
-    tit_load_slots(s->slots, _mm256_add_epi32(codes, _mm256_srl_epi32(place, slot_bits)), slot);
+    const __m256i within = _mm256_and_si256(at->states, _mm256_set1_epi32((TIT_ANS_SCALE >> s->log_alphabet) - 1));
     const __m256i is_own = _mm256_cmpgt_epi32(slot[2], within);
     const __m256i offset = _mm256_add_epi32(within, _mm256_andnot_si256(is_own, slot[3]));
     const __m256i packed = _mm256_blendv_epi8(slot[1], slot[0], is_own);
@@ -152,6 +150,20 @@ TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_stat
     const __m256i ones = _mm256_set1_epi32(-1);
     const __m256i rest = _mm256_andnot_si256(_mm256_sllv_epi32(ones, raw), bits);
     return _mm256_add_epi32(value, _mm256_slli_epi32(rest, (int)low_bits));
+}
+
+/* The same in the code whose slots start at codes. */
+TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_state *at, __m256i codes,
+                                         uint32_t low_bits) {
+    uint32_t places[TIT_LANES] __attribute__((aligned(32)));
+    const uint8_t *from[TIT_LANES];
+    __m256i slot[4];
+    tit_spread(places, _mm256_slli_epi32(_mm256_add_epi32(codes, tit_slot_numbers(s, at->states)), 4));
+    for (uint32_t i = 0; i < TIT_LANES; ++i) {
+        from[i] = (const uint8_t *)s->slots + places[i];
+    }
+    tit_load_slots(from, slot);
+    return tit_take_numbers(s, at, slot, low_bits);
 }
 
 TIT_LANE_INLINE __m256i tit_load_lanes(const int16_t *from) {

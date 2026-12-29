@@ -15,9 +15,9 @@ enum {
     MOST_COLOURS = 1 << 14,
     MOST_PARTS = 32, /* of groups for which a tree says different things */
     MOST_CELLS = 1 << 16,
-    /* A leaf: its code, the offset of its predictions, and what these are. */
-    CODE_MASK = 0xFF,
-    OFFSET_SHIFT = 8, /* bits above the offset, and below it */
+    /* A leaf: where the slots of its code start, the offset of its predictions, and what these are. */
+    OFFSET_SHIFT = 16,
+    OFFSET_BITS = 14,
     SIDE_BIT = 31, /* by the left sample, or with the other bit by the gradient */
     ABOVE_BIT = 30,
 };
@@ -45,11 +45,14 @@ typedef struct table {
     int32_t left_limits[MOST_LEFT][LANES]; /* pairs of 16 bits: the left sample lower and its slope higher */
     uint32_t left_count;
     int32_t left_sizes; /* what the levels of such a pair count for */
+    uint16_t *left_levels; /* what each left sample counts for, up to and with left_last, which stands for the rest */
+    uint32_t left_last;
     int16_t up_limits[TIT_MOST_LEVELS];
     uint32_t up_count;
     int16_t up_size;
     int16_t slope_limits[2][TIT_SLOPE_LIMITS]; /* of the upper and the right slope */
     bool is_plain; /* no leaf has an offset or predicts by the gradient */
+    int32_t least_offset; /* that offsets in cells are counted from */
 } table;
 
 struct tit_number_plan {
@@ -70,14 +73,15 @@ static bool pack_cells(tit_number_plan *p, const tit_cells *cells, table *t, uin
         const uint64_t cell = cells->of[i];
         const int32_t offset = (int32_t)(uint32_t)(cell >> 32U);
         const uint32_t predictor = (uint32_t)cell & ((1U << TIT_CELL_PREDICTOR_BITS) - 1U);
-        const uint32_t code = (uint32_t)cell >> TIT_CELL_PREDICTOR_BITS >> p->log_alphabet;
-        if (offset < INT16_MIN || offset > INT16_MAX || code > (uint32_t)CODE_MASK) {
+        const uint32_t slots = (uint32_t)cell >> TIT_CELL_PREDICTOR_BITS;
+        const int64_t kept = (int64_t)offset - t->least_offset; /* the least is that of the tree, so never negative */
+        if (kept >= INT64_C(1) << OFFSET_BITS || slots > (uint32_t)UINT16_MAX) {
             return false;
         }
         const uint32_t side = (predictor == TIT_PREDICT_LEFT || predictor == TIT_PREDICT_GRADIENT) ? 1U : 0U;
         const uint32_t above = (predictor == TIT_PREDICT_UP || predictor == TIT_PREDICT_GRADIENT) ? 1U : 0U;
-        to[i] = side << SIDE_BIT | above << ABOVE_BIT | ((uint32_t)offset & UINT16_MAX) << OFFSET_SHIFT | code;
-        p->used[code] = true;
+        to[i] = side << SIDE_BIT | above << ABOVE_BIT | (uint32_t)kept << OFFSET_SHIFT | slots;
+        p->used[slots >> p->log_alphabet] = true;
         t->is_plain = t->is_plain && offset == 0 && predictor != TIT_PREDICT_GRADIENT;
     }
     return true;
@@ -142,6 +146,25 @@ static bool pack_limits(const tit_cells *cells, table *p) {
     for (uint32_t i = 0; i < TIT_SLOPE_LIMITS; ++i) {
         p->slope_limits[0][i] = limit_at(&cells->limits[TIT_AXIS_UP_SLOPE], i);
         p->slope_limits[1][i] = limit_at(&cells->limits[TIT_AXIS_RIGHT_SLOPE], i);
+    }
+    return true;
+}
+
+/* Tells what left samples count for one by one. False without memory. */
+static bool fill_left_levels(tit_guard *guard, const tit_cells *cells, table *t) {
+    const tit_limit_list *left = &cells->limits[TIT_AXIS_LEFT];
+    const int32_t last = (left->count > 0U) ? left->of[left->count - 1U] : 0;
+    t->left_last = (last >= 0) ? (uint32_t)last + 1U : 0U;
+    t->left_levels = tit_guard_alloc(guard, t->left_last + 1U, sizeof *t->left_levels);
+    if (t->left_levels == NULL || !tit_guard_spend(guard, t->left_last)) {
+        return false;
+    }
+    uint32_t level = 0;
+    for (uint32_t v = 0; v <= t->left_last; ++v) {
+        while (level < left->count && (int32_t)v > left->of[level]) {
+            level += 1U;
+        }
+        t->left_levels[v] = (uint16_t)(level * cells->sizes[TIT_AXIS_LEFT]);
     }
     return true;
 }
@@ -237,10 +260,20 @@ static uint32_t measure_parts(table_maker *m) {
     return (cells <= MOST_CELLS && pack_limits(&m->cells, t)) ? cells : 0U;
 }
 
+static int32_t find_least_offset(const tit_read_tree *tree) {
+    int32_t least = INT32_MAX;
+    for (uint32_t i = 0; i < tree->count; ++i) {
+        const tit_read_node *n = &tree->nodes[i];
+        least = (n->property == TIT_READ_LEAF && n->value < least) ? n->value : least;
+    }
+    return least;
+}
+
 static bool fill_parts(table_maker *m) {
     table *t = m->table;
     bool fits = true;
     t->is_plain = true;
+    t->least_offset = find_least_offset(&m->coding->tree);
     for (uint32_t i = 0; fits && i < t->part_count; ++i) {
         tit_tree_prune(&m->coding->tree, m->channel, t->parts[i].stream, &m->pruned);
         m->cells.limits[TIT_AXIS_ROW] = t->parts[i].rows;
@@ -269,7 +302,7 @@ static titellus_status open_table(tit_guard *guard, const tit_coding *coding, ui
     if (tit_guard_status(guard) == TITELLUS_OK && find_parts(&coding->tree, first, last, t)) {
         const uint32_t cells = measure_parts(m);
         t->cells = (cells > 0U) ? tit_guard_alloc(guard, cells, sizeof *t->cells) : NULL;
-        *fits = t->cells != NULL && fill_parts(m);
+        *fits = t->cells != NULL && fill_left_levels(guard, &m->cells, t) && fill_parts(m);
     }
     if (m != NULL) {
         tit_guard_free(guard, m->pruned.nodes);
@@ -319,8 +352,10 @@ void tit_number_plan_close(tit_guard *guard, tit_number_plan *plan) {
         tit_guard_free(guard, plan->slots);
         tit_guard_free(guard, plan->palette.cells);
         tit_guard_free(guard, plan->palette.parts);
+        tit_guard_free(guard, plan->palette.left_levels);
         tit_guard_free(guard, plan->samples.cells);
         tit_guard_free(guard, plan->samples.parts);
+        tit_guard_free(guard, plan->samples.left_levels);
         tit_guard_free(guard, plan);
     }
 }
@@ -437,9 +472,42 @@ TIT_LANE_INLINE __m256i find_leaves(const table *p, const row *w, __m256i above,
     return tit_look_up(p->cells, _mm256_add_epi32(cells, w->first), sizeof *p->cells);
 }
 
-TIT_LANE_INLINE __m256i codes_of(const tit_number_plan *p, __m256i leaves) {
-    const __m128i log_alphabet = _mm_cvtsi32_si128((int32_t)p->log_alphabet);
-    return _mm256_sll_epi32(_mm256_and_si256(leaves, _mm256_set1_epi32(CODE_MASK)), log_alphabet);
+TIT_LANE_INLINE __m256i slots_of(__m256i leaves) {
+    return _mm256_and_si256(leaves, _mm256_set1_epi32(UINT16_MAX));
+}
+
+/*
+ * The leaves of all lanes, and the slots that these lead to. Each lane goes from its left sample to its slot by itself:
+ * every sample has to wait for this, and the way through vectors is longer.
+ */
+TIT_LANE_INLINE __m256i find_slots(const reader *r, const row *w, __m256i above, __m256i states, __m256i slot[4]) {
+    const table *t = r->table;
+    const uint8_t *cells = (const uint8_t *)t->cells;
+    const __m256i slope = _mm256_sub_epi32(w->left, w->corner);
+    __m256i rest = _mm256_add_epi32(above, w->first);
+    for (uint32_t i = 0; i < TIT_SLOPE_LIMITS; ++i) {
+        rest = _mm256_sub_epi32(rest, _mm256_cmpgt_epi32(slope, _mm256_set1_epi32(t->left_limits[i][0] >> 16)));
+    }
+    uint32_t left[LANES] __attribute__((aligned(32)));
+    uint32_t others[LANES] __attribute__((aligned(32)));
+    uint32_t numbers[LANES] __attribute__((aligned(32)));
+    tit_spread(left, _mm256_min_epu32(w->left, _mm256_set1_epi32((int32_t)t->left_last)));
+    tit_spread(others, rest);
+    tit_spread(numbers, tit_slot_numbers(&r->source, states));
+    const uint8_t *from[LANES];
+    int32_t leaves[LANES];
+#pragma GCC unroll 8
+    for (uint32_t i = 0; i < LANES; ++i) {
+        const uint8_t *leaf = cells + (size_t)(t->left_levels[left[i]] + others[i]) * sizeof *t->cells;
+        uint16_t first; /* the lower half of the leaf */
+        memcpy(&first, leaf, sizeof first);
+        memcpy(&leaves[i], leaf, sizeof leaves[i]);
+        from[i] = (const uint8_t *)(r->source.slots + (first + numbers[i]));
+    }
+    tit_load_slots(from, slot);
+    const __m128i low = _mm_setr_epi32(leaves[0], leaves[1], leaves[2], leaves[3]);
+    const __m128i high = _mm_setr_epi32(leaves[4], leaves[5], leaves[6], leaves[7]);
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(low), high, 1);
 }
 
 TIT_LANE_INLINE __m256i choose(__m256i no, __m256i yes, __m256i signs) {
@@ -449,8 +517,7 @@ TIT_LANE_INLINE __m256i choose(__m256i no, __m256i yes, __m256i signs) {
 
 /* What the ways through a row differ in. */
 typedef struct way {
-    uint32_t sums; /* in which limits are counted, and how many limits in each */
-    uint32_t limits;
+    bool is_listed; /* the levels of left samples, or else there are two limits at most */
     bool is_signed;
     bool repeats;
     bool is_plain; /* as in a table */
@@ -471,7 +538,9 @@ TIT_LANE_INLINE void put_samples(const reader *r, row *w, uint32_t x, __m256i up
     }
     guess = choose(guess, above, _mm256_slli_epi32(leaves, 1));
     if (!k.is_plain) {
-        guess = _mm256_add_epi32(guess, _mm256_srai_epi32(_mm256_slli_epi32(leaves, OFFSET_SHIFT), 16));
+        const __m256i kept =
+            _mm256_srli_epi32(_mm256_slli_epi32(leaves, 32 - OFFSET_SHIFT - OFFSET_BITS), 32 - OFFSET_BITS);
+        guess = _mm256_add_epi32(guess, _mm256_add_epi32(kept, _mm256_set1_epi32(r->table->least_offset)));
     }
     const __m256i sample = _mm256_add_epi32(guess, change);
     *outside = _mm256_max_epu32(*outside, k.is_signed ? _mm256_abs_epi32(sample) : sample);
@@ -601,19 +670,30 @@ TIT_LANE_INLINE void read_on(const stretch *all, uint32_t count, uint32_t column
     row w[HALVES] = {*all[0].w, *all[count - 1U].w};
     tit_lane_state at[HALVES] = {here[0].at, here[1].at};
     __m256i may_start[HALVES];
+#pragma GCC unroll 2
     for (uint32_t h = 0; h < count; ++h) {
         may_start[h] = _mm256_and_si256(mask_of(w[h].active), _mm256_set1_epi32(TIT_LANE_COPY));
     }
     for (uint32_t i = 0; i < columns; ++i) {
         __m256i leaves[HALVES];
+        __m256i slots[HALVES][4];
+#pragma GCC unroll 2
         for (uint32_t h = 0; h < count; ++h) {
-            leaves[h] = find_leaves(here[h].table, &w[h], load_above(&here[h], all[h].x + i), k.sums, k.limits);
+            const __m256i above = load_above(&here[h], all[h].x + i);
+            if (k.is_listed) {
+                leaves[h] = find_slots(&here[h], &w[h], above, at[h].states, slots[h]);
+            } else {
+                leaves[h] = find_leaves(here[h].table, &w[h], above, 1U, 2U);
+            }
         }
+#pragma GCC unroll 2
         for (uint32_t h = 0; h < count; ++h) {
             const tit_number_plan *plan = here[h].plan;
             const uint32_t x = all[h].x + i;
             tit_lane_state next = at[h];
-            __m256i numbers = tit_next_numbers(&here[h].source, &next, codes_of(plan, leaves[h]), plan->low_bits);
+            __m256i numbers = k.is_listed
+                                  ? tit_take_numbers(&here[h].source, &next, slots[h], plan->low_bits)
+                                  : tit_next_numbers(&here[h].source, &next, slots_of(leaves[h]), plan->low_bits);
             if (k.repeats) {
                 const __m256i column = _mm256_set1_epi32((int32_t)x);
                 const __m256i old = _mm256_cmpgt_epi32(w[h].until, column);
@@ -638,6 +718,7 @@ TIT_LANE_INLINE void read_on(const stretch *all, uint32_t count, uint32_t column
                         &at[h].outside);
         }
     }
+#pragma GCC unroll 2
     for (uint32_t h = 0; h < count; ++h) {
         all[h].r->at = at[h];
         *all[h].w = w[h];
@@ -659,14 +740,14 @@ typedef struct readings {
         read_on(all, 2U, columns, (way){__VA_ARGS__});                                                                 \
     }
 
-TIT_READING(read_palette, .sums = 1U, .limits = 2U, .is_signed = true)
-TIT_READING(read_few, .sums = 1U, .limits = 2U)
-TIT_READING(read_plain, .sums = 2U, .limits = 4U, .is_plain = true)
-TIT_READING(read_many, .sums = 3U, .limits = 5U)
-TIT_READING(repeat_palette, .sums = 1U, .limits = 2U, .is_signed = true, .repeats = true)
-TIT_READING(repeat_few, .sums = 1U, .limits = 2U, .repeats = true)
-TIT_READING(repeat_plain, .sums = 2U, .limits = 4U, .is_plain = true, .repeats = true)
-TIT_READING(repeat_many, .sums = 3U, .limits = 5U, .repeats = true)
+TIT_READING(read_palette, .is_signed = true)
+TIT_READING(read_few, .is_listed = false)
+TIT_READING(read_plain, .is_listed = true, .is_plain = true)
+TIT_READING(read_many, .is_listed = true)
+TIT_READING(repeat_palette, .is_signed = true, .repeats = true)
+TIT_READING(repeat_few, .repeats = true)
+TIT_READING(repeat_plain, .is_listed = true, .is_plain = true, .repeats = true)
+TIT_READING(repeat_many, .is_listed = true, .repeats = true)
 
 static readings find_readings(const tit_number_plan *plan, const table *t) {
     static const readings palette[2] = {{{read_palette_one, read_palette_two}},
@@ -678,7 +759,7 @@ static readings find_readings(const tit_number_plan *plan, const table *t) {
     if (t == &plan->palette) {
         return palette[copies];
     }
-    return (t->left_count <= 2U) ? few[copies] : (t->is_plain && t->left_count <= 8U) ? plain[copies] : many[copies];
+    return (t->left_count <= 2U) ? few[copies] : t->is_plain ? plain[copies] : many[copies];
 }
 
 static uint32_t copying_lanes(const reader *r, uint32_t active) {
@@ -699,7 +780,7 @@ TIT_AVX2 static __attribute__((noinline)) void read_carefully(reader *r, row *w,
     const __m256i leaves = find_leaves(t, w, above, 3U, 5U);
     const tit_lane_state old = r->at;
     uint32_t copying = copying_lanes(r, w->active);
-    __m256i numbers = tit_next_numbers(&r->source, &r->at, codes_of(r->plan, leaves), r->plan->low_bits);
+    __m256i numbers = tit_next_numbers(&r->source, &r->at, slots_of(leaves), r->plan->low_bits);
     tit_keep_lanes(&r->at, &old, mask_of(copying));
     const __m256i tokens = _mm256_slli_epi32(numbers, 16);
     const uint32_t starting = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(tokens)) & w->active & ~copying;
@@ -1065,6 +1146,7 @@ static uint32_t find_colours(const tit_read_frame *frame, const reader *r, tit_l
         } else {
             of->shared = shared->data;
             of->stride = shared->stride;
+            of->shared_count = shared->width;
             of->count = (r->plan->kind == PALETTE_PLACES) ? r->palettes.widths[i] : shared->width;
         }
         most = larger(most, of->count);
@@ -1146,37 +1228,126 @@ titellus_status tit_numbers_read(const tit_frame_context *c, const tit_read_fram
         close_reader(c->guard, r);
     }
     if (count > 0U && status == TITELLUS_OK) {
-        b->tints = tit_guard_alloc(c->guard, most, sizeof *b->tints);
+        const uint32_t whole = (plan->kind == PALETTE_PLACES) ? frame->shared.planes[0].width : 0U;
+        b->tint_count = most;
+        b->tints = tit_guard_alloc(c->guard, (size_t)most + whole, sizeof *b->tints);
         status = (b->tints == NULL) ? tit_guard_status(c->guard) : TITELLUS_OK;
     }
     return status;
 }
 
-static int32_t colour_at(const tit_lane_colours *c, uint32_t plane, uint32_t i) {
-    if (c->own != NULL) {
-        return c->own[plane * c->stride + (size_t)i * LANES];
-    }
-    return c->shared[plane * c->stride + ((c->places != NULL) ? (uint32_t)c->places[i] : i)];
-}
-
-/* The colours of a palette as pixels of a target. False when one does not fit into 16 bits. */
-static bool fill_tints(const tit_lane_colours *c, const tit_lane_target *t, uint64_t *tints) {
-    int32_t rest = 0;
+/* A colour as a pixel of a target. Bits that do not fit into a place are added to rest. */
+static uint64_t mix_colour(const int32_t v[PLACES], bool is_mixed, uint32_t *rest) {
+    uint64_t pixel = 0;
     for (uint32_t k = 0; k < PLACES; ++k) {
-        const int32_t plane = t->planes[k];
-        for (uint32_t i = 0; i < c->count; ++i) {
-            if (t->mixed != NULL) {
-                const int32_t v = (plane == TIT_NO_ALPHA) ? 0 : colour_at(c, (uint32_t)plane, i);
-                const int16_t place = (int16_t)(uint16_t)((uint32_t)v & UINT16_MAX);
-                memcpy((int16_t *)(void *)&tints[i] + k, &place, sizeof place);
-                rest |= v ^ place;
-            } else {
-                const int32_t v = (plane == TIT_NO_ALPHA) ? UINT8_MAX : colour_at(c, (uint32_t)plane, i);
-                ((uint8_t *)&tints[i])[k] = (v < 0) ? 0U : (v > UINT8_MAX) ? UINT8_MAX : (uint8_t)v;
-            }
+        if (is_mixed) {
+            *rest |= (uint32_t)(v[k] ^ (int16_t)(uint16_t)((uint32_t)v[k] & UINT16_MAX));
+            pixel |= (uint64_t)((uint32_t)v[k] & UINT16_MAX) << (16U * k);
+        } else {
+            pixel |= (uint64_t)((v[k] < 0)           ? 0U
+                                : (v[k] > UINT8_MAX) ? (uint32_t)UINT8_MAX
+                                                     : (uint32_t)v[k])
+                     << (8U * k);
         }
     }
-    return rest == 0;
+    return pixel;
+}
+
+/* What stands in a place of a pixel for which there is no channel. */
+static int32_t filling_of(const tit_lane_target *t) {
+    return (t->mixed != NULL) ? 0 : UINT8_MAX;
+}
+
+/* The colours that a group brought as pixels of a target. */
+static void mix_own_colours(const tit_lane_colours *c, const tit_lane_target *t, uint64_t *tints) {
+    static const int16_t none = 0;
+    const int16_t *from[PLACES];
+    size_t steps[PLACES];
+    int32_t filling[PLACES];
+    uint32_t rest = 0; /* stays 0, since these have 16 bits */
+    for (uint32_t k = 0; k < PLACES; ++k) {
+        const bool is_there = t->planes[k] != TIT_NO_ALPHA;
+        from[k] = is_there ? c->own + (size_t)t->planes[k] * c->stride : &none;
+        steps[k] = is_there ? LANES : 0U;
+        filling[k] = is_there ? 0 : filling_of(t);
+    }
+    for (size_t i = 0; i < c->count; ++i) {
+        int32_t v[PLACES];
+        for (uint32_t k = 0; k < PLACES; ++k) {
+            v[k] = from[k][i * steps[k]] + filling[k];
+        }
+        tints[i] = mix_colour(v, t->mixed != NULL, &rest);
+    }
+}
+
+/* The colours of a shared palette as pixels of a target. False when one does not fit into 16 bits. */
+TIT_AVX2 static bool mix_shared_colours(const tit_lane_colours *c, const tit_lane_target *t, uint32_t count,
+                                        uint64_t *tints) {
+    const bool is_mixed = t->mixed != NULL;
+    const __m256i low = _mm256_set1_epi32(UINT16_MAX);
+    __m256i lost = _mm256_setzero_si256();
+    uint32_t i = 0;
+    for (; i + LANES <= count; i += LANES) {
+        __m256i v[PLACES];
+        for (uint32_t k = 0; k < PLACES; ++k) {
+            const int32_t *plane =
+                c->shared + (size_t)(uint32_t)((t->planes[k] == TIT_NO_ALPHA) ? 0 : t->planes[k]) * c->stride;
+            v[k] = (t->planes[k] == TIT_NO_ALPHA) ? _mm256_set1_epi32(filling_of(t))
+                                                  : _mm256_loadu_si256((const __m256i *)(const void *)(plane + i));
+            if (is_mixed) {
+                const __m256i kept = _mm256_srai_epi32(_mm256_slli_epi32(v[k], 16), 16);
+                lost = _mm256_or_si256(lost, _mm256_xor_si256(v[k], kept));
+            } else {
+                v[k] = _mm256_min_epi32(_mm256_max_epi32(v[k], _mm256_setzero_si256()), _mm256_set1_epi32(UINT8_MAX));
+            }
+        }
+        const uint32_t bits = is_mixed ? 16U : 8U;
+        const __m256i first = _mm256_or_si256(_mm256_and_si256(v[0], low), _mm256_slli_epi32(v[1], (int)bits));
+        const __m256i second = _mm256_or_si256(_mm256_and_si256(v[2], low), _mm256_slli_epi32(v[3], (int)bits));
+        const __m256i near = is_mixed ? first : _mm256_or_si256(first, _mm256_slli_epi32(second, 16));
+        const __m256i far = is_mixed ? second : _mm256_setzero_si256();
+        const __m256i a = _mm256_unpacklo_epi32(near, far);
+        const __m256i b = _mm256_unpackhi_epi32(near, far);
+        _mm256_storeu_si256((__m256i *)(void *)(tints + i), _mm256_permute2x128_si256(a, b, 0x20));
+        _mm256_storeu_si256((__m256i *)(void *)(tints + i + LANES / 2), _mm256_permute2x128_si256(a, b, 0x31));
+    }
+    uint32_t rest = (_mm256_testz_si256(lost, lost) == 0) ? 1U : 0U;
+    for (; i < count; ++i) {
+        int32_t v[PLACES];
+        for (uint32_t k = 0; k < PLACES; ++k) {
+            const int32_t plane = t->planes[k];
+            v[k] = (plane == TIT_NO_ALPHA) ? filling_of(t) : c->shared[(size_t)(uint32_t)plane * c->stride + i];
+        }
+        tints[i] = mix_colour(v, is_mixed, &rest);
+    }
+    return rest == 0U;
+}
+
+/* The way in which the groups of a batch come to their tints. All targets are of one kind. */
+typedef struct tint_maker {
+    const int32_t *shared; /* the palette whose colours have been mixed, or null */
+    bool fits;
+} tint_maker;
+
+/* The tints of a group, or null when some colour does not fit into 16 bits. */
+static const uint64_t *find_tints(tint_maker *m, const tit_lane_batch *b, const tit_lane_colours *c,
+                                  const tit_lane_target *t) {
+    if (c->own != NULL) {
+        mix_own_colours(c, t, b->tints);
+        return b->tints;
+    }
+    uint64_t *all = b->tints + ((c->places != NULL) ? b->tint_count : 0U);
+    if (m->shared != c->shared) {
+        m->shared = c->shared;
+        m->fits = mix_shared_colours(c, t, c->shared_count, all);
+    }
+    if (!m->fits || c->places == NULL) {
+        return m->fits ? all : NULL;
+    }
+    for (uint32_t i = 0; i < c->count; ++i) {
+        b->tints[i] = all[c->places[i]];
+    }
+    return b->tints;
 }
 
 static inline __attribute__((always_inline)) void put_row(const int16_t *from, uint32_t width, const uint64_t *tints,
@@ -1187,29 +1358,20 @@ static inline __attribute__((always_inline)) void put_row(const int16_t *from, u
 }
 
 void tit_numbers_store(tit_lane_batch *b, const tit_lane_target *targets) {
-    const int32_t *last = NULL; /* the shared palette that the tints are made of; all targets are of one kind */
+    tint_maker maker = {.shared = NULL};
     for (uint32_t lane = 0; lane < b->count; ++lane) {
         const tit_lane_target *t = &targets[lane];
         const tit_lane_numbers *n = &b->numbers[lane / LANES];
-        if (!b->done[lane]) {
-            continue;
-        }
-        if (last == NULL || b->colours[lane].shared != last) {
-            b->done[lane] = fill_tints(&b->colours[lane], t, b->tints);
-            last = (b->colours[lane].places == NULL) ? b->colours[lane].shared : NULL;
-        }
-        if (!b->done[lane]) {
-            last = NULL;
-            continue;
-        }
-        for (uint32_t y = 0; y < t->part.height; ++y) {
+        const uint64_t *tints = b->done[lane] ? find_tints(&maker, b, &b->colours[lane], t) : NULL;
+        b->done[lane] = tints != NULL;
+        for (uint32_t y = 0; tints != NULL && y < t->part.height; ++y) {
             const int16_t *from = n->samples + (t->part.top + y) * n->row + (size_t)t->part.left * LANES + lane % LANES;
             if (t->mixed != NULL) {
-                put_row(from, t->part.width, b->tints, 8U, (uint8_t *)(t->mixed + (ptrdiff_t)y * t->mixed_stride));
+                put_row(from, t->part.width, tints, 8U, (uint8_t *)(t->mixed + (ptrdiff_t)y * t->mixed_stride));
             } else if (t->pixel_bytes == 4U) {
-                put_row(from, t->part.width, b->tints, 4U, t->bytes + (ptrdiff_t)y * t->bytes_stride);
+                put_row(from, t->part.width, tints, 4U, t->bytes + (ptrdiff_t)y * t->bytes_stride);
             } else {
-                put_row(from, t->part.width, b->tints, 3U, t->bytes + (ptrdiff_t)y * t->bytes_stride);
+                put_row(from, t->part.width, tints, 3U, t->bytes + (ptrdiff_t)y * t->bytes_stride);
             }
         }
     }
