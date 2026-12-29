@@ -939,11 +939,11 @@ static uint64_t needs_of_source(void *context, const tit_patch_source *s) {
     const direct_job *job = context;
     const tit_drawing *d = job->drawing;
     const int32_t index = d->frames[d->count - 1U].slots[s->slot];
-    const tit_frame_header *f = &d->frames[index].header;
-    const uint32_t *places = job->places[index];
+    const uint32_t *places = (index != TIT_NO_FRAME) ? job->places[index] : NULL;
     if (places == NULL) {
-        return 0U; /* all of it has been read before */
+        return 0U; /* all of it has been read before, or is copied by the player of recordings */
     }
+    const tit_frame_header *f = &d->frames[index].header;
     const uint32_t left = s->left / f->group_dim;
     const uint32_t top = s->top / f->group_dim;
     const uint32_t columns = (s->left + s->width - 1U) / f->group_dim - left + 1U;

@@ -15,7 +15,7 @@ extern "C" {
 typedef struct titellus_recording {
     uint32_t width;
     uint32_t height;
-    titellus_layout layout; /* of all frames: RGB, RGBX, BGR or BGRX, as screens have no alpha */
+    titellus_layout layout; /* of all frames: RGB, RGBX, BGR or BGRX; others are a bad argument */
     uint32_t ticks_per_second; /* the unit of all times, from 1 to 1 << 30 */
     /*
      * Once so many ticks have passed, the next change is written as a full frame, which needs no other. A player can go
@@ -67,9 +67,9 @@ typedef struct titellus_shown {
 typedef struct titellus_player titellus_player;
 
 /*
- * Opens a recording, and other animations whose frames replace what they cover. The rest, still pictures among it, is
- * TITELLUS_UNSUPPORTED, which may turn out as late as when such a frame is reached. The file has to stay as it is until
- * the player is closed. Frames are given in the layout.
+ * Opens a recording, and other animations of up to 8 bits a channel whose frames replace what they cover. The rest,
+ * still pictures among it, is TITELLUS_UNSUPPORTED, which may turn out as late as when such a frame is reached. The
+ * file has to stay as it is until the player is closed. Frames are given in the layout, one of colour with 8 bits.
  */
 titellus_status titellus_player_open(const uint8_t *file, size_t size, const titellus_options *options,
                                      titellus_layout layout, titellus_player **player);
