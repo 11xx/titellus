@@ -1,0 +1,244 @@
+#include "recording.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <dirent.h>
+#include <sys/stat.h>
+
+#include "out_file.h"
+#include "png_file.h"
+
+enum {
+    PATH_ROOM = 4096,
+};
+
+static int complain(const char *what, const char *why) {
+    (void)fprintf(stderr, "titellus: %s: %s\n", what, why);
+    return 1;
+}
+
+typedef struct name_list {
+    char **items;
+    size_t count;
+} name_list;
+
+static void free_names(name_list *names) {
+    for (size_t i = 0; i < names->count; ++i) {
+        free(names->items[i]);
+    }
+    free(names->items);
+    *names = (name_list){0};
+}
+
+/* Takes over the name, which is null when memory ran out. */
+static bool add_name(name_list *names, char *name) {
+    char **grown = (name != NULL) ? realloc(names->items, (names->count + 1U) * sizeof *grown) : NULL;
+    if (grown == NULL) {
+        free(name);
+        return false;
+    }
+    names->items = grown;
+    grown[names->count++] = name;
+    return true;
+}
+
+static int compare_names(const void *a, const void *b) {
+    const char *const *x = a;
+    const char *const *y = b;
+    return strcmp(*x, *y);
+}
+
+static char *join_path(const char *folder, const char *name) {
+    const size_t size = strlen(folder) + strlen(name) + 2U;
+    char *path = malloc(size);
+    if (path != NULL) {
+        (void)snprintf(path, size, "%s/%s", folder, name);
+    }
+    return path;
+}
+
+/* The PNG pictures in a folder by their names. */
+static bool list_folder(const char *folder, name_list *names) {
+    DIR *d = opendir(folder);
+    bool ok = d != NULL;
+    for (const struct dirent *e = ok ? readdir(d) : NULL; ok && e != NULL; e = readdir(d)) {
+        const size_t length = strlen(e->d_name);
+        if (length > 4U && strcmp(e->d_name + length - 4U, ".png") == 0) {
+            ok = add_name(names, join_path(folder, e->d_name));
+        }
+    }
+    if (d != NULL) {
+        (void)closedir(d);
+    }
+    if (ok && names->count > 0U) {
+        qsort(names->items, names->count, sizeof *names->items, compare_names);
+    }
+    return ok;
+}
+
+/* The number between the last hyphen of a name and its end in .png, or 1. */
+static uint32_t ticks_of(const char *path) {
+    const char *hyphen = strrchr(path, '-');
+    if (hyphen == NULL || hyphen[1] < '0' || hyphen[1] > '9') {
+        return 1U;
+    }
+    char *end = NULL;
+    const unsigned long long ticks = strtoull(hyphen + 1, &end, 10);
+    return (strcmp(end, ".png") == 0 && ticks > 0U && ticks <= UINT32_MAX) ? (uint32_t)ticks : 1U;
+}
+
+static bool put(void *context, const uint8_t *data, size_t size) {
+    return fwrite(data, 1, size, context) == size;
+}
+
+/*
+ * A recorder has one layout, while pictures come with and without colours and alpha: all are packed as RGB.
+ * False if one can be seen through.
+ */
+static bool pack_rgb(const titellus_picture *p, uint8_t *pixels) {
+    const bool is_grey = p->layout == TITELLUS_GREY || p->layout == TITELLUS_GREY_ALPHA;
+    const bool has_alpha = p->layout == TITELLUS_RGBA || p->layout == TITELLUS_GREY_ALPHA;
+    const size_t colours = is_grey ? 1U : 3U;
+    const size_t step = colours + (has_alpha ? 1U : 0U);
+    for (uint32_t y = 0; y < p->height; ++y) {
+        const uint8_t *from = p->pixels + y * p->stride;
+        uint8_t *to = pixels + (size_t)y * p->width * 3U;
+        for (uint32_t x = 0; x < p->width; ++x, from += step, to += 3) {
+            if (has_alpha && from[colours] != UINT8_MAX) {
+                return false;
+            }
+            const uint8_t rgb[3] = {from[0], from[is_grey ? 0 : 1], from[is_grey ? 0 : 2]};
+            memcpy(to, rgb, sizeof rgb);
+        }
+    }
+    return true;
+}
+
+/* Why a picture cannot be a frame, or null. */
+static const char *find_obstacle(const titellus_picture *p) {
+    if (p->layout >= TITELLUS_RGB16) {
+        return "has more than 8 bits a channel, which recordings do not keep";
+    }
+    return (p->colour != NULL) ? "has other colours than sRGB, which recordings do not keep; -s takes them for sRGB"
+                               : NULL;
+}
+
+/* The recording gets the size of the first picture. Null, or what went wrong. */
+static const char *add_frame(const recording_job *job, const titellus_picture *picture, uint32_t ticks, FILE *out,
+                             titellus_recording *recording, titellus_recorder **recorder) {
+    const char *obstacle = find_obstacle(picture);
+    if (obstacle != NULL) {
+        return obstacle;
+    }
+    if (*recorder != NULL && (picture->width != recording->width || picture->height != recording->height)) {
+        return "has another size than the first picture";
+    }
+    const size_t stride = (size_t)picture->width * 3U;
+    uint8_t *pixels = malloc(stride * picture->height); /* at most three times what is in memory already */
+    if (pixels == NULL) {
+        return "needs more memory than there is";
+    }
+    titellus_status status = TITELLUS_OK;
+    const bool is_opaque = pack_rgb(picture, pixels);
+    if (is_opaque && *recorder == NULL) {
+        const titellus_sink sink = {.write = put, .context = out};
+        recording->width = picture->width;
+        recording->height = picture->height;
+        status = titellus_recorder_open(recording, &job->options, &sink, recorder);
+    }
+    if (is_opaque && status == TITELLUS_OK) {
+        status = titellus_recorder_add(*recorder, pixels, stride, ticks);
+    }
+    free(pixels);
+    if (!is_opaque) {
+        return "is not opaque, as frames of a recording have to be";
+    }
+    return (status != TITELLUS_OK) ? titellus_status_text(status) : NULL;
+}
+
+static const char *add_picture(const recording_job *job, const char *path, FILE *out, titellus_recording *recording,
+                               titellus_recorder **recorder) {
+    png_picture png = {0};
+    const char *error = load_png(path, job->any_colours, &png);
+    if (error == NULL) {
+        error = add_frame(job, &png.picture, ticks_of(path), out, recording, recorder);
+    }
+    close_png(&png);
+    return error;
+}
+
+int record_pictures(const recording_job *job) {
+    name_list names = {0};
+    struct stat what;
+    const char *const *paths = job->from;
+    size_t count = (size_t)job->count;
+    if (count == 1U && stat(paths[0], &what) == 0 && S_ISDIR(what.st_mode)) {
+        if (!list_folder(paths[0], &names) || names.count == 0U) {
+            free_names(&names);
+            return complain(paths[0], "holds no PNG pictures that could be listed");
+        }
+        paths = (const char *const *)names.items;
+        count = names.count;
+    }
+    out_file out;
+    if (!open_out(job->to, &out)) {
+        free_names(&names);
+        return complain(job->to, "cannot be written");
+    }
+    titellus_recording recording = {.layout = TITELLUS_RGB, .ticks_per_second = job->ticks_per_second};
+    titellus_recorder *recorder = NULL;
+    int result = 0;
+    for (size_t i = 0; i < count && result == 0; ++i) {
+        const char *error = add_picture(job, paths[i], out.stream, &recording, &recorder);
+        result = (error != NULL) ? complain(paths[i], error) : 0;
+    }
+    if (result == 0) {
+        const titellus_status status = titellus_recorder_finish(recorder);
+        result = (status != TITELLUS_OK) ? complain(job->to, titellus_status_text(status)) : 0;
+    }
+    titellus_recorder_close(recorder);
+    if (!close_out(&out, result == 0) && result == 0) {
+        result = complain(job->to, "cannot be written");
+    }
+    free_names(&names);
+    return result;
+}
+
+int play_pictures(const recording_job *job, const uint8_t *file, size_t size) {
+    titellus_player *player = NULL;
+    titellus_status status = titellus_player_open(file, size, &job->options, TITELLUS_RGB, &player);
+    if (status != TITELLUS_OK) {
+        return complain(job->from[0], titellus_status_text(status));
+    }
+    const titellus_recording_info info = titellus_player_info(player);
+    const size_t stride = (size_t)info.width * 3U;
+    uint8_t *pixels = (info.height <= SIZE_MAX / stride) ? malloc(stride * info.height) : NULL;
+    const titellus_picture picture = {
+        .pixels = pixels, .stride = stride, .width = info.width, .height = info.height, .layout = TITELLUS_RGB};
+    titellus_shown shown = {.is_end = false};
+    int result = 0;
+    if (info.has_other_colours && !job->any_colours) {
+        result = complain(job->from[0], "names other colours than sRGB, or carries a profile; -s takes them for sRGB");
+    } else if (pixels == NULL) {
+        result = complain(job->from[0], "is too large");
+    } else if (mkdir(job->to, 0777) != 0 && errno != EEXIST) {
+        result = complain(job->to, "cannot be made");
+    }
+    for (uint32_t i = 1; result == 0 && !shown.is_end; ++i) {
+        status = titellus_player_next(player, pixels, stride, &shown);
+        if (status != TITELLUS_OK) {
+            result = complain(job->from[0], titellus_status_text(status));
+        } else if (!shown.is_end) {
+            char path[PATH_ROOM];
+            const int length = snprintf(path, sizeof path, "%s/%08u-%u.png", job->to, i, shown.ticks);
+            const char *error = (length < 0 || length >= PATH_ROOM) ? "is too long a name" : save_png(path, &picture);
+            result = (error != NULL) ? complain(job->to, error) : 0;
+        }
+    }
+    free(pixels);
+    titellus_player_close(player);
+    return result;
+}

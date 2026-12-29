@@ -75,6 +75,44 @@ def check_round_trip(place):
     expect("info names the size", run("info", file) == (0, f"{WIDTH}x{HEIGHT}\n", ""))
 
 
+def check_recording(place):
+    folder, file, back = place / "frames", place / "frames.jxl", place / "back"
+    folder.mkdir()
+    first = bytes(i * 7 % 256 for i in range(WIDTH * HEIGHT * 3))
+    second = bytes(9) + first[9:]
+    for name, pixels in (("a.png", first), ("b.png", first), ("c-5.png", second)):
+        png(folder / name, pixels=pixels)
+    expect("a folder is recorded", run("record", "-f", 30, folder, file) == (0, "", ""))
+    expect("info knows a recording", run("info", file) == (0, f"{WIDTH}x{HEIGHT}, recording, 30 ticks in 1 s\n", ""))
+    expect("and it is played", run("play", file, back) == (0, "", ""))
+    names = sorted(p.name for p in back.iterdir())
+    expect("with frames as long as they were", names == ["00000001-2.png", "00000002-5.png"])
+    expect("and the same pixels", [pixels_of(back / n)[0] for n in names] == [first, second])
+    expect("the frames give the same file again", run("record", "-f", 30, back, place / "again.jxl") == (0, "", "")
+           and (place / "again.jxl").read_bytes() == file.read_bytes())
+    expect("so does a list of them", run("record", "-f", 30, *(back / n for n in names), place / "list.jxl")
+           == (0, "", "") and (place / "list.jxl").read_bytes() == file.read_bytes())
+    code, _, said = run("read", file, place / "still.png")
+    expect("a recording is no picture", code == 1 and said != "")
+    code, _, said = run("play", png(place / "no.png"), place / "none")
+    expect("and a picture no recording", code == 1 and said != "")
+    grey, coloured = bytes(range(256)) * 5, bytes(i % 256 for i in range(1280) for _ in range(3))
+    expect("grey and opaque pictures are recorded in colour", run(
+        "record", png(place / "grey.png", pixels=grey[:WIDTH * HEIGHT], kind=0),
+        png(place / "clear.png", pixels=bytes(v for g in grey[:WIDTH * HEIGHT] for v in (255 - g, g, 0, 255)), kind=6),
+        place / "grey.jxl") == (0, "", "") and run("play", place / "grey.jxl", place / "grey") == (0, "", "")
+        and pixels_of(place / "grey" / "00000001-1.png")[0] == coloured[:WIDTH * HEIGHT * 3])
+    for what, picture in (("deep", png(place / "deep.png", depth=16)),
+                          ("deep grey", png(place / "g16.png", kind=0, depth=16)),
+                          ("clear", png(place / "alpha.png", kind=6)),
+                          ("coloured", png(place / "p3.png", (b"cICP", bytes((12, 13, 0, 1)))))):
+        code, _, said = run("record", picture, place / "refused.jxl")
+        expect(f"a {what} picture is no frame", code == 1 and said != "" and not (place / "refused.jxl").exists())
+    expect("other colours can be taken for sRGB",
+           run("record", "-s", place / "p3.png", place / "p3.jxl") == (0, "", ""))
+    expect("an empty folder is refused", run("record", place / "none", place / "none.jxl")[0] == 1)
+
+
 def check_colours(place):
     def points(values):
         return b"cHRM", struct.pack(">8I", *values)
@@ -210,6 +248,7 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         place = pathlib.Path(directory)
         check_round_trip(place)
+        check_recording(place)
         check_colours(place)
         check_kept(place)
         check_streams(place)

@@ -1,4 +1,7 @@
-/* Turns PNG pictures into JPEG XL files and back. libpng is for this tool alone; the library does not need it. */
+/*
+ * Turns PNG pictures into JPEG XL files and back, many of them into a recording too. libpng is for this tool alone; the
+ * library does not need it.
+ */
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,6 +9,7 @@
 
 #include "out_file.h"
 #include "png_file.h"
+#include "recording.h"
 #include "titellus.h"
 
 enum {
@@ -24,6 +28,9 @@ typedef struct arguments {
     titellus_options options;
     titellus_rectangle part; /* without a width for all of the picture */
     bool any_colours; /* take them for sRGB whatever the file says */
+    const char *const *names; /* of all files, the last of which is to */
+    int name_count;
+    uint32_t ticks_per_second;
 } arguments;
 
 static int complain(const char *what, const char *why) {
@@ -35,7 +42,11 @@ static int print_usage(FILE *to) {
     (void)fputs("usage: titellus write [-s] [-j threads] picture.png file.jxl\n"
                 "       titellus read [-s] [-j threads] [-r left,top,width,height] file.jxl picture.png\n"
                 "       titellus info file.jxl\n"
+                "       titellus record [-s] [-j threads] [-f ticks a second] picture.png... file.jxl\n"
+                "       titellus record [-s] [-j threads] [-f ticks a second] folder file.jxl\n"
+                "       titellus play [-s] [-j threads] file.jxl folder\n"
                 "-s takes colours for sRGB, whatever the file says about them\n"
+                "a picture whose name ends in -5.png is recorded for 5 ticks, others for one; 60 are a second\n"
                 "- in the place of a file is the standard input or output; behind -- all are names of files\n",
                 to);
     return USAGE;
@@ -168,6 +179,29 @@ static int read_jxl(const arguments *a, const buffer *file, const titellus_info 
     return result;
 }
 
+static recording_job job_of(const arguments *a) {
+    return (recording_job){
+        .from = a->names,
+        .count = a->name_count - 1,
+        .to = a->to,
+        .options = a->options,
+        .ticks_per_second = a->ticks_per_second,
+        .any_colours = a->any_colours,
+    };
+}
+
+/* Says what is known of a recording. False if it is none that can be played. */
+static bool print_recording(const buffer *file) {
+    titellus_player *player = NULL;
+    if (titellus_player_open(file->data, file->size, NULL, TITELLUS_RGB, &player) != TITELLUS_OK) {
+        return false;
+    }
+    const titellus_recording_info info = titellus_player_info(player);
+    titellus_player_close(player);
+    (void)printf("%ux%u, recording, %u ticks in %u s\n", info.width, info.height, info.ticks, info.seconds);
+    return true;
+}
+
 static int print_info(const titellus_info *info) {
     const char *alpha = info->is_multiplied ? ", alpha multiplied into the colours" : info->has_alpha ? ", alpha" : "";
     (void)printf("%ux%u%s%s", info->width, info->height, info->is_grey ? ", grey" : "", alpha);
@@ -197,7 +231,12 @@ static int use_jxl(const arguments *a) {
         if (status != TITELLUS_OK) {
             result = complain(a->from, titellus_status_text(status));
         } else if (strcmp(a->command, "info") == 0) {
-            result = print_info(&info);
+            const bool is_recording = !info.can_read && print_recording(&file);
+            result = is_recording ? ((fflush(stdout) == 0) ? 0 : complain("standard output", "cannot be written"))
+                                  : print_info(&info);
+        } else if (strcmp(a->command, "play") == 0) {
+            const recording_job job = job_of(a);
+            result = play_pictures(&job, file.data, file.size);
         } else {
             result = read_jxl(a, &file, &info);
         }
@@ -239,31 +278,41 @@ static bool parse(int argc, char **argv, arguments *a) {
         }
         const char *value = (i < argc) ? argv[i++] : "";
         const bool is_part = strcmp(option, "-r") == 0 && strcmp(a->command, "read") == 0;
-        const bool ok = is_part ? parse_number(&value, ',', &a->part.left) && parse_number(&value, ',', &a->part.top) &&
-                                      parse_number(&value, ',', &a->part.width) &&
-                                      parse_number(&value, '\0', &a->part.height) && a->part.width > 0U &&
-                                      a->part.height > 0U
-                                : strcmp(option, "-j") == 0 && parse_number(&value, '\0', &a->options.threads);
+        const bool is_rate = strcmp(option, "-f") == 0 && strcmp(a->command, "record") == 0;
+        const bool ok =
+            is_rate   ? parse_number(&value, '\0', &a->ticks_per_second) && a->ticks_per_second > 0U
+            : is_part ? parse_number(&value, ',', &a->part.left) && parse_number(&value, ',', &a->part.top) &&
+                            parse_number(&value, ',', &a->part.width) && parse_number(&value, '\0', &a->part.height) &&
+                            a->part.width > 0U && a->part.height > 0U
+                      : strcmp(option, "-j") == 0 && parse_number(&value, '\0', &a->options.threads);
         if (!ok) {
             return false;
         }
     }
-    if (argc - i != (is_info ? 1 : 2)) {
+    const bool is_record = strcmp(a->command, "record") == 0;
+    a->names = (const char *const *)argv + i;
+    a->name_count = argc - i;
+    if (is_record ? a->name_count < 2 : a->name_count != (is_info ? 1 : 2)) {
         return false;
     }
     a->from = argv[i];
-    a->to = is_info ? NULL : argv[i + 1];
-    return is_info || strcmp(a->command, "write") == 0 || strcmp(a->command, "read") == 0;
+    a->to = is_info ? NULL : argv[argc - 1];
+    return is_info || is_record || strcmp(a->command, "write") == 0 || strcmp(a->command, "read") == 0 ||
+           strcmp(a->command, "play") == 0;
 }
 
 int main(int argc, char **argv) {
-    arguments a = {0};
+    arguments a = {.ticks_per_second = 60U};
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
         (void)print_usage(stdout);
         return 0;
     }
     if (!parse(argc, argv, &a)) {
         return print_usage(stderr);
+    }
+    if (strcmp(a.command, "record") == 0) {
+        const recording_job job = job_of(&a);
+        return record_pictures(&job);
     }
     return (strcmp(a.command, "write") == 0) ? write_jxl(&a) : use_jxl(&a);
 }
