@@ -475,6 +475,9 @@ titellus_status titellus_write_png(const titellus_rows *rows, const titellus_opt
     if (rows->width == 0U || rows->height == 0U || rows->layout > TITELLUS_BGR) {
         return TITELLUS_BAD_ARGUMENT;
     }
+    if (rows->colour != NULL || rows->is_multiplied) {
+        return TITELLUS_UNSUPPORTED;
+    }
     if (rows->width > MAX_WIDTH || rows->height > INT32_MAX) {
         return TITELLUS_TOO_LARGE;
     }

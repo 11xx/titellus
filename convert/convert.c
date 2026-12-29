@@ -49,7 +49,7 @@ static titellus_status convert_to_png(const uint8_t *file, size_t size, const ti
     if (status != TITELLUS_OK) {
         return status;
     }
-    if (!info.can_read || info.has_other_colours) {
+    if (!info.can_read || info.has_other_colours || info.is_multiplied || info.bits > 8U) {
         return TITELLUS_UNSUPPORTED;
     }
     const uint32_t steps = BAND_PIXELS / BAND_STEP / info.width;
