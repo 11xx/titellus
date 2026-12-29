@@ -87,6 +87,8 @@ def check_colours(place):
         "another gamma": [(b"gAMA", struct.pack(">I", 100000))],
         "other primaries": [(b"gAMA", struct.pack(">I", 45455)), points(P3_POINTS)],
         "the code of Display P3": [(b"cICP", bytes((12, 13, 0, 1)))],
+        "a profile that is too long": [(b"iCCP", b"long\0\0" + zlib.compress(bytes(9_000_000)))],
+        "a profile that is broken": [(b"iCCP", b"broken\0\0" + b"not packed")],
         "a code beside a mark of sRGB": [(b"cICP", bytes((9, 16, 0, 1))), (b"sRGB", b"\0")],
     }
     file = place / "colours.jxl"

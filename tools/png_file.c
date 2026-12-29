@@ -19,6 +19,7 @@ typedef struct png_job {
     png_infop info;
     uint8_t *pixels;
     bool any_colours; /* take them for sRGB whatever the file says */
+    bool lost_colours; /* a chunk about them could not be used */
     const char *trouble; /* what to say when libpng finds an error */
     const char *error;
 } png_job;
@@ -30,9 +31,13 @@ static void keep_error(png_structp png, png_const_charp message) {
     png_longjmp(png, 1);
 }
 
-static void ignore_warning(png_structp png, png_const_charp message) {
-    (void)png;
-    (void)message;
+/* libpng leaves out chunks that it cannot use, with a warning that begins with their names. */
+static void note_warning(png_structp png, png_const_charp message) {
+    static const char *const names[] = {"cICP", "iCCP", "sRGB", "gAMA", "cHRM"};
+    png_job *job = png_get_error_ptr(png);
+    for (size_t i = 0; i < sizeof names / sizeof *names; ++i) {
+        job->lost_colours = job->lost_colours || strncmp(message, names[i], strlen(names[i])) == 0;
+    }
 }
 
 static bool is_near(double value, double wanted) {
@@ -41,7 +46,9 @@ static bool is_near(double value, double wanted) {
 }
 
 /* Whether the colours are those of sRGB, as far as the file says anything. What says it best comes first. */
-static bool is_srgb(png_structp png, png_infop info) {
+static bool is_srgb(const png_job *job) {
+    png_structp png = job->png;
+    png_infop info = job->info;
 #ifdef PNG_cICP_SUPPORTED
     png_byte primaries;
     png_byte curve;
@@ -55,6 +62,9 @@ static bool is_srgb(png_structp png, png_infop info) {
     const bool says_so = png_get_sRGB(png, info, &intent) != 0U; /* also when libpng knows the profile */
     if (says_so || png_get_valid(png, info, PNG_INFO_iCCP) != 0U) {
         return says_so;
+    }
+    if (job->lost_colours) {
+        return false;
     }
     double gamma;
     if (png_get_gAMA(png, info, &gamma) != 0U && !is_near(gamma, 1.0 / 2.2)) {
@@ -83,7 +93,7 @@ static void read_picture(png_job *job, titellus_picture *picture) {
         job->error = "is animated, and only still pictures can be kept";
         return;
     }
-    if (!job->any_colours && !is_srgb(job->png, job->info)) {
+    if (!job->any_colours && !is_srgb(job)) {
         job->error = "has colours other than sRGB, or a profile that may; -s takes them for sRGB";
         return;
     }
@@ -127,7 +137,7 @@ const char *load_png(const char *path, bool any_colours, titellus_picture *pictu
     if (job.file == NULL) {
         return "cannot be read";
     }
-    job.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, &job, keep_error, ignore_warning);
+    job.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, &job, keep_error, note_warning);
     job.info = (job.png != NULL) ? png_create_info_struct(job.png) : NULL;
     if (job.info == NULL) {
         job.error = "needs more memory than there is";
@@ -171,7 +181,7 @@ const char *save_png(const char *path, const titellus_picture *picture) {
         return "cannot be written";
     }
     png_job job = {.file = out.stream, .trouble = "cannot be written"};
-    job.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, &job, keep_error, ignore_warning);
+    job.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, &job, keep_error, note_warning);
     job.info = (job.png != NULL) ? png_create_info_struct(job.png) : NULL;
     if (job.info == NULL) {
         job.error = "needs more memory than there is";
