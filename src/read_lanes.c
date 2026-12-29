@@ -724,7 +724,7 @@ TIT_AVX2 static titellus_status read_channels(tit_guard *guard, reader readers[T
         }
         for (uint32_t y = 0; y < b->height; ++y) {
             int16_t *here = b->samples + c * b->channel + y * b->row;
-            const step_rows rows = {here, here - b->row, here - ((y > 1U) ? 2U : 1U) * b->row};
+            const step_rows rows = {here, here - ((y > 0U) ? b->row : 0U), here - ((y < 2U) ? y : 2U) * b->row};
             if (has_before) {
                 const int16_t *row = here - b->channel;
                 find_before(channel, row, (y > 0U) ? row - b->row : NULL, b->width, b->lanes, readers[0].before);

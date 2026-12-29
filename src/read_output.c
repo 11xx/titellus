@@ -75,12 +75,13 @@ static void write_row(const tit_output *o, const sample_row *row, uint8_t *to, u
     const bool is_bgr = o->layout == TITELLUS_BGRA || o->layout == TITELLUS_BGRX;
     const int32_t *first = is_bgr ? row->blue : row->red;
     const int32_t *third = is_bgr ? row->red : row->blue;
-    for (uint32_t x = 0; x < width; ++x, to += o->step_x) {
-        to[0] = to_byte(first[x], o->colour_scale);
-        to[1] = to_byte(row->green[x], o->colour_scale);
-        to[2] = to_byte(third[x], o->colour_scale);
+    for (uint32_t x = 0; x < width; ++x) {
+        uint8_t *pixel = to + (ptrdiff_t)x * o->step_x;
+        pixel[0] = to_byte(first[x], o->colour_scale);
+        pixel[1] = to_byte(row->green[x], o->colour_scale);
+        pixel[2] = to_byte(third[x], o->colour_scale);
         if (o->layout != TITELLUS_RGB) {
-            to[3] = (row->alpha != NULL) ? to_byte(row->alpha[x], o->alpha_scale) : 255U;
+            pixel[3] = (row->alpha != NULL) ? to_byte(row->alpha[x], o->alpha_scale) : 255U;
         }
     }
 }
@@ -91,7 +92,7 @@ void tit_output_write(const tit_output *output, const tit_plane *planes, uint32_
                   (ptrdiff_t)(area.top - output->area.top) * output->step_y;
     const tit_plane *green = &planes[(output->colours == 3U) ? 1U : 0U];
     const tit_plane *blue = &planes[(output->colours == 3U) ? 2U : 0U];
-    for (uint32_t y = 0; y < area.height; ++y, to += output->step_y) {
+    for (uint32_t y = 0; y < area.height; ++y) {
         const size_t at = from_top + y;
         const sample_row row = {
             .red = planes[0].data + at * planes[0].stride + from_left,
@@ -101,6 +102,6 @@ void tit_output_write(const tit_output *output, const tit_plane *planes, uint32_
                          ? NULL
                          : planes[output->alpha].data + at * planes[output->alpha].stride + from_left,
         };
-        write_row(output, &row, to, area.width);
+        write_row(output, &row, to + (ptrdiff_t)y * output->step_y, area.width);
     }
 }
