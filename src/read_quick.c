@@ -292,11 +292,11 @@ static ALWAYS_INLINE void close_cursor(const quick_plane *q, const cursor *c) {
     q->symbols->state = c->state;
 }
 
-/* What the tree says about the next sample. */
-static ALWAYS_INLINE uint64_t find_leaf(const quick_plane *q, const row_cells *cells, const cursor *c, uint32_t x) {
+/* What the tree says about the next sample; above is what the row above decides. */
+static ALWAYS_INLINE uint64_t find_leaf(const quick_plane *q, const row_cells *cells, const cursor *c, uint32_t above) {
     const uint32_t left = (cells->left_size > 0U) ? slope_level(cells->left_limits, c->left) * cells->left_size
                                                   : level_of(&q->left, c->left);
-    return cells->of[left + q->above[x] + slope_level(q->slope_limits[0], subtract(c->left, c->up_left))];
+    return cells->of[left + above + slope_level(q->slope_limits[0], subtract(c->left, c->up_left))];
 }
 
 /*
@@ -317,7 +317,7 @@ static span read_top_row(const quick_plane *q, const row_cells *cells, int32_t *
     for (uint32_t x = 0; x < q->width; ++x) {
         judge_top(q, cells->up_size, c.left, x);
         guesses[TIT_PREDICT_SELECT] = c.left;
-        const uint64_t leaf = find_leaf(q, cells, &c, x);
+        const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
         uint32_t value = 0;
         if (q->symbols->copy_left == 0U) {
             if (next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
@@ -351,7 +351,7 @@ static ALWAYS_INLINE span read_row_mixed(const quick_plane *q, const row_cells *
             uint32_t given = symbols->given;
             bool is_number = true;
             for (; x < width; ++x) {
-                const uint64_t leaf = find_leaf(q, cells, &c, x);
+                const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
                 is_number = next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value);
                 if (!is_number) {
                     break;
@@ -368,7 +368,7 @@ static ALWAYS_INLINE span read_row_mixed(const quick_plane *q, const row_cells *
             }
         }
         for (; x < width && symbols->copy_left > 0U; ++x) {
-            const uint64_t leaf = find_leaf(q, cells, &c, x);
+            const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
             const int32_t change = tit_unpack_signed(tit_symbols_copy(symbols));
             c.left = row[x] = add(guess_by(guesses, leaf, &c, up[x]), change);
             c.up_left = up[x];
@@ -404,7 +404,7 @@ static ALWAYS_INLINE span read_row_alike(const quick_plane *q, const row_cells *
                 judged = (width - x > AHEAD) ? x + AHEAD : width;
                 judge_above(q, cells->up_size, up, x, judged);
             }
-            const uint64_t leaf = find_leaf(q, cells, &c, x);
+            const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
             if (next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
                 tit_symbols_put(symbols, value);
             } else {
@@ -425,8 +425,105 @@ static ALWAYS_INLINE span read_row_alike(const quick_plane *q, const row_cells *
     return changed;
 }
 
+/* What a stream says of the numbers to come when copies only repeat the last one. */
+typedef struct number_run {
+    uint32_t value; /* the last number */
+    uint32_t left; /* how often it still comes */
+} number_run;
+
+/* Whether each copy goes back by one number, whatever the stream says. */
+static bool has_only_runs(const quick_plane *q) {
+    const tit_symbols *s = q->symbols;
+    const tit_codes *c = s->codes;
+    if (!q->cells.alike || s->given > 0U || s->width == 0U) {
+        return false;
+    }
+    /* Of the distances told by rows and columns, the one with number 1 leads to the number before. */
+    return !c->copies || (c->lone[c->distance_code] == 1 && c->configs[c->distance_code].split > 0U);
+}
+
+/* Goes on with value as long as the row above holds up, and tells the first column where that ends. */
+static ALWAYS_INLINE uint32_t fill_below(int32_t *row, uint32_t x, uint32_t end, int32_t up, int32_t value) {
+    enum { STEP = 8 };
+    for (; x + STEP <= end; x += STEP) {
+        uint32_t any = 0;
+        for (uint32_t k = 0; k < STEP; ++k) {
+            any |= (uint32_t)(row[x + k] ^ up);
+        }
+        if (any != 0U) {
+            break;
+        }
+        for (uint32_t k = 0; k < STEP; ++k) {
+            row[x + k] = value;
+        }
+    }
+    for (; x < end && row[x] == up; ++x) {
+        row[x] = value;
+    }
+    return x;
+}
+
+/*
+ * Turns a row into the next one where it stands, for planes with nothing but runs whose leaves predict alike. Only what
+ * differs is visited, and the tree is asked only where a number is read.
+ */
+static ALWAYS_INLINE span edit_row(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
+    const tit_limit_list *limits = &q->cells.limits[TIT_AXIS_UP];
+    const bool selects = q->cells.selects;
+    const uint32_t width = q->width;
+    span changed = {.from = width, .to = 0};
+    number_run r = *run;
+    cursor c = open_cursor(q, row[0]);
+    for (uint32_t x = 0; x < width;) {
+        if (r.left > 0U && r.value == 0U && (c.left == c.up_left || row[x] == c.up_left)) {
+            const uint32_t end = (r.left < width - x) ? x + r.left : width;
+            uint32_t next = end;
+            if (c.left == c.up_left) { /* all of it goes on as the row above does */
+                c.left = c.up_left = row[end - 1U];
+            } else {
+                next = fill_below(row, x, end, c.up_left, c.left);
+                changed.from = (changed.from == width) ? x : changed.from;
+                changed.to = next;
+            }
+            r.left -= next - x;
+            x = next;
+            continue;
+        }
+        const int32_t up = row[x];
+        if (r.left > 0U) {
+            r.left -= 1U;
+        } else {
+            uint32_t level = judge(q, c.up_left, up, (x + 1U < width) ? row[x + 1U] : up);
+            for (uint32_t i = 0; i < limits->count; ++i) {
+                level += (up > limits->of[i]) ? cells->up_size : 0U;
+            }
+            const uint64_t leaf = find_leaf(q, cells, &c, level);
+            uint32_t value;
+            if (!next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
+                start_copy(q->symbols, value, &c.state, &c.in);
+                r.left = q->symbols->copy_left;
+                continue;
+            }
+            r.value = value;
+        }
+        const int32_t guess = selects ? select_near(c.left, up, c.up_left) : gradient(c.left, up, c.up_left);
+        c.left = add(guess, tit_unpack_signed(r.value));
+        c.up_left = up;
+        if (c.left != up) {
+            row[x] = c.left;
+            changed.from = (changed.from == width) ? x : changed.from;
+            changed.to = x + 1U;
+        }
+        x += 1U;
+    }
+    close_cursor(q, &c);
+    *run = r;
+    return (changed.to > 0U) ? changed : (span){0};
+}
+
 /* These are compiled twice, the second time for processors with better shifts. */
 typedef span (*row_reader)(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up);
+typedef span (*row_editor)(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row);
 
 static span read_mixed_plainly(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
     return read_row_mixed(q, cells, row, up);
@@ -434,6 +531,10 @@ static span read_mixed_plainly(const quick_plane *q, const row_cells *cells, int
 
 static span read_alike_plainly(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
     return read_row_alike(q, cells, row, up);
+}
+
+static span edit_plainly(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
+    return edit_row(q, cells, run, row);
 }
 
 #if TIT_X86
@@ -444,6 +545,10 @@ TIT_AVX2 static span read_mixed_avx2(const quick_plane *q, const row_cells *cell
 TIT_AVX2 static span read_alike_avx2(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
     return read_row_alike(q, cells, row, up);
 }
+
+TIT_AVX2 static span edit_avx2(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
+    return edit_row(q, cells, run, row);
+}
 #endif
 
 static row_reader find_reader(const quick_plane *q) {
@@ -453,6 +558,15 @@ static row_reader find_reader(const quick_plane *q) {
     }
 #endif
     return q->cells.alike ? read_alike_plainly : read_mixed_plainly;
+}
+
+static row_editor find_editor(void) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return edit_avx2;
+    }
+#endif
+    return edit_plainly;
 }
 
 /* How many rows from here on are copies of zeros all through, and thus equal the one above. */
@@ -561,6 +675,54 @@ static titellus_status read_rows(tit_guard *guard, const quick_plane *q, const t
     return TITELLUS_OK;
 }
 
+/* What the numbers read so far leave to a run. */
+static number_run run_behind(const tit_symbols *s) {
+    number_run r = {.left = s->copy_left};
+    if (s->window != NULL && s->given > 0U) {
+        const uint32_t at = (s->given - 1U) & s->mask;
+        r.value = (s->places[at / TIT_WINDOW_BLOCK] != 0U) ? *tit_symbols_at(s, at) : 0U;
+    }
+    return r;
+}
+
+/* The same for planes with nothing but runs, whose rows are handed on: one row is kept, and edited. */
+static titellus_status edit_rows(tit_guard *guard, const quick_plane *q, const tit_plane *p, const tit_row_sink *sink) {
+    const row_editor edit = find_editor();
+    const tit_limit_list *limits = &q->cells.limits[TIT_AXIS_ROW];
+    row_cells cells = find_row_cells(q, 0U);
+    number_run run = {0};
+    uint32_t level = 0;
+    for (uint32_t y = 0; y < p->height; ++y) {
+        span changed = {0};
+        if (y % CANCEL_ROWS == 0U && !tit_guard_spend(guard, 0U)) {
+            return tit_guard_status(guard);
+        }
+        if (y > 0U && run.value == 0U && run.left >= q->width) {
+            run.left -= q->width;
+            sink->take(sink->context, y, p->data, 0U, 0U);
+            continue;
+        }
+        const uint32_t last_level = level;
+        while (level < limits->count && (int64_t)y > limits->of[level]) {
+            level += 1U;
+        }
+        if (level != last_level) {
+            cells = find_row_cells(q, level);
+        }
+        if (y == 0U) {
+            changed = read_top_row(q, &cells, p->data, NULL);
+            run = run_behind(q->symbols);
+        } else {
+            changed = edit(q, &cells, &run, p->data);
+        }
+        if (tit_in_failed(q->in)) {
+            return TITELLUS_DAMAGED;
+        }
+        sink->take(sink->context, y, p->data, changed.from, changed.to);
+    }
+    return TITELLUS_OK;
+}
+
 /* Whether a tree asks for nothing but the column, and guesses the sample to the left. */
 static bool are_columns(const tit_read_tree *tree) {
     enum { MOST_NODES = 31 }; /* so that the walks cost little */
@@ -629,7 +791,8 @@ titellus_status tit_quick_read(tit_guard *guard, tit_in *in, const tit_plane *pl
     bool fits;
     titellus_status status = open_plane(guard, &q, tree, &fits);
     if (status == TITELLUS_OK && fits) {
-        status = read_rows(guard, &q, plane, sink);
+        status =
+            (sink != NULL && has_only_runs(&q)) ? edit_rows(guard, &q, plane, sink) : read_rows(guard, &q, plane, sink);
         *done = true;
     }
     close_plane(guard, &q);
