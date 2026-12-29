@@ -84,6 +84,54 @@ A picture is known by its class and name, and must have the same pixels in all f
 
 Codecs that only write files (rotulus and l1c) write them there, and the cost counts.
 
+## Results
+
+On 50 pictures that the tuning never saw (screens, documents, long pages, maps and photographs), everything in memory, geometric means as multiples of titellus on one thread, which writes such a picture in 12 ms and reads it in 5 ms:
+
+| Program | Size | Writing | Reading |
+|---|---|---|---|
+| **titellus**, one thread | 1 | 1 | 1 |
+| **titellus**, eight threads | 1 | 0.44 | 0.49 |
+| jixel, slow, eight threads | 0.95 | 240 | 13.7 |
+| libwebp, level 6 | 1.26 | 21 | 2.1 |
+| libjxl, effort 7, eight threads | 2.1 | 22 | 12.8 |
+| zpng | 2.3 | 1.12 | 1.36 |
+| libpng, level 6 | 3.0 | 5.7 | 1.95 |
+| libjxl, effort 1, eight threads | 3.1 | 0.39 | 1.48 |
+| fast-lossless, eight threads | 3.1 | 0.21 | 1.47 |
+| qoir | 3.4 | 0.65 | 1.00 |
+| tcom | 3.6 | 0.28 | 0.66 |
+| fpnge, level 1 | 5.9 | 0.16 | 1.33 |
+
+These programs took turns on a shared machine, so the ratios count more than the times, and the two slowest were timed once each. libwebp cannot write two of the long pages. An earlier run of an older titellus had 85 entries to compare with, programs at each of their levels and numbers of threads. None was as small and as fast to write at once, and only jixel made smaller files.
+
+Text gains the most: for code in editors and terminals, the files of the faster programs, zpng and libpng are 5 to 16 times as large. Photographs gain little: there the files of the same programs are 12 to 65 percent larger. jixel makes photographs, maps and diagrams 15 to 26 percent smaller than titellus does, and libjxl at effort 7 makes photographs and maps about 11 percent smaller.
+
+The graph of the README adds the time to save a picture and the time to open it, picture by picture, and shows the sizes in kB: 201 kB is the geometric mean of the files of titellus. In milliseconds for both together: tcom 6.9, titellus on eight threads 7.8, fpnge 8.9, fast-lossless 10.3, libjxl at effort 1 12.4, qoir 12.9, titellus on one thread 17.2, zpng 20.3, libpng 77, libwebp 242, libjxl at effort 7 346 and jixel 3030.
+
+On seven of these pictures that are photographs, titellus on eight threads takes 6.6 ms for both, less than all others here. fast-lossless takes 11.5 ms and its files are 12 percent larger, libpng 156 ms and 33 percent.
+
+Four of them are long pages. Sizes in kB, and the time to save and open in milliseconds:
+
+| Page | **titellus**, eight threads | jixel, slow | fast-lossless | libpng, level 6 |
+|---|---|---|---|---|
+| text, 1200 x 18,825 | 187, 20 | 262, 7006 | 2655, 33 | 2332, 343 |
+| photographs, 1600 x 12,191 | 7526, 39 | 6786, 26,676 | 9625, 42 | 11,288, 581 |
+| text with pictures, 1440 x 16,000 | 1714, 40 | 1408, 14,527 | 4618, 48 | 3732, 485 |
+| text, 1920 x 20,958 | 181, 27 | 279, 17,953 | 1995, 54 | 2314, 564 |
+
+Recordings of real programs on a display of 1920 by 1080 pixels, five seconds each at 60 frames a second, in kB. The two on the left are exact; the other two lose detail, and keep colours at half the resolution (quality is the option `-crf`):
+
+| On the screen | **titellus** | x264, lossless | x264, quality 23 | SVT-AV1, quality 30 |
+|---|---|---|---|---|
+| a build in a terminal | 122 | 4686 | 933 | 663 |
+| an editor | 75 | 634 | 179 | 332 |
+| a browser that scrolls | 642 | 3308 | 750 | 1262 |
+| windows that move | 348 | 1452 | 278 | 381 |
+| a film, over most of it | 133,473 | 121,829 | 550 | 1050 |
+
+So what programs draw is often smaller without loss than with it, and a frame is written in a few milliseconds. A film is for video codecs: they find motion, which titellus does not look for, and throw most of the picture away.
+
 ## Rivals
 
 `rivals.txt` lists the versions, addresses and checksums of what `fetch.sh` downloads. Crates are pinned by `rivals/rust/Cargo.lock`. "System" is the library installed on the machine, and its version is in the results, in the column `reader` for the codecs that borrow it to read. The version of titellus is its commit and a hash of its sources, so two states of a changed tree are not taken for one. Options of the compiler are what the authors advise, or `-O3`.
