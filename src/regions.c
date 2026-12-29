@@ -9,6 +9,7 @@
 #include "cells.h"
 #include "logarithm.h"
 #include "memory.h"
+#include "prices.h"
 
 enum {
     TILE = TIT_REGION_TILE,
@@ -280,26 +281,42 @@ typedef struct sample {
     bool has_hue; /* not all are grey */
 } sample;
 
-static bool sample_row(sample *s, const tit_view *view, const tit_region *r, uint32_t y) {
-    uint32_t left = tit_view_pixel(view, r->x, y);
-    uint32_t up_left = tit_view_pixel(view, r->x, y - 1U);
-    for (uint32_t x = r->x; x < r->x + r->width; ++x) {
-        const uint32_t pixel = tit_view_pixel(view, x, y);
-        const uint32_t up = tit_view_pixel(view, x, y - 1U);
-        if (pixel != left || pixel != up) {
-            s->uneven += 1U;
-            s->changes += tit_price_change(tit_spread_pixel(pixel), tit_spread_pixel(left), tit_spread_pixel(up),
-                                           tit_spread_pixel(up_left));
+/* Two rows of a region, one above the other, as pixels and as cells. */
+typedef struct sampled_rows {
+    uint32_t *pixels[2];
+    uint32_t *cells[2];
+} sampled_rows;
+
+static bool sample_row(sample *s, const tit_view *view, const tit_region *r, uint32_t y, const sampled_rows *rows) {
+    for (uint32_t i = 0; i < 2U; ++i) {
+        uint32_t *restrict pixels = rows->pixels[i];
+        uint32_t *restrict cells = rows->cells[i];
+        tit_load_pixels(view, r->x, y - 1U + i, r->width, pixels);
+        for (uint32_t x = 0; x < r->width; ++x) {
+            cells[x] = tit_spread_pixel(pixels[x]);
+        }
+    }
+    const uint32_t *row = rows->pixels[1];
+    uint32_t left = row[0];
+    uint32_t uneven = 0;
+    for (uint32_t x = 0; x < r->width; ++x) {
+        const uint32_t pixel = row[x];
+        if (pixel != left || pixel != rows->pixels[0][x]) {
             const int32_t alpha = (int32_t)(pixel >> 24U) - (int32_t)(left >> 24U); /* 0 where it is ignored */
             s->changes += (alpha != 0) ? tit_price_size(alpha) : 0U;
             s->has_hue = s->has_hue || ((pixel ^ pixel >> 8U) & 0xFFFFU) != 0U;
+            uneven += 1U;
             if (tit_colours_add(&s->colours, pixel, 1U) == UINT32_MAX) {
                 return false;
             }
         }
         left = pixel;
-        up_left = up;
     }
+    /* The others are priced as well, each as three channels that do not change. */
+    const uint32_t others = (r->width - uneven) * 3U * (uint32_t)TIT_PRICE_LEAST;
+    s->changes += tit_price_row(rows->cells[1], rows->cells[0], r->width, rows->cells[1][0], rows->cells[0][0]).sum;
+    s->changes -= others;
+    s->uneven += uneven;
     s->pixels += r->width;
     return true;
 }
@@ -326,13 +343,21 @@ static float map_cost(const sample *s, const tit_region *r) {
 bool tit_sort_region(tit_region *r, const tit_view *view) {
     sample s = {0};
     r->is_map = false;
-    bool ok = tit_colours_open(&s.colours);
-    const uint32_t rows = SAMPLE_PIXELS / r->width + 1U;
-    const uint32_t step = r->height / rows + 1U;
+    const size_t room = (size_t)r->width + TIT_CELLS_LOADED;
+    uint32_t *memory = tit_new(4U * room * sizeof *memory);
+    bool ok = tit_colours_open(&s.colours) && memory != NULL;
+    sampled_rows rows = {.pixels = {NULL}, .cells = {NULL}};
+    for (uint32_t i = 0; ok && i < 2U; ++i) {
+        rows.pixels[i] = memory + i * room;
+        rows.cells[i] = memory + (i + 2U) * room;
+    }
+    const uint32_t count = SAMPLE_PIXELS / r->width + 1U;
+    const uint32_t step = r->height / count + 1U;
     for (uint32_t y = step / 2U + 1U; ok && y < r->height; y += step) {
-        ok = sample_row(&s, view, r, r->y + y);
+        ok = sample_row(&s, view, r, r->y + y, &rows);
         if (s.uneven > TRIAL_PIXELS && s.colours.count * 2U > s.uneven) {
             tit_colours_close(&s.colours);
+            tit_drop(memory);
             r->map_cost = (float)COSTLY;
             return ok;
         }
@@ -340,6 +365,7 @@ bool tit_sort_region(tit_region *r, const tit_view *view) {
     r->map_cost = (s.pixels > 0U) ? map_cost(&s, r) : (float)COSTLY;
     r->is_map = r->map_cost < 1.0F;
     tit_colours_close(&s.colours);
+    tit_drop(memory);
     return ok;
 }
 
