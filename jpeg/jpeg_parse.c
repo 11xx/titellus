@@ -22,6 +22,7 @@ typedef struct parser {
     uint8_t quant_slots[TIJ_COMPONENTS]; /* as the frame names them */
     bool is_progressive;
     bool has_frame;
+    bool has_interval;
     uint8_t next_bits[TIJ_COMPONENTS][TIJ_COEFFICIENTS]; /* one more than the bit that the last scan ended with, or 0 */
 } parser;
 
@@ -258,9 +259,13 @@ static titellus_status read_segment(parser *p, uint32_t marker) {
     case TIJ_QUANT:
         return read_quants(p, s + 2, size - 2U);
     case TIJ_INTERVAL:
-        if (size != 4U || j->interval != 0U || read_big(s + 2) == 0U) {
-            return TITELLUS_UNSUPPORTED;
+        if (size != 4U) {
+            return TITELLUS_DAMAGED;
         }
+        if (p->has_interval && j->interval != read_big(s + 2)) {
+            return TITELLUS_UNSUPPORTED; /* a JPEG XL file has room for one */
+        }
+        p->has_interval = true;
         j->interval = read_big(s + 2);
         return TITELLUS_OK;
     case TIJ_SCAN:

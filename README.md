@@ -85,7 +85,7 @@ Not every program opens JPEG XL yet. `libtitellus-convert`, a small library besi
 
 `titellus_convert_types` lists what a file can be given as: `image/jxl`, which passes the file as it is, and `image/png`. The PNG has the same pixels and is made for speed: a screen takes a few milliseconds. `titellus_write_png` writes one from rows of any source, with little memory however long the page is. Programs find the library with `pkg-config --static --cflags --libs titellus-convert`. It is installed along with titellus.
 
-`libtitellus-jpeg`, another one beside it, makes JPEG files about a fifth smaller and loses nothing. Viewers of JPEG XL show the new file, and the very same JPEG file comes back from it, byte for byte:
+`libtitellus-jpeg`, another one beside it, makes JPEG files about a fifth smaller and loses nothing. Only tiny ones can grow. Viewers of JPEG XL show the new file, and the very same JPEG file comes back from it, byte for byte:
 
     #include <titellus-jpeg.h>
 

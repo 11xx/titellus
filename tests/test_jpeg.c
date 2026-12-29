@@ -265,6 +265,52 @@ static void check_repeated_scan(void) {
     free(jpeg.data);
 }
 
+/* Puts some bytes into a JPEG file. */
+static bytes put_into(bytes jpeg, size_t at, const char *text, size_t size) {
+    bytes to = {.data = malloc(jpeg.size + size), .size = jpeg.size + size};
+    CHECK(to.data != NULL);
+    memcpy(to.data, jpeg.data, at);
+    memcpy(to.data + at, text, size);
+    memcpy(to.data + at + size, jpeg.data + at, jpeg.size - at);
+    return to;
+}
+
+/* An interval may be 0 or said again. One that changes, and bytes before a restart, have no place in the new file. */
+static void check_intervals(void) {
+    for (uint32_t interval = 0; interval < 4U; interval += 3U) {
+        const jpeg_plan plan = {
+            .width = 90, .height = 50, .components = 3, .across = 2, .down = 1, .interval = interval};
+        bytes jpeg = {0};
+        jpeg.data = make_jpeg(&plan, 1U, &jpeg.size);
+        size_t scan = 2;
+        while (jpeg.data[scan + 1U] != 0xDAU) {
+            scan += 2U + ((size_t)jpeg.data[scan + 2U] << 8U | jpeg.data[scan + 3U]);
+        }
+        char again[] = "\xFF\xDD\0\4\0";
+        again[5] = (char)interval;
+        const bytes same = put_into(jpeg, scan, again, sizeof again);
+        check_way(same);
+        const bytes twice = put_into(same, scan, again, sizeof again);
+        check_way(twice);
+        again[5] = 5;
+        const bytes other = put_into(same, scan, again, sizeof again);
+        CHECK(try_write(other) == TITELLUS_JPEG_UNSUPPORTED);
+        free(same.data);
+        free(twice.data);
+        free(other.data);
+        if (interval > 0U) {
+            size_t restart = scan;
+            while (jpeg.data[restart] != 0xFFU || jpeg.data[restart + 1U] != 0xD0U) {
+                restart += 1U;
+            }
+            const bytes filled = put_into(jpeg, restart, "\xFF", 1U);
+            CHECK(try_write(filled) == TITELLUS_JPEG_UNSUPPORTED);
+            free(filled.data);
+        }
+        free(jpeg.data);
+    }
+}
+
 /*
  * A group whose only block says that it has 63 coefficients, all of which are zero. Towards its end more are missing
  * than there are places left, for which there is no context. Memory of a guard has some room behind it, so the list of
@@ -380,6 +426,7 @@ int main(int count, char **arguments) {
     check_packing();
     check_refusals();
     check_repeated_scan();
+    check_intervals();
     check_missing_coefficients();
     check_others();
     for (uint32_t i = 0; i < PLANS; ++i) {

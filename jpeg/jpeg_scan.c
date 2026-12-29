@@ -365,6 +365,7 @@ typedef struct scan_job {
     const tij_decoder *dc[TIJ_COMPONENTS];
     const tij_decoder *ac[TIJ_COMPONENTS];
     scan_state state;
+    bool has_fill; /* bytes before a restart that belong to nothing, which a JPEG XL file has no place for */
 } scan_job;
 
 /* Keeps the bits that fill up the last byte, if one of them is not set. */
@@ -418,6 +419,7 @@ static bool restart(scan_job *job, uint32_t number, const uint8_t *end) {
     }
     const uint8_t *at = place_of(&s->in);
     if (end - at < 2 || at[0] != 0xFFU || at[1] != TIJ_RESTART + number % 8U) {
+        job->has_fill = end - at >= 2 && at[0] == 0xFFU && at[1] == 0xFFU;
         return false;
     }
     s->in = (bit_source){.at = at + 2, .end = end};
@@ -540,6 +542,9 @@ static titellus_status fault(scan_job *job) {
     const titellus_status status = tit_guard_status(job->guard);
     if (status != TITELLUS_OK) {
         return status;
+    }
+    if (job->has_fill) {
+        return TITELLUS_UNSUPPORTED;
     }
     return is_overrun(&job->state.in) ? TITELLUS_CUT_OFF : TITELLUS_DAMAGED;
 }
