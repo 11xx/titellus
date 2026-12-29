@@ -20,6 +20,7 @@ typedef struct label {
 void tit_guard_init(tit_guard *guard, size_t memory, const titellus_options *options) {
     atomic_init(&guard->used, 0U);
     guard->memory = memory;
+    atomic_init(&guard->is_short, false);
     guard->is_brief = false;
     atomic_init(&guard->work, 0);
     atomic_init(&guard->failure, (int)TITELLUS_OK);
@@ -30,6 +31,7 @@ void tit_guard_init(tit_guard *guard, size_t memory, const titellus_options *opt
 void tit_guard_start(tit_guard *guard, uint64_t work) {
     atomic_store(&guard->work, (work > (uint64_t)INT64_MAX / 2U) ? INT64_MAX / 2 : (int64_t)work);
     atomic_store(&guard->failure, (int)TITELLUS_OK);
+    atomic_store(&guard->is_short, false);
 }
 
 static label label_of(const void *memory) {
@@ -49,6 +51,7 @@ static void *lend(tit_guard *guard, size_t count, size_t size, bool zero, bool i
     const size_t bytes = count * size + extra;
     if (atomic_fetch_add(&guard->used, bytes) + bytes > guard->memory) {
         atomic_fetch_sub(&guard->used, bytes);
+        atomic_store(&guard->is_short, true);
         tit_guard_fail(guard, TITELLUS_TOO_LARGE);
         return NULL;
     }

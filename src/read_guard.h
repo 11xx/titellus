@@ -14,6 +14,7 @@
 typedef struct tit_guard {
     _Atomic size_t used; /* bytes lent out */
     size_t memory; /* bytes that may be lent out at once */
+    _Atomic bool is_short; /* some were refused for that reason */
     bool is_brief; /* what is lent all goes back before the threads leave their heap, so it can come from there */
     _Atomic int64_t work; /* samples that may still be touched */
     _Atomic int failure; /* the first titellus_status that ended the reading */

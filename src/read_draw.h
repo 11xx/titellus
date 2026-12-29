@@ -22,7 +22,10 @@ typedef struct tit_drawing {
 /* Makes the heap. Without memory for it all goes on as before. */
 void tit_drawing_open_heap(tit_drawing *drawing);
 
-/* Draws a part of the picture. Of each frame, only the groups that it depends on are read. */
+/* Goes on with one thread. */
+void tit_drawing_stop_threads(tit_drawing *drawing);
+
+/* Draws a part of the picture. Of a frame that can be read in parts, only the groups that it depends on are read. */
 titellus_status tit_draw(tit_drawing *drawing, const tit_output *output);
 
 #endif

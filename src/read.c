@@ -1,5 +1,6 @@
 #include "titellus.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #include <unistd.h>
@@ -247,7 +248,13 @@ titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle
         tit_drawing_open_heap(d);
     }
     tit_heap_worker *former = tit_heap_enter(d->heap, 0U);
-    const titellus_status status = tit_draw(d, &output);
+    titellus_status status = tit_draw(d, &output);
+    if (status == TITELLUS_TOO_LARGE && d->pool != NULL && atomic_load(&reader->guard.is_short)) {
+        /* How much several threads need at once is up to chance. One needs the least, and always the same. */
+        tit_drawing_stop_threads(d);
+        tit_guard_start(&reader->guard, work_for(d));
+        status = tit_draw(d, &output);
+    }
     tit_heap_leave(former);
     return status;
 }

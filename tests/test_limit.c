@@ -5,11 +5,13 @@
 #include <unistd.h>
 
 #include "check.h"
+#include "draw_page.h"
 #include "titellus.h"
 
 /*
  * What a reading asks the system for stays below the limit of the caller, used or not. The system tells how much that
- * was at most, on Linux; elsewhere, and where a sanitizer keeps memory of its own, there is nothing to look at.
+ * was at most, on Linux; elsewhere, and where a sanitizer keeps memory of its own, there is nothing to look at. And
+ * whether a limit is enough does not depend on how the threads happen to run.
  */
 #if defined(__SANITIZE_ADDRESS__)
 #define IS_WATCHED 1
@@ -30,6 +32,10 @@ enum {
     LAST_LIMIT = 100,
     STEP = 4,
     SLACK = 2, /* for what the C library rounds up and keeps */
+    PAGES = 3,
+    MOST_SIDE = 1900,
+    REPEATS = 8,
+    NEAR = 1 << 14, /* bytes to which the least limit is searched for */
 };
 
 /* The most memory that this process has had, in KiB, or 0 when nobody tells. */
@@ -66,6 +72,36 @@ static void check_limit(const uint8_t *file, size_t size, size_t limit, const ui
     exit(0);
 }
 
+/* Whether several threads read the page with this limit. */
+static bool is_enough(const titellus_picture *page, const uint8_t *file, size_t size, size_t limit) {
+    const titellus_options options = {.threads = 8U, .memory = limit};
+    uint8_t *pixels = NULL;
+    const titellus_status status = titellus_read_new(file, size, &options, page->layout, &pixels, NULL);
+    CHECK(status == TITELLUS_OK || status == TITELLUS_TOO_LARGE);
+    titellus_free(pixels);
+    return status == TITELLUS_OK;
+}
+
+static void check_same_answers(uint32_t seed) {
+    const titellus_picture page = draw_page(seed, MOST_SIDE);
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    size_t low = 0;
+    size_t high = (size_t)LAST_LIMIT * MEBIBYTE;
+    while (high - low > NEAR) {
+        const size_t middle = low + (high - low) / 2U;
+        const bool is_first = is_enough(&page, file, size, middle);
+        for (uint32_t i = 1; i < REPEATS; ++i) {
+            CHECK(is_enough(&page, file, size, middle) == is_first);
+        }
+        low = is_first ? low : middle;
+        high = is_first ? middle : high;
+    }
+    titellus_free(file);
+    free((void *)(uintptr_t)page.pixels);
+}
+
 int main(void) {
     static uint8_t noise[HEIGHT][WIDTH][3];
     uint32_t random = 1U;
@@ -82,5 +118,8 @@ int main(void) {
         check_limit(file, size, limit, noise[0][0]);
     }
     titellus_free(file);
+    for (uint32_t i = 1; i <= PAGES; ++i) {
+        check_same_answers(i);
+    }
     return 0;
 }

@@ -401,6 +401,12 @@ static titellus_status start_threads(tit_drawing *d, uint32_t threads) {
     return (d->pool == NULL) ? TITELLUS_NO_MEMORY : TITELLUS_OK;
 }
 
+void tit_drawing_stop_threads(tit_drawing *d) {
+    tit_pool_close(d->pool);
+    d->pool = NULL;
+    d->threads = 1U;
+}
+
 static titellus_status run(const tit_drawing *d, uint32_t count, tit_task task, void *job) {
     if (d->pool != NULL) {
         tit_pool_run(d->pool, count, task, job);
