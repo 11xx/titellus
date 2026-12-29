@@ -15,6 +15,8 @@ typedef struct tit_word {
     uint32_t width;
     uint32_t height;
     uint32_t ink; /* cells that may differ from 0; not counted for tiles */
+    uint32_t base; /* the ground behind its marks */
+    bool is_mixed; /* they do not all have the same; also set where that is not known */
     bool taken; /* false when its marks stay in the ground layer */
     uint32_t region; /* one more than the number of the region that it is, which has neither columns nor glyphs, or 0 */
     uint32_t tiles; /* the first of the words that this one is cut into, or 0; its cells are theirs */
@@ -59,7 +61,7 @@ typedef struct tit_words {
  * gets their boxes and nothing else is done.
  */
 bool tit_find_words(tit_words *found, tit_pool *pool, tit_band *bands, uint32_t band_count, const tit_view *view,
-                    tit_regions *drawings);
+                    const tit_maps *maps, tit_regions *drawings);
 void tit_free_words(tit_words *found);
 
 #endif

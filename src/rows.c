@@ -1,5 +1,6 @@
 #include "rows.h"
 
+#include "cpu.h"
 #include "memory.h"
 
 enum {
@@ -12,6 +13,13 @@ typedef struct region_span {
     uint32_t region;
 } region_span;
 
+/* Where a row changes, each list from left to right. */
+typedef struct row_changes {
+    uint32_t *starts; /* of marks */
+    uint32_t *ends;
+    uint32_t *colours; /* pixels of ground unlike those to their left, which are ground too */
+} row_changes;
+
 typedef struct row_reader {
     tit_band *band;
     const tit_view *view;
@@ -22,12 +30,14 @@ typedef struct row_reader {
     uint32_t colour; /* of the ground so far */
     uint32_t steps;
     uint32_t marks;
+    uint32_t row_marks; /* before this row */
     const tit_regions *regions;
     const tit_grid *grid;
     region_span *spans; /* where this row crosses regions, from left to right */
     uint32_t span_count;
     uint32_t span; /* the first that does not end before the marks still to come */
     uint32_t spans_end; /* the row where other regions are crossed */
+    row_changes changes;
 } row_reader;
 
 /* How many pixels up to 64 before or behind this one are like it. */
@@ -67,22 +77,12 @@ static uint32_t find_root(uint32_t *parents, uint32_t i) {
     return i;
 }
 
-static void join(uint32_t *parents, uint32_t a, uint32_t b) {
-    a = find_root(parents, a);
-    b = find_root(parents, b);
-    if (a < b) {
-        parents[b] = a;
-    } else {
-        parents[a] = b;
-    }
-}
-
 /* The colour that the ground has behind a mark: that of the side which is even for longer. */
 static uint32_t base_of(const row_reader *r, uint32_t x, uint32_t end) {
     const uint32_t width = r->view->width;
     const tit_band *band = r->band;
-    const bool at_region = r->marks > tit_band_marks(band, r->y - band->first) &&
-                           band->marks[r->marks - 1U].region != 0U && band->marks[r->marks - 1U].end == x;
+    const bool at_region =
+        r->marks > r->row_marks && band->marks[r->marks - 1U].region != 0U && band->marks[r->marks - 1U].end == x;
     const bool alone = x == 0U || at_region;
     if (end == width) {
         return alone ? r->view->ignored : r->colour;
@@ -95,21 +95,27 @@ static uint32_t base_of(const row_reader *r, uint32_t x, uint32_t end) {
     return longer ? behind : r->colour;
 }
 
-static void add_mark(row_reader *r, uint32_t x, uint32_t end, uint32_t region) {
+/* Adds a mark or lengthens the one before it. steps_before tells how many steps there were behind that one. */
+static inline void put_mark(row_reader *r, const tit_mark *mark, uint32_t steps_before) {
     tit_band *band = r->band;
-    const uint32_t row = r->y - band->first;
-    const uint32_t row_start = tit_band_marks(band, row);
+    if (r->marks > r->row_marks && steps_before == r->steps) {
+        tit_mark *last = &band->marks[r->marks - 1U];
+        if (mark->x - last->end <= TIT_MARK_REACH && mark->region == 0U && last->region == 0U &&
+            band->steps[r->steps - 1U].x <= last->x) {
+            last->end = mark->end;
+            last->ink += mark->ink;
+            return;
+        }
+    }
+    band->parents[r->marks] = r->marks;
+    band->marks[r->marks++] = *mark;
+}
+
+static void add_mark(row_reader *r, uint32_t x, uint32_t end, uint32_t region) {
     const uint32_t steps_before = r->steps;
     const uint32_t base = (region != 0U) ? (TIT_REGION_BASE | r->view->ignored) : base_of(r, x, end);
     add_step(r, x, base);
-    const uint32_t at = r->marks++;
-    band->marks[at] = (tit_mark){.x = x, .end = end, .base = base, .region = region};
-    band->parents[at] = at;
-    if (at > row_start && region == 0U && band->marks[at - 1U].region == 0U &&
-        x - band->marks[at - 1U].end <= TIT_MARK_REACH && steps_before == r->steps &&
-        band->steps[r->steps - 1U].x <= band->marks[at - 1U].x) {
-        join(band->parents, at - 1U, at);
-    }
+    put_mark(r, &(tit_mark){.x = x, .end = end, .base = base, .ink = end - x, .region = region}, steps_before);
 }
 
 /* Adds a stretch without ground, cut where it goes into a region or out of one. */
@@ -154,8 +160,92 @@ static void find_spans(row_reader *r) {
     }
 }
 
-/* Goes over the places of a row where something changes: pixels unlike their left, and the ends of marks. */
+/* Adds the places of the bits that are set to a list, which has room for those of all 64. */
+static inline __attribute__((always_inline)) uint32_t *list_bits(uint32_t *to, uint64_t bits, uint32_t first) {
+    uint32_t *const end = to + __builtin_popcountll(bits);
+    for (; to < end; to += 4) { /* a few at once, whether there are as many or not */
+        for (uint32_t i = 0; i < 4U; ++i) {
+            to[i] = first + (uint32_t)__builtin_ctzll(bits | UINT64_C(1) << 63U);
+            bits &= bits - 1U;
+        }
+    }
+    return end;
+}
+
+/* Lists the changes of a row, each list with an end that no column reaches, and returns how many marks there are. */
+static inline __attribute__((always_inline)) uint32_t find_changes(const row_reader *r) {
+    const row_changes *c = &r->changes;
+    uint32_t *starts = c->starts;
+    uint32_t *ends = c->ends;
+    uint32_t *colours = c->colours;
+    uint64_t was_ground = 1U;
+    for (size_t i = 0; i < r->words; ++i) {
+        const uint64_t ground = r->ground[i];
+        const uint64_t like_left = r->like_left[i];
+        if ((ground & like_left & (was_ground | ~UINT64_C(1))) == ~UINT64_C(0)) {
+            continue;
+        }
+        const uint64_t before = ground << 1U | was_ground;
+        const uint32_t first = (uint32_t)i * 64U;
+        was_ground = ground >> 63U;
+        starts = list_bits(starts, before & ~ground, first);
+        ends = list_bits(ends, ground & ~before, first);
+        colours = list_bits(colours, ground & before & ~like_left, first);
+    }
+    *ends = r->view->width; /* of a mark at the edge */
+    *colours = UINT32_MAX;
+    return (uint32_t)(starts - c->starts);
+}
+
+#if TIT_X86
+TIT_AVX2 static uint32_t find_changes_avx2(const row_reader *r) {
+    return find_changes(r);
+}
+#endif
+
+static uint32_t list_changes(const row_reader *r) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return find_changes_avx2(r);
+    }
+#endif
+    return find_changes(r);
+}
+
+/* Adds the steps and marks of a row without regions or a grid. */
 static void read_row(row_reader *r) {
+    const row_changes *c = &r->changes;
+    const uint32_t width = r->view->width;
+    const uint32_t *colours = c->colours;
+    const uint32_t count = list_changes(r);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t x = c->starts[i];
+        const uint32_t end = c->ends[i];
+        for (; *colours < x; ++colours) {
+            add_step(r, *colours, tit_view_pixel(r->view, *colours, r->y));
+        }
+        if (x == 0U || end >= width) {
+            add_mark(r, x, (end < width) ? end : width, 0U);
+            if (end < width) {
+                add_step(r, end, tit_view_pixel(r->view, end, r->y));
+            }
+            continue;
+        }
+        const uint32_t behind = tit_view_pixel(r->view, end, r->y);
+        if (behind == r->colour) {
+            put_mark(r, &(tit_mark){.x = x, .end = end, .base = behind, .ink = end - x}, r->steps);
+        } else {
+            add_mark(r, x, end, 0U);
+            add_step(r, end, behind);
+        }
+    }
+    for (; *colours < width; ++colours) {
+        add_step(r, *colours, tit_view_pixel(r->view, *colours, r->y));
+    }
+}
+
+/* The same for any row, change by change. */
+static void read_mixed_row(row_reader *r) {
     const uint32_t width = r->view->width;
     uint32_t mark_start = UINT32_MAX;
     uint64_t was_ground = 1U;
@@ -190,17 +280,23 @@ static void read_row(row_reader *r) {
     }
 }
 
-/* Joins the marks of a row with those above that they touch, corners included. */
+/* Joins the marks of a row, which stand alone so far, with those above that they touch, corners included. */
 static void join_rows(tit_band *band, uint32_t above, uint32_t here, uint32_t end) {
     const tit_mark *marks = band->marks;
+    uint32_t *parents = band->parents;
     uint32_t up = above;
     for (uint32_t i = here; i < end; ++i) {
-        while (up < here && marks[up].end < marks[i].x) {
+        const tit_mark *mark = &marks[i];
+        while (up < here && marks[up].end < mark->x) {
             up += 1U;
         }
-        for (uint32_t k = up; k < here && marks[k].x <= marks[i].end; ++k) {
-            if (marks[k].region == marks[i].region) {
-                join(band->parents, k, i);
+        uint32_t root = i;
+        for (uint32_t k = up; k < here && marks[k].x <= mark->end; ++k) {
+            const uint32_t other = find_root(parents, k);
+            if (marks[k].region == mark->region && other != root) {
+                const uint32_t first = (other < root) ? other : root;
+                parents[(other < root) ? root : other] = first;
+                root = first;
             }
         }
     }
@@ -231,8 +327,19 @@ bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, c
     band->step_ends = tit_new(band->rows * sizeof *band->step_ends);
     band->mark_ends = tit_new(band->rows * sizeof *band->mark_ends);
     region_span *spans = tit_new((regions->count + 1U) * sizeof *spans);
-    row_reader r = {.band = band, .view = view, .regions = regions, .grid = grid, .spans = spans, .words = maps->words};
-    bool ok = band->step_ends != NULL && band->mark_ends != NULL && spans != NULL;
+    /* In each list one change for every second pixel, but for colours, and what is written beyond the end. */
+    const size_t half = view->width / 2U + 8U;
+    uint32_t *changes = tit_new((2U * half + view->width + 8U) * sizeof *changes);
+    row_reader r = {
+        .band = band,
+        .view = view,
+        .regions = regions,
+        .grid = grid,
+        .spans = spans,
+        .words = maps->words,
+        .changes = {.starts = changes, .ends = changes + half, .colours = changes + 2U * half},
+    };
+    bool ok = band->step_ends != NULL && band->mark_ends != NULL && spans != NULL && changes != NULL;
     ok = ok && reserve_row(band, 0U, (size_t)band->rows * USUAL_MARKS, view->width);
     for (uint32_t row = 0; ok && row < band->rows; ++row) {
         ok = reserve_row(band, r.steps, r.marks, view->width);
@@ -240,18 +347,23 @@ bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, c
             break;
         }
         const uint32_t marks_above = (row > 0U) ? tit_band_marks(band, row - 1U) : 0U;
-        const uint32_t marks_here = r.marks;
+        r.row_marks = r.marks;
         r.y = band->first + row;
         r.like_left = maps->like_left + r.y * maps->words;
         r.ground = maps->ground + r.y * maps->words;
         r.colour = (row > 0U) ? band->steps[tit_band_steps(band, row - 1U)].colour : 0U;
         find_spans(&r);
-        read_row(&r);
+        if (r.span_count > 0U || grid->is_taken) {
+            read_mixed_row(&r);
+        } else {
+            read_row(&r);
+        }
         band->step_ends[row] = r.steps;
         band->mark_ends[row] = r.marks;
-        join_rows(band, marks_above, marks_here, r.marks);
+        join_rows(band, marks_above, r.row_marks, r.marks);
     }
     tit_drop(spans);
+    tit_drop(changes);
     return ok;
 }
 

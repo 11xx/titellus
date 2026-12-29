@@ -6,6 +6,7 @@
 /*
  * What the maps of a picture say, row by row. The ground of a row is a list of steps, places where its colour changes.
  * Marks are the pixels that are not ground. Behind each stretch of them the ground goes on in one colour, its base.
+ * Stretches with little ground between them, all of that colour, are one mark.
  */
 typedef struct tit_step {
     uint32_t x;
@@ -16,6 +17,7 @@ typedef struct tit_mark {
     uint32_t x;
     uint32_t end;
     uint32_t base;
+    uint32_t ink; /* pixels that are not ground */
     uint32_t region; /* one more than its number, or 0 */
     uint32_t word; /* the number of the group of marks that it belongs to */
 } tit_mark;

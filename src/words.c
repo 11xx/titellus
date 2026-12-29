@@ -4,12 +4,11 @@
 #include <stdatomic.h>
 #include <string.h>
 
-#include "cpu.h"
+#include "columns.h"
 #include "deep.h"
 #include "memory.h"
 
 enum {
-    MAX_HEIGHT = 400,
     MIN_INK = 4, /* below which a word costs more to place than to leave */
     TILE_WIDTH = 256, /* of the parts that large and sparse words are cut into */
     TILE_HEIGHT = 128,
@@ -43,6 +42,8 @@ typedef struct search {
     tit_band *bands;
     uint32_t band_count;
     const tit_view *view;
+    const tit_maps *maps;
+    bool reads_boxes; /* words whose marks have one base are read as boxes, the others mark by mark */
     band_words *per_band;
     uint32_t *numbers; /* the final word for each word of a band */
     glyph_list *lists; /* one for each batch of words */
@@ -57,13 +58,14 @@ static uint32_t root_of(uint32_t *parents, uint32_t i) {
     return i;
 }
 
-/* Widens a box until it holds another; both have their far corner in place of a size. */
-static void widen(tit_word *box, uint32_t x, uint32_t y, uint32_t end, uint32_t bottom, uint32_t ink) {
-    box->x = (x < box->x) ? x : box->x;
-    box->y = (y < box->y) ? y : box->y;
-    box->width = (end > box->width) ? end : box->width;
-    box->height = (bottom > box->height) ? bottom : box->height;
-    box->ink += ink;
+/* Widens a word until it holds another; both have their far corner in place of a size. */
+static void widen(tit_word *box, const tit_word *more) {
+    box->x = (more->x < box->x) ? more->x : box->x;
+    box->y = (more->y < box->y) ? more->y : box->y;
+    box->width = (more->width > box->width) ? more->width : box->width;
+    box->height = (more->height > box->height) ? more->height : box->height;
+    box->ink += more->ink;
+    box->is_mixed = box->is_mixed || more->is_mixed || more->base != box->base;
 }
 
 static void number_band(void *context, uint32_t worker, uint32_t index) {
@@ -84,11 +86,16 @@ static void number_band(void *context, uint32_t worker, uint32_t index) {
                 }
                 own->words = grown;
                 mark->word = own->count;
-                own->words[own->count++] = (tit_word){.x = UINT32_MAX, .y = UINT32_MAX, .region = mark->region};
+                own->words[own->count++] = (tit_word){.x = mark->x, .y = y, .base = mark->base, .region = mark->region};
             } else {
                 mark->word = band->marks[root].word;
             }
-            widen(&own->words[mark->word], mark->x, y, mark->end, y + 1U, mark->end - mark->x);
+            tit_word *w = &own->words[mark->word];
+            w->x = (mark->x < w->x) ? mark->x : w->x;
+            w->width = (mark->end > w->width) ? mark->end : w->width; /* the far corner for now */
+            w->height = y + 1U;
+            w->ink += mark->ink;
+            w->is_mixed = w->is_mixed || mark->base != w->base;
         }
     }
 }
@@ -117,8 +124,8 @@ static void join_bands(search *s, uint32_t upper) {
 /* Whether a word is compact enough to be looked at as a whole. */
 static bool is_compact(const tit_word *w) {
     const uint64_t cells = (uint64_t)w->width * w->height;
-    return w->region != 0U ||
-           (w->height <= MAX_HEIGHT && w->width < UINT16_MAX && cells <= (uint64_t)w->ink * SPARSE + SPARSE_SLACK);
+    return w->region != 0U || (w->height <= TIT_MAX_WORD_HEIGHT && w->width < UINT16_MAX &&
+                               cells <= (uint64_t)w->ink * SPARSE + SPARSE_SLACK);
 }
 
 static bool list_drawings(const tit_words *found, tit_regions *drawings) {
@@ -177,7 +184,7 @@ static bool number_words(search *s) {
                 s->numbers[at] = found->count++;
             } else {
                 s->numbers[at] = s->numbers[s->numbers[at]];
-                widen(&found->words[s->numbers[at]], w->x, w->y, w->width, w->height, w->ink);
+                widen(&found->words[s->numbers[at]], w);
             }
         }
     }
@@ -233,6 +240,7 @@ static bool cut_large_words(tit_words *found, uint64_t tiles) {
                     .y = w.y + y,
                     .width = (w.width - x < TILE_WIDTH) ? w.width - x : TILE_WIDTH,
                     .height = (w.height - y < TILE_HEIGHT) ? w.height - y : TILE_HEIGHT,
+                    .is_mixed = true,
                     .taken = true,
                 };
             }
@@ -259,7 +267,7 @@ static bool settle_words(search *s, tit_pool *pool) {
         w->cells = cells;
         w->columns = columns;
         if (w->taken && w->tiles == 0U && w->region == 0U) {
-            cells += (size_t)w->width * w->height;
+            cells += (size_t)w->width * w->height + ((w->width < TIT_BOX_STEP) ? TIT_BOX_STEP : 0U);
             columns += w->width;
         }
     }
@@ -317,7 +325,7 @@ static void fill_cells(void *context, uint32_t worker, uint32_t index) {
             tit_mark *mark = &band->marks[i];
             mark->word = s->numbers[s->per_band[index].offset + mark->word];
             const tit_word *w = &s->found->words[mark->word];
-            if (!w->taken || w->region != 0U) {
+            if (!w->taken || w->region != 0U || (s->reads_boxes && !w->is_mixed && w->tiles == 0U)) {
                 continue;
             }
             if (w->tiles == 0U) {
@@ -333,119 +341,6 @@ static void fill_cells(void *context, uint32_t worker, uint32_t index) {
                 x = end;
             }
         }
-    }
-}
-
-/*
- * What is known of the columns of a word: two sums over the cells of each, a cell times a power that depends on its
- * row, and where the cells lie that are not 0. The memory for all is one piece.
- */
-typedef struct column_sums {
-    uint32_t *a;
-    uint32_t *b;
-    uint32_t *tops;
-    uint32_t *ends;
-    uint32_t *ink;
-} column_sums;
-
-enum {
-    SUMS = 5, /* arrays in column_sums */
-};
-
-/* Odd numbers, and their inverses in 32 bits. */
-static const uint32_t power_a_step = 0x2C9277B5U;
-static const uint32_t power_b_step = 0x5F356495U;
-/* Hashes only hint at what is alike. A test build keeps next to nothing of them, so that they are often wrong. */
-#ifdef TIT_WEAK_HASHES
-static const uint64_t kept_bits = 3;
-#else
-static const uint64_t kept_bits = UINT64_MAX;
-#endif
-
-static const uint32_t inverse_a = 0xCC2BFE9DU;
-static const uint32_t inverse_b = 0x32C446BDU;
-
-/* Adds a row of cells to the sums. */
-static inline __attribute__((always_inline)) void add_row(const column_sums *sums, const uint32_t *restrict cells,
-                                                          uint32_t width, uint32_t y, uint32_t power_a,
-                                                          uint32_t power_b) {
-    uint32_t *restrict a = sums->a;
-    uint32_t *restrict b = sums->b;
-    uint32_t *restrict tops = sums->tops;
-    uint32_t *restrict ends = sums->ends;
-    uint32_t *restrict ink = sums->ink;
-    for (uint32_t x = 0; x < width; ++x) {
-        const uint32_t v = cells[x];
-        const uint32_t mixed = (v * 0x9E3779B1U) ^ (v * 0x9E3779B1U) >> 15U;
-        a[x] += mixed * power_a;
-        b[x] += (mixed * 0x85EBCA77U ^ mixed >> 13U) * power_b;
-        const uint32_t full = (v != 0U) ? UINT32_MAX : 0U;
-        tops[x] = (ends[x] == 0U) ? y : tops[x];
-        ends[x] = (ends[x] & ~full) | ((y + 1U) & full);
-        ink[x] -= full;
-    }
-}
-
-static inline __attribute__((always_inline)) void add_rows(const column_sums *sums, const uint32_t *cells,
-                                                           const tit_word *w) {
-    uint32_t power_a = 1;
-    uint32_t power_b = 1;
-    for (uint32_t y = 0; y < w->height; ++y) {
-        add_row(sums, cells + (size_t)y * w->width, w->width, y, power_a, power_b);
-        power_a *= power_a_step;
-        power_b *= power_b_step;
-    }
-}
-
-#if TIT_X86
-TIT_AVX2 static void add_rows_avx2(const column_sums *sums, const uint32_t *cells, const tit_word *w) {
-    add_rows(sums, cells, w);
-}
-#endif
-
-/* The powers of the inverses, with which sums do not depend on the row that they begin on. */
-typedef struct inverses {
-    uint32_t a[MAX_HEIGHT];
-    uint32_t b[MAX_HEIGHT];
-} inverses;
-
-static void set_inverses(inverses *v) {
-    v->a[0] = 1;
-    v->b[0] = 1;
-    for (uint32_t i = 1; i < MAX_HEIGHT; ++i) {
-        v->a[i] = v->a[i - 1U] * inverse_a;
-        v->b[i] = v->b[i - 1U] * inverse_b;
-    }
-}
-
-static void read_columns(const tit_words *found, const tit_word *w, const inverses *powers, uint32_t *memory) {
-    memset(memory, 0, (size_t)w->width * SUMS * sizeof *memory);
-    const column_sums sums = {
-        .a = memory,
-        .b = memory + w->width,
-        .tops = memory + 2U * (size_t)w->width,
-        .ends = memory + 3U * (size_t)w->width,
-        .ink = memory + 4U * (size_t)w->width,
-    };
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
-        add_rows_avx2(&sums, found->cells + w->cells, w);
-    } else {
-        add_rows(&sums, found->cells + w->cells, w);
-    }
-#else
-    add_rows(&sums, found->cells + w->cells, w);
-#endif
-    tit_column *columns = found->columns + w->columns;
-    for (uint32_t x = 0; x < w->width; ++x) {
-        const uint32_t end = sums.ends[x];
-        const uint32_t top = (end > 0U) ? sums.tops[x] : 0U;
-        columns[x] = (tit_column){
-            .hash = ((uint64_t)(sums.a[x] * powers->a[top]) << 32U | sums.b[x] * powers->b[top]) & kept_bits,
-            .top = (uint16_t)top,
-            .end = (uint16_t)end,
-            .ink = sums.ink[x],
-        };
     }
 }
 
@@ -466,7 +361,7 @@ static bool add_glyph(glyph_list *list, tit_glyph g, const tit_column *columns) 
         g.hash = (g.hash ^ (c->hash + (c->top - top) * UINT64_C(0xD6E8FEB86659FD93))) * UINT64_C(0x9E3779B97F4A7C15);
         g.hash ^= g.hash >> 32U;
     }
-    g.hash &= kept_bits;
+    g.hash &= TIT_KEPT_BITS;
     tit_glyph *grown = tit_grow(list->items, &list->capacity, list->count + 1U, sizeof *grown);
     if (grown == NULL) {
         return false;
@@ -476,28 +371,101 @@ static bool add_glyph(glyph_list *list, tit_glyph g, const tit_column *columns) 
     return true;
 }
 
+/* The first mark of a row that ends behind a column. */
+static const tit_mark *find_mark(const tit_mark *at, const tit_mark *end, uint32_t x) {
+    while (at < end) {
+        const tit_mark *middle = at + (end - at) / 2;
+        if (middle->end <= x) {
+            at = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    return at;
+}
+
+/* The first mark of a row that may lie in the box of a word, and the end of that row. */
+static const tit_mark *first_mark(const search *s, const tit_word *w, uint32_t y, const tit_mark **end) {
+    const tit_band *band = &s->bands[y / s->bands[0].rows];
+    const uint32_t row = y - band->first;
+    *end = band->marks + band->mark_ends[row];
+    return find_mark(band->marks + tit_band_marks(band, row), *end, w->x);
+}
+
+/* Fills the cells of a word mark by mark. */
+static void fill_word(const search *s, uint32_t index) {
+    const tit_word *w = &s->found->words[index];
+    memset(s->found->cells + w->cells, 0, (size_t)w->width * w->height * sizeof *s->found->cells);
+    for (uint32_t y = w->y; y < w->y + w->height; ++y) {
+        const tit_mark *end;
+        for (const tit_mark *m = first_mark(s, w, y, &end); m < end && m->x < w->x + w->width; ++m) {
+            if (m->word == index) {
+                fill_stretch(s, m, w, y, m->x, m->end);
+            }
+        }
+    }
+}
+
+/* Reads a word from its box, in which other marks lie too. */
+static bool read_crowded_box(const search *s, uint32_t index, const tit_powers *powers) {
+    enum { FIRST = 8, ROW = 5 }; /* bits before the box, and what a row takes in words */
+    const tit_word *w = &s->found->words[index];
+    uint64_t own[TIT_MAX_WORD_HEIGHT * ROW];
+    if (w->width > (ROW - 1) * 64U) {
+        return false;
+    }
+    memset(own, 0, (size_t)w->height * ROW * sizeof *own);
+    for (uint32_t y = 0; y < w->height; ++y) {
+        const tit_mark *end;
+        uint64_t *row = own + (size_t)y * ROW;
+        for (const tit_mark *m = first_mark(s, w, w->y + y, &end); m < end && m->x < w->x + w->width; ++m) {
+            if (m->word != index) {
+                continue;
+            }
+            const uint32_t last = m->end - w->x + FIRST - 1U;
+            uint32_t x = m->x - w->x + FIRST;
+            for (; x / 64U < last / 64U; x = (x / 64U + 1U) * 64U) {
+                row[x / 64U] |= ~UINT64_C(0) << (x % 64U);
+            }
+            row[x / 64U] |= ~UINT64_C(0) << (x % 64U) & ~UINT64_C(0) >> (63U - last % 64U);
+        }
+    }
+    const tit_box_bits bits = {.rows = own, .stride = ROW, .first = FIRST, .are_marks = true};
+    return tit_read_box(s->found, w, &bits, powers);
+}
+
+/* Finds the cells and the columns of a word. */
+static void read_word(const search *s, uint32_t index, const tit_powers *powers) {
+    const tit_word *w = &s->found->words[index];
+    if (s->reads_boxes && !w->is_mixed) {
+        const uint32_t before = (w->x > 0U) ? (w->x - 1U) / 64U : 0U;
+        const tit_box_bits bits = {
+            .rows = s->maps->ground + w->y * s->maps->words + before,
+            .stride = s->maps->words,
+            .first = w->x - before * 64U,
+        };
+        if (tit_read_box(s->found, w, &bits, powers) || read_crowded_box(s, index, powers)) {
+            return;
+        }
+        fill_word(s, index);
+    }
+    tit_read_columns(s->found, w, powers);
+}
+
 /* Cuts a batch of words into glyphs. */
 static void cut_words(void *context, uint32_t worker, uint32_t index) {
     search *s = context;
     (void)worker;
     tit_words *found = s->found;
-    inverses powers;
-    set_inverses(&powers);
-    uint32_t *memory = NULL;
-    size_t capacity = 0;
+    tit_powers powers;
+    tit_set_powers(&powers);
     const uint32_t end = ((index + 1U) * WORDS_AT_ONCE < found->count) ? (index + 1U) * WORDS_AT_ONCE : found->count;
     for (uint32_t i = index * WORDS_AT_ONCE; i < end; ++i) {
         const tit_word *w = &found->words[i];
         if (!w->taken || w->region != 0U || w->tiles != 0U) {
             continue;
         }
-        uint32_t *grown = tit_grow(memory, &capacity, (size_t)w->width * SUMS, sizeof *grown);
-        if (grown == NULL) {
-            atomic_store(&s->failed, true);
-            break;
-        }
-        memory = grown;
-        read_columns(found, w, &powers, memory);
+        read_word(s, i, &powers);
         const tit_column *columns = found->columns + w->columns;
         uint32_t start = UINT32_MAX;
         for (uint32_t x = 0; x <= w->width; ++x) {
@@ -512,7 +480,6 @@ static void cut_words(void *context, uint32_t worker, uint32_t index) {
             }
         }
     }
-    tit_drop(memory);
 }
 
 static bool gather_glyphs(search *s, uint32_t batches) {
@@ -535,8 +502,15 @@ static bool gather_glyphs(search *s, uint32_t batches) {
 }
 
 bool tit_find_words(tit_words *found, tit_pool *pool, tit_band *bands, uint32_t band_count, const tit_view *view,
-                    tit_regions *drawings) {
-    search s = {.found = found, .bands = bands, .band_count = band_count, .view = view};
+                    const tit_maps *maps, tit_regions *drawings) {
+    search s = {
+        .found = found,
+        .bands = bands,
+        .band_count = band_count,
+        .view = view,
+        .maps = maps,
+        .reads_boxes = tit_can_read_boxes(view),
+    };
     uint32_t batches = 0;
     found->view = view;
     s.per_band = tit_new_zeroed(band_count, sizeof *s.per_band);

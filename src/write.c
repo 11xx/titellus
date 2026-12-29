@@ -156,8 +156,8 @@ static bool find_words(writer *w) {
     if (!name_cells(w)) {
         return w->words.is_tangled;
     }
-    bool ok =
-        !atomic_load(&w->failed) && tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &drawings);
+    bool ok = !atomic_load(&w->failed) &&
+              tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &w->maps, &drawings);
     if (ok && drawings.count > 0U) {
         for (uint32_t i = 0; ok && i < drawings.count; ++i) {
             ok = tit_add_region(&w->regions, &w->maps, drawings.items[i]);
@@ -170,7 +170,7 @@ static bool find_words(writer *w) {
         } else if (ok) {
             tit_pool_run(w->pool, w->band_count, read_band, w);
             ok = name_cells(w) && !atomic_load(&w->failed) &&
-                 tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, NULL);
+                 tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &w->maps, NULL);
         }
     }
     tit_drop(drawings.items);
