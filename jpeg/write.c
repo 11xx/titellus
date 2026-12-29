@@ -191,7 +191,7 @@ static bool put_front(const tij_jpeg *j, const surroundings *s, uint64_t codestr
 }
 
 /* Makes the file, in memory from malloc. */
-static titellus_status make_file(const tij_jpeg *jpeg, const surroundings *s, const titellus_jpeg_options *options,
+static titellus_status make_file(tij_jpeg *jpeg, const surroundings *s, const titellus_jpeg_options *options,
                                  uint8_t **file, size_t *size) {
     enum { AT_FIRST = 4 };
     tit_pool *pool = tit_pool_open(tij_threads_for(options, jpeg->width, jpeg->height), AT_FIRST, NULL);

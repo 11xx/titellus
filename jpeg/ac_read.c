@@ -6,6 +6,7 @@ enum {
     USUAL_CONTEXTS = 15,
     ORDER_CONTEXTS = 8,
     MOST_GROUPED = 64, /* contexts that thresholds may make */
+    MOST_SUM = 8 * TIJ_MOST_VALUE, /* of a coefficient before what follows from luma is added */
 };
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -159,7 +160,7 @@ titellus_status tij_ac_read_pass(tit_guard *guard, tit_in *in, const tij_ac_fram
     return tit_codes_read(guard, in, frame->sets * frame->contexts.count * TIJ_CONTEXTS, &pass->codes);
 }
 
-/* Reads one block. False when it has more coefficients than there are, or one that no JPEG has. */
+/* Reads one block. False when it has more coefficients than there are, or one that is far too large for a JPEG. */
 static ALWAYS_INLINE bool read_block(tit_symbols *s, tit_in *in, const uint8_t *map, const uint8_t *order,
                                      uint32_t shift, uint32_t count, int16_t *block, bool copies) {
     uint32_t before_is_set = (count > TIJ_COEFFICIENTS / 16U) ? 0U : 1U;
@@ -172,8 +173,7 @@ static ALWAYS_INLINE bool read_block(tit_symbols *s, tit_in *in, const uint8_t *
         before_is_set = (uint32_t)(value != 0U);
         count -= before_is_set;
         const int32_t sum = block[order[k]] + tit_unpack_signed(value & 0xFFFFU) * (1 << shift);
-        wrong |=
-            (uint32_t)(sum + TIJ_MOST_VALUE > 2 * TIJ_MOST_VALUE) | (uint32_t)(sum < -TIJ_MOST_VALUE) | value >> 16U;
+        wrong |= (uint32_t)(sum > MOST_SUM) | (uint32_t)(sum < -MOST_SUM) | value >> 16U;
         block[order[k]] = (int16_t)sum;
     }
     return wrong == 0U;

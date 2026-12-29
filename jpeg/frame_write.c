@@ -21,10 +21,12 @@ static const tit_u32 section_field = {.offset = {0U, 1024U, 17408U, 4211712U}, .
 
 typedef struct writer {
     tit_pool *pool;
-    const tij_jpeg *jpeg;
+    tij_jpeg *jpeg;
     const tij_about *about;
     bool is_rgb;
     tij_channels channels;
+    tij_component *components[TIJ_CHANNELS]; /* those of the channels */
+    tij_factors factors;
     tij_dc dc;
     tij_ac ac;
     tit_code_scratch scratch;
@@ -181,9 +183,9 @@ static void put_groups(void *context, uint32_t worker, uint32_t index) {
 static bool put_sections(writer *w) {
     const uint32_t count = 2U + w->low_groups + w->groups;
     w->sections = tit_new_zeroed(count, sizeof *w->sections);
-    if (w->sections == NULL || !tij_dc_open(&w->dc, w->pool, &w->channels) ||
-        !tij_ac_open(&w->ac, w->pool, &w->channels) || !put_first_section(w, &w->sections[0]) ||
-        !put_shared_coefficients(w, &w->sections[1U + w->low_groups])) {
+    if (w->sections == NULL || !tij_factors_choose(w->pool, &w->channels, w->components, &w->factors) ||
+        !tij_dc_open(&w->dc, w->pool, &w->channels, &w->factors) || !tij_ac_open(&w->ac, w->pool, &w->channels) ||
+        !put_first_section(w, &w->sections[0]) || !put_shared_coefficients(w, &w->sections[1U + w->low_groups])) {
         return false;
     }
     tit_pool_run(w->pool, w->low_groups, put_low_group, w);
@@ -208,7 +210,7 @@ static bool put_sections(writer *w) {
 }
 
 static bool open_channels(writer *w) {
-    const tij_jpeg *j = w->jpeg;
+    tij_jpeg *j = w->jpeg;
     const uint32_t across = tij_most_across(j);
     const uint32_t down = tij_most_down(j);
     w->is_rgb = tij_jpeg_is_rgb(j);
@@ -219,9 +221,10 @@ static bool open_channels(writer *w) {
     ch->columns = tij_divide_up(j->width, 8U * across) * across;
     ch->rows = tij_divide_up(j->height, 8U * down) * down;
     for (uint32_t c = 0; c < TIJ_CHANNELS; ++c) {
-        const tij_component *p = &j->components[tij_component_of(c, j->component_count, w->is_rgb)];
+        tij_component *p = &j->components[tij_component_of(c, j->component_count, w->is_rgb)];
         ch->quants[c] = j->quants[p->quant].values;
-        ch->components[c] = (j->component_count == 1U && c != 1U) ? NULL : p;
+        w->components[c] = (j->component_count == 1U && c != 1U) ? NULL : p;
+        ch->components[c] = w->components[c];
         ch->shifts.x[c] = (uint8_t)(across / p->across - 1U);
         ch->shifts.y[c] = (uint8_t)(down / p->down - 1U);
         ch->dc_offsets[c] = w->is_rgb ? 1024 / (int32_t)ch->quants[c][0] : 0;
@@ -229,7 +232,7 @@ static bool open_channels(writer *w) {
     return true;
 }
 
-titellus_status tij_frame_write(tit_pool *pool, const tij_jpeg *jpeg, const tij_about *about, tit_file *file) {
+titellus_status tij_frame_write(tit_pool *pool, tij_jpeg *jpeg, const tij_about *about, tit_file *file) {
     writer *w = tit_new_zeroed(1U, sizeof *w);
     if (w == NULL) {
         return TITELLUS_NO_MEMORY;

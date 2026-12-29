@@ -2,6 +2,7 @@
 #define TIJ_DC_WRITE_H
 
 #include "ac_write.h"
+#include "follow_choose.h"
 
 /*
  * What a frame holds beside the coefficients of its blocks: the lowest frequencies, that all blocks are alike, and the
@@ -9,16 +10,18 @@
  */
 typedef struct tij_dc {
     const tij_channels *channels;
+    const tij_factors *factors;
     uint32_t groups;
     tit_tree tree;
-    tit_symbols *groups_of; /* the numbers of each group */
+    tit_symbols *groups_of; /* the lowest frequencies of each group */
+    tit_symbols *factors_of; /* and its factors between channels */
     tit_counts *counts; /* of all of them */
     tit_symbols quants;
     tit_codes codes;
 } tij_dc;
 
 /* Finds all numbers. False when memory runs out; closing is up to the caller then too. */
-bool tij_dc_open(tij_dc *dc, tit_pool *pool, const tij_channels *channels);
+bool tij_dc_open(tij_dc *dc, tit_pool *pool, const tij_channels *channels, const tij_factors *factors);
 void tij_dc_close(tij_dc *dc);
 
 /* Appends the tree and the codes. */

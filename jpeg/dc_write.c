@@ -9,6 +9,7 @@ enum {
     ERROR_CLASSES = 28, /* of the largest error nearby that the weighted predictor made */
     DC_CONTEXTS = TIJ_CHANNELS * ERROR_CLASSES,
     QUANT_CONTEXT = DC_CONTEXTS, /* for tables of quantisation */
+    FACTORS_CONTEXT, /* for factors between channels */
     BLOCKS_CONTEXT, /* and for what is told of the blocks, which is always 0 */
     CONTEXTS,
     STREAM_FRONT = 3, /* a stream with the tree of the frame, the usual weights and no transforms, in four bits */
@@ -56,11 +57,13 @@ static uint32_t ask_class(tit_tree *tree, uint32_t plane, uint32_t first, uint32
     return tit_ask(tree, TIT_WEIGHTED_ERROR, class_ends[middle - 1U], below, above);
 }
 
-static void make_tree(tit_tree *t, uint32_t low_groups) {
+static void make_tree(tit_tree *t, uint32_t low_groups, bool has_factors) {
     t->count = 0;
     const uint32_t root = tit_add_question(t, TIT_STREAM, (int32_t)low_groups);
     const uint32_t rest = tit_add_question(t, TIT_STREAM, (int32_t)(3U * low_groups));
     const uint32_t blocks = tit_add_leaf(t, TIT_PREDICT_ZERO, 0, BLOCKS_CONTEXT);
+    const uint32_t factors = tit_add_leaf(t, TIT_PREDICT_LEFT, 0, FACTORS_CONTEXT);
+    const uint32_t about = has_factors ? tit_ask(t, TIT_CHANNEL, 1, factors, blocks) : blocks;
     const uint32_t quants = tit_add_leaf(t, TIT_PREDICT_LEFT, 0, QUANT_CONTEXT);
     uint32_t planes = ask_class(t, 2U, 0U, ERROR_CLASSES);
     for (uint32_t p = 2; p-- > 0U;) {
@@ -68,7 +71,7 @@ static void make_tree(tit_tree *t, uint32_t low_groups) {
     }
     t->nodes[root].data.question.below = (uint16_t)planes;
     t->nodes[root].data.question.above = (uint16_t)rest;
-    t->nodes[rest].data.question.below = (uint16_t)blocks;
+    t->nodes[rest].data.question.below = (uint16_t)about;
     t->nodes[rest].data.question.above = (uint16_t)quants;
 }
 
@@ -145,6 +148,30 @@ static bool code_group(const tij_dc *dc, uint32_t group, tit_symbols *symbols) {
     return ok;
 }
 
+/* Lists the factors of the tiles of a group. */
+static bool code_factors(const tij_dc *dc, uint32_t group, tit_symbols *symbols) {
+    enum { TILES = TIJ_LOW_GROUP_BLOCKS / TIJ_TILE_BLOCKS };
+    const tij_factors *f = dc->factors;
+    const uint32_t across = tij_divide_up(f->columns, TILES);
+    const uint32_t left = group % across * TILES;
+    const uint32_t top = group / across * TILES;
+    const uint32_t columns = (f->columns - left < TILES) ? f->columns - left : TILES;
+    const uint32_t rows = (f->rows - top < TILES) ? f->rows - top : TILES;
+    if (!tit_symbols_reserve(symbols, (size_t)columns * rows * 2U)) {
+        return false;
+    }
+    for (uint32_t c = 0; c < TIJ_CHANNELS; c += 2U) {
+        for (uint32_t y = 0; y < rows; ++y) {
+            const int8_t *row = f->of[c] + (size_t)(top + y) * f->columns + left;
+            for (uint32_t x = 0; x < columns; ++x) {
+                const int32_t guess = (x > 0U) ? row[x - 1U] : (y > 0U) ? *(row - f->columns) : 0;
+                tit_push(symbols, FACTORS_CONTEXT, number_config, tit_pack_signed(row[x] - guess));
+            }
+        }
+    }
+    return true;
+}
+
 /* The tables come as pictures of 8 by 8, turned like all blocks. */
 static bool code_quants(tij_dc *dc) {
     tit_symbols *symbols = &dc->quants;
@@ -175,24 +202,28 @@ static void code_piece(void *context, uint32_t worker, uint32_t index) {
     dc_work *w = context;
     tit_symbols *symbols = &w->dc->groups_of[index];
     symbols->counts = &w->counts[tit_pool_sum_of(w->sums, w->dc->groups, worker, index)];
-    if (!code_group(w->dc, index, symbols)) {
+    tit_symbols *factors = &w->dc->factors_of[index];
+    factors->counts = symbols->counts;
+    if (!code_group(w->dc, index, symbols) || (w->dc->factors->of[0] != NULL && !code_factors(w->dc, index, factors))) {
         atomic_store(&w->failed, true);
     }
 }
 
-bool tij_dc_open(tij_dc *dc, tit_pool *pool, const tij_channels *channels) {
+bool tij_dc_open(tij_dc *dc, tit_pool *pool, const tij_channels *channels, const tij_factors *factors) {
     dc->channels = channels;
+    dc->factors = factors;
     dc->groups = tij_low_group_count(channels);
     dc->groups_of = tit_new_zeroed(dc->groups, sizeof *dc->groups_of);
+    dc->factors_of = tit_new_zeroed(dc->groups, sizeof *dc->factors_of);
     dc->quants = (tit_symbols){0};
     dc->codes = (tit_codes){0};
     dc_work w = {.dc = dc, .sums = tit_pool_sums(pool, dc->groups)};
     w.counts = tit_new_zeroed(w.sums, sizeof *w.counts);
     dc->counts = w.counts;
-    if (dc->groups_of == NULL || w.counts == NULL) {
+    if (dc->groups_of == NULL || dc->factors_of == NULL || w.counts == NULL) {
         return false;
     }
-    make_tree(&dc->tree, dc->groups);
+    make_tree(&dc->tree, dc->groups, factors->of[0] != NULL);
     tit_pool_run(pool, dc->groups, code_piece, &w);
     for (uint32_t i = 1; i < w.sums; ++i) {
         tit_add_counts(&w.counts[0], &w.counts[i], CONTEXTS);
@@ -207,7 +238,11 @@ void tij_dc_close(tij_dc *dc) {
     for (uint32_t i = 0; dc->groups_of != NULL && i < dc->groups; ++i) {
         tit_drop(dc->groups_of[i].items);
     }
+    for (uint32_t i = 0; dc->factors_of != NULL && i < dc->groups; ++i) {
+        tit_drop(dc->factors_of[i].items);
+    }
     tit_drop(dc->groups_of);
+    tit_drop(dc->factors_of);
     tit_drop(dc->counts);
     tit_drop(dc->quants.items);
     tit_free_codes(&dc->codes);
@@ -238,7 +273,6 @@ bool tij_dc_put_group(const tij_dc *dc, uint32_t group, tit_bits *out) {
     const uint32_t top = group / across * TIJ_LOW_GROUP_BLOCKS;
     const uint32_t columns = (ch->columns - left < TIJ_LOW_GROUP_BLOCKS) ? ch->columns - left : TIJ_LOW_GROUP_BLOCKS;
     const uint32_t rows = (ch->rows - top < TIJ_LOW_GROUP_BLOCKS) ? ch->rows - top : TIJ_LOW_GROUP_BLOCKS;
-    const tit_symbols nothing = {0};
     if (!tit_bits_reserve(out, 16U)) {
         return false;
     }
@@ -249,7 +283,7 @@ bool tij_dc_put_group(const tij_dc *dc, uint32_t group, tit_bits *out) {
     }
     tit_put(out, columns * rows - 1U, tij_ceil_log2(columns * rows)); /* each block stands for itself */
     tit_put(out, STREAM_FRONT, 4U);
-    return tit_put_symbols(out, &dc->codes, &nothing);
+    return tit_put_symbols(out, &dc->codes, &dc->factors_of[group]); /* the zeros behind them take no bits */
 }
 
 bool tij_dc_put_quants(const tij_dc *dc, tit_bits *out) {
