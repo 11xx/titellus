@@ -18,7 +18,9 @@ endif
 # GCC knows this one from version 14 on.
 STRICT += $(shell $(CC) -Werror -Wmissing-variable-declarations -E -x c /dev/null >/dev/null 2>&1 && \
                   echo -Wmissing-variable-declarations)
-FLAGS = $(STRICT) $(CFLAGS) $(WERROR) -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
+# Compilers that join a product and a sum round once and not twice, and the files would depend on that.
+SAME_SUMS = -ffp-contract=off
+FLAGS = $(STRICT) $(CFLAGS) $(WERROR) $(SAME_SUMS) -Iinclude -Isrc -fvisibility=hidden -pthread -MMD -MP
 
 SOURCES = $(wildcard src/*.c)
 OBJECTS = $(SOURCES:src/%.c=$(OUT)/src/%.o)
