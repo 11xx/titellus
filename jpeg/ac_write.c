@@ -13,7 +13,10 @@ enum {
     SAMPLES = 1 << 14, /* blocks of a channel that say in which order to write its coefficients */
     FEW_BLOCKS = 512, /* that are not worth an order of their own */
     ORDER_CONTEXTS = 8,
-    LOW_CLASSES = 4,
+    LOW_CLASSES = 8, /* of luma, and half as many for each other channel */
+    SMALL_CLASSES = 4, /* the same for a small picture */
+    SMALL_PICTURE = 16384, /* blocks */
+    TINY_PICTURE = 1024,
 };
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -141,7 +144,7 @@ static void choose_contexts(tij_ac *ac) {
     for (size_t i = 0; i < blocks; ++i) {
         counts[(uint32_t)(luma->blocks[i * TIJ_COEFFICIENTS] + RANGE / 2) & (RANGE - 1U)] += 1U;
     }
-    const uint32_t classes = (blocks < 1024U) ? 1U : LOW_CLASSES;
+    const uint32_t classes = (blocks < TINY_PICTURE) ? 1U : (blocks < SMALL_PICTURE) ? SMALL_CLASSES : LOW_CLASSES;
     size_t below = 0;
     uint32_t found = 0;
     for (uint32_t v = 0; v < RANGE && found + 1U < classes; ++v) {
@@ -152,11 +155,12 @@ static void choose_contexts(tij_ac *ac) {
     }
     b->threshold_count[1] = found;
     b->low_contexts = found + 1U;
-    b->count = b->low_contexts + 2U;
+    const uint32_t each = (b->low_contexts + 1U) / 2U; /* contexts of a channel beside luma */
+    b->count = b->low_contexts + 2U * each;
     for (uint32_t i = 0; i < b->low_contexts; ++i) {
         b->of[1][i] = (uint8_t)i;
-        b->of[0][i] = (uint8_t)b->low_contexts;
-        b->of[2][i] = (uint8_t)(b->low_contexts + 1U);
+        b->of[0][i] = (uint8_t)(b->low_contexts + i / 2U);
+        b->of[2][i] = (uint8_t)(b->low_contexts + each + i / 2U);
     }
 }
 
