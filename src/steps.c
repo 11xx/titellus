@@ -156,20 +156,31 @@ static void write_row(group_writer *w, uint32_t y) {
     }
 }
 
+/* The first step from here on that lies at this column or behind it. */
+static const tit_step *step_from(const tit_step *at, const tit_step *end, uint32_t x) {
+    enum { FEW = 32 }; /* steps that take as long one by one */
+    while (end - at > FEW) {
+        const tit_step *middle = at + (end - at) / 2;
+        if (middle->x < x) {
+            at = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    while (at < end && at->x < x) {
+        at += 1;
+    }
+    return at;
+}
+
 static void find_rows(group_writer *w) {
     for (uint32_t y = 0; y < w->height; ++y) {
         const tit_step_rows *from = &w->s->bands[(w->y0 + y) / w->s->band_rows];
         const uint32_t row = (w->y0 + y) % w->s->band_rows;
         const tit_step *at = from->steps + ((row > 0U) ? from->ends[row - 1U] : 0U);
         const tit_step *end = from->steps + from->ends[row];
-        while (at + 1 < end && at[1].x <= w->x0) {
-            at += 1;
-        }
-        const tit_step *last = at + 1;
-        while (last < end && last->x < w->x0 + w->width) {
-            last += 1;
-        }
-        w->rows[y] = (row_view){.at = at, .end = last};
+        at = step_from(at + 1, end, w->x0 + 1U) - 1; /* the row begins with one */
+        w->rows[y] = (row_view){.at = at, .end = step_from(at + 1, end, w->x0 + w->width)};
     }
 }
 
