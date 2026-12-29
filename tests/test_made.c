@@ -7,6 +7,7 @@
 enum {
     FILES = 400,
     PHOTOS = 100,
+    STEEPEST = 8,
     RECTANGLES = 6,
 };
 
@@ -108,6 +109,11 @@ int main(int count, char **values) {
     for (uint64_t seed = first; seed < first + photos; ++seed) {
         made_file f;
         made_photo_open(seed, &f);
+        check_file(seed, &f);
+    }
+    for (uint64_t seed = first; seed < first + STEEPEST; ++seed) {
+        made_file f;
+        made_steepest_open(seed, &f);
         check_file(seed, &f);
     }
     return 0;

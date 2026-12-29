@@ -15,6 +15,8 @@ typedef enum make_tree_style {
     MAKE_TREE_PHOTO,
     MAKE_TREE_RUNS, /* as for numbers, with leaves that predict alike, and copies of the last number alone */
     MAKE_TREE_LEVELS, /* the gradient alone, in codes that follow from how steep its surroundings are */
+    MAKE_TREE_SLOPES, /* the same from three slopes, some with limits that none reaches, and with the wide mean too */
+    MAKE_TREE_STEEPEST, /* first of all asks for the largest number that a file can name, then goes on by slopes */
 } make_tree_style;
 
 typedef struct make_tree {

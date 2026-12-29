@@ -659,12 +659,12 @@ void make_put_tree(maker *m, tit_bits *w, make_stream *const *streams, uint32_t 
     for (uint32_t i = 0; i < count; ++i) {
         lists[i] = &streams[i]->numbers;
     }
+    const bool is_photo = style == MAKE_TREE_PHOTO || style == MAKE_TREE_SLOPES || style == MAKE_TREE_STEEPEST;
     const make_rules rules = {
         .twins = tree.twins,
-        .suits_lanes =
-            style == MAKE_TREE_PHOTO || style == MAKE_TREE_RUNS || (style == MAKE_TREE_NUMBERS && !make_chance(m, 4U)),
+        .suits_lanes = is_photo || style == MAKE_TREE_RUNS || (style == MAKE_TREE_NUMBERS && !make_chance(m, 4U)),
         .low_bits = (style == MAKE_TREE_NUMBERS) ? make_pick(m, 2U) : 0U,
-        .has_no_copies = style == MAKE_TREE_PHOTO,
+        .has_no_copies = is_photo,
         .repeats_last = style == MAKE_TREE_RUNS,
         .suits_levels = style == MAKE_TREE_LEVELS,
     };

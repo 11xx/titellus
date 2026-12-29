@@ -8,6 +8,7 @@ enum {
     NO_LEAF = MAKE_NODES,
     FIRST_GROUP_STREAM = 21,
     PHOTO_QUESTIONS = 4,
+    RIGHT_LIMITS = 2, /* as many as vectors know */
 };
 
 /*
@@ -33,6 +34,7 @@ typedef struct idea_tree {
     uint32_t leaves;
     uint32_t photo_question; /* that a photograph's tree asks again and again, or PHOTO_QUESTIONS */
     bool is_light; /* a photograph's tree without the weighted guess */
+    int32_t right_limits[RIGHT_LIMITS]; /* of slopes to the right */
 } idea_tree;
 
 /* What stands at a node that waits for its place: an idea, and how much of its question has been asked. */
@@ -46,6 +48,8 @@ static idea pick_leaf(maker *m, make_tree_style style, uint8_t only, uint32_t nu
     idea leaf = {.property = TIT_READ_LEAF, .leaf = number};
     if (style == MAKE_TREE_LEVELS) {
         leaf.predictor = TIT_PREDICT_GRADIENT;
+    } else if (style == MAKE_TREE_SLOPES || style == MAKE_TREE_STEEPEST) {
+        leaf.predictor = (style == MAKE_TREE_SLOPES && make_chance(m, 2U)) ? TIT_PREDICT_GRADIENT : TIT_PREDICT_WIDE;
     } else if (style == MAKE_TREE_PHOTO) {
         leaf.predictor = make_chance(m, 3U) ? TIT_PREDICT_GRADIENT : TIT_PREDICT_WEIGHTED;
     } else {
@@ -68,12 +72,31 @@ static idea pick_level(maker *m) {
                   .limit = (int32_t)make_pick(m, make_chance(m, 40U) ? 60U : 15U)};
 }
 
+/* The larger of two slopes, or the one to the right. */
+static idea pick_slope(maker *m, const idea_tree *t) {
+    static const int32_t odd[5] = {INT32_MAX, INT32_MAX - 1, 1 << 21, (1 << 21) - 1, 1 << 20};
+    if (make_chance(m, 6U)) {
+        return (idea){
+            .property = TIT_CHANNEL, .second = TIT_READ_LEAF, .is_one_sided = true, .limit = (int32_t)make_pick(m, 3U)};
+    }
+    idea q = {.property = TIT_LEFT_SLOPE, .second = TIT_UP_SLOPE, .limit = (int32_t)make_pick(m, 40U)};
+    if (make_chance(m, 3U)) {
+        q = (idea){
+            .property = TIT_RIGHT_SLOPE, .second = TIT_READ_LEAF, .limit = t->right_limits[make_pick(m, RIGHT_LIMITS)]};
+    }
+    q.limit = make_chance(m, 30U) ? odd[make_pick(m, 5U)] : q.limit;
+    return q;
+}
+
 static idea pick_question(maker *m, make_tree_style style, const idea_tree *t) {
     static const int16_t alike[8] = {TIT_LEFT_SLOPE, TIT_UP_SLOPE, TIT_RIGHT_SLOPE, TIT_LEFT,
                                      TIT_LEFT,       TIT_LEFT,     TIT_UP,          TIT_ROW};
     idea q = {.second = TIT_READ_LEAF};
     if (style == MAKE_TREE_LEVELS) {
         return pick_level(m);
+    }
+    if (style == MAKE_TREE_SLOPES || style == MAKE_TREE_STEEPEST) {
+        return pick_slope(m, t);
     }
     if (style == MAKE_TREE_NUMBERS && make_chance(m, 6U)) { /* the groups of small frames begin with this stream */
         return (idea){.property = TIT_STREAM,
@@ -135,6 +158,13 @@ static uint32_t add_columns(maker *m, idea_tree *t, uint32_t depth) {
 static uint32_t add_idea(maker *m, idea_tree *t, make_tree_style style, uint8_t only, uint32_t depth) {
     const uint32_t at = t->count++;
     const bool asks_one = style == MAKE_TREE_PHOTO && t->photo_question < PHOTO_QUESTIONS;
+    if (depth == 0U && style == MAKE_TREE_STEEPEST) {
+        idea q = {.property = TIT_LEFT_SLOPE, .second = TIT_UP_SLOPE, .limit = INT32_MAX};
+        q.far = add_idea(m, t, style, only, DEEPEST);
+        q.near = add_idea(m, t, style, only, 1U);
+        t->items[at] = q;
+        return at;
+    }
     if (depth == DEEPEST || t->count + 2U > MOST_IDEAS - depth || make_chance(m, asks_one ? 12U : 4U)) {
         t->items[at] = pick_leaf(m, style, only, t->leaves++);
         if (t->is_light && !make_chance(m, 60U)) { /* the few others are more than lanes can do */
@@ -167,7 +197,7 @@ static void find_range(const make_tree *t, uint32_t node, int16_t property, int6
             continue;
         }
         if (above->next == i) {
-            *least = (above->value + 1 > *least) ? (int64_t)above->value + 1 : *least;
+            *least = ((int64_t)above->value + 1 > *least) ? (int64_t)above->value + 1 : *least;
         } else {
             *most = (above->value < *most) ? above->value : *most;
         }
@@ -229,6 +259,9 @@ bool make_writer_tree(maker *m, make_tree_style style, make_tree *t) {
     ideas->is_light = style == MAKE_TREE_PHOTO && make_chance(m, 3U);
     if (style == MAKE_TREE_PHOTO && make_chance(m, 3U)) {
         ideas->photo_question = PHOTO_QUESTIONS - 1U - make_pick(m, 2U);
+    }
+    for (uint32_t i = 0; i < RIGHT_LIMITS && style >= MAKE_TREE_SLOPES; ++i) {
+        ideas->right_limits[i] = (int32_t)make_pick(m, 20U);
     }
     (void)add_idea(m, ideas, style, only[has_runs ? 1U + make_pick(m, 2U) : make_pick(m, 3U)], 0U);
     for (uint32_t i = 0; i < MOST_IDEAS; ++i) {
