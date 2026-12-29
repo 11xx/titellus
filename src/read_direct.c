@@ -168,6 +168,7 @@ typedef struct mix {
     ptrdiff_t to_stride;
     uint32_t count; /* bytes of a row */
     uint32_t room; /* bytes of a row that may be written, if that leaves those behind count as they are */
+    uint32_t source_room; /* bytes of a row that may be read; another thread may be writing those behind them */
     uint32_t height;
     uint32_t pixel_bytes;
     uint8_t mode; /* of the colours */
@@ -213,15 +214,19 @@ TIT_AVX2 static inline __m256i mix_bytes(__m256i old, __m256i low, __m256i high,
 }
 
 /* wanted tells which bytes of a pixel of 4 change. */
-TIT_AVX2 static inline __attribute__((always_inline)) bool put_mix_with(const mix *m, uint32_t wanted, bool adds) {
+TIT_AVX2 static inline __attribute__((always_inline)) bool put_mix_with(const mix *patch, uint32_t wanted, bool adds) {
     enum { STEP = 32 };
     static const uint8_t ends[2 * STEP] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
                                            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
                                            255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    const mix copy_of_patch = *patch; /* so that nothing is loaded again after each byte that is written */
+    const mix *m = &copy_of_patch;
     const uint32_t whole = m->count - m->count % STEP;
     const __m256i all = _mm256_set1_epi32((int32_t)wanted);
     const __m256i end =
         _mm256_and_si256(all, _mm256_loadu_si256((const __m256i *)(const void *)(ends + STEP - m->count % STEP)));
+    const bool is_source_near = whole + STEP > m->source_room;
+    const bool is_near = whole + STEP > m->room; /* to the end of what may be written */
     __m256i outside = _mm256_setzero_si256();
     for (uint32_t y = 0; y < m->height; ++y) {
         const uint8_t *low = m->low + (size_t)2U * y * m->high;
@@ -237,16 +242,23 @@ TIT_AVX2 static inline __attribute__((always_inline)) bool put_mix_with(const mi
         if (whole == m->count) {
             continue;
         }
+        const uint8_t *last_low = low + whole;
+        const uint8_t *last_high = high + whole;
+        uint8_t last[2][STEP];
+        if (is_source_near) {
+            memset(last, 0, sizeof last);
+            last_low = memcpy(last[0], last_low, m->count - whole);
+            last_high = memcpy(last[1], last_high, m->count - whole);
+        }
         uint8_t copy[STEP] = {0};
-        const bool is_near = whole + STEP > m->room; /* to the end of what may be written */
         uint8_t *place = is_near ? copy : to + whole;
         if (is_near) {
             memcpy(copy, to + whole, m->count - whole);
         }
         const __m256i old = _mm256_loadu_si256((const __m256i *)(const void *)place);
         const __m256i new =
-            mix_bytes(old, _mm256_loadu_si256((const __m256i *)(const void *)(low + whole)),
-                      _mm256_loadu_si256((const __m256i *)(const void *)(high + whole)), end, adds, &outside);
+            mix_bytes(old, _mm256_loadu_si256((const __m256i *)(const void *)last_low),
+                      _mm256_loadu_si256((const __m256i *)(const void *)last_high), end, adds, &outside);
         _mm256_storeu_si256((__m256i *)(void *)place, new);
         if (is_near) {
             memcpy(to + whole, copy, m->count - whole);
@@ -263,6 +275,12 @@ TIT_AVX2 static bool replace_mix_avx2(const mix *m, uint32_t wanted) {
     return put_mix_with(m, wanted, false);
 }
 #endif
+
+/* The first column behind the group that a column is in. */
+static uint32_t end_of_group(const tit_frame_header *f, uint32_t column) {
+    const uint32_t end = (column / f->group_dim + 1U) * f->group_dim;
+    return (end < f->width) ? end : f->width;
+}
 
 bool tit_direct_put_patch(const tit_direct *d, const tit_patch *patch, tit_area area, uint8_t *origin) {
     const tit_patches *p = &d->frame->patches;
@@ -288,6 +306,7 @@ bool tit_direct_put_patch(const tit_direct *d, const tit_patch *patch, tit_area 
         .to_stride = d->output->step_y,
         .count = a.width * bytes,
         .room = (area.left + area.width - a.left) * bytes,
+        .source_room = (end_of_group(&source->header, left + a.width - 1U) - left) * bytes,
         .height = a.height,
         .pixel_bytes = bytes,
         .mode = blends[0].mode,
