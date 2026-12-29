@@ -72,24 +72,31 @@ static uint32_t strip_width(const tit_move_finder *f, uint32_t strip) {
     return (left < TIT_STRIP) ? left : TIT_STRIP;
 }
 
+/* Four sums side by side, which a processor can work on at once. */
 static uint64_t hash_pixels(const uint32_t *pixels, uint32_t count) {
-    uint64_t a = UINT64_C(0x9E3779B97F4A7C15);
-    uint64_t b = UINT64_C(0xC2B2AE3D27D4EB4F);
+    enum { SUMS = 4, AT_ONCE = 8 };
+    static const uint64_t factors[SUMS] = {UINT64_C(0xD6E8FEB86659FD93), UINT64_C(0xA0761D6478BD642F),
+                                           UINT64_C(0xE7037ED1A0B428DB), UINT64_C(0x8EBC6AF09C88C6E3)};
+    uint64_t sums[SUMS] = {1U, 2U, 3U, 4U};
     uint32_t i = 0;
-    for (; i + 4U <= count; i += 4U) {
-        uint64_t pair[2];
-        memcpy(pair, pixels + i, sizeof pair);
-        a = (a ^ pair[0]) * UINT64_C(0xD6E8FEB86659FD93);
-        b = (b ^ pair[1]) * UINT64_C(0xA0761D6478BD642F);
-        a ^= a >> 32U;
-        b ^= b >> 29U;
+    for (; i + AT_ONCE <= count; i += AT_ONCE) {
+        uint64_t words[SUMS];
+        memcpy(words, pixels + i, sizeof words);
+        for (uint32_t k = 0; k < SUMS; ++k) {
+            sums[k] = (sums[k] ^ words[k]) * factors[k];
+            sums[k] ^= sums[k] >> 32U;
+        }
     }
     for (; i < count; ++i) {
-        a = (a ^ pixels[i]) * UINT64_C(0xD6E8FEB86659FD93);
-        a ^= a >> 32U;
+        sums[0] = (sums[0] ^ pixels[i]) * factors[0];
+        sums[0] ^= sums[0] >> 32U;
     }
-    a = (a ^ (b << 23U | b >> 41U)) * UINT64_C(0x9E3779B97F4A7C15);
-    return a ^ a >> 32U;
+    uint64_t h = 0;
+    for (uint32_t k = 0; k < SUMS; ++k) {
+        h = (h ^ sums[k]) * factors[k];
+        h ^= h >> 32U;
+    }
+    return h;
 }
 
 tit_move_finder *tit_move_finder_open(uint32_t width, uint32_t height) {
@@ -416,10 +423,38 @@ typedef struct grower {
     uint32_t active;
 } grower;
 
+/* Adds strips of some rows to a stretch that is near, or as a new one. */
+static void add_gap(tit_move_finder *f, tit_move strips) {
+    tit_gaps *g = &f->gaps;
+    const uint32_t left = strips.x * TIT_STRIP;
+    const uint32_t end = strips.x + strips.width;
+    const uint32_t right = (end == f->strips) ? f->width : end * TIT_STRIP;
+    const uint32_t bottom = strips.y + strips.height;
+    g->area += (uint64_t)(right - left) * strips.height;
+    uint32_t i = 0;
+    while (i < g->count &&
+           (strips.y > g->items[i].top + g->items[i].height + NEAR_ROWS || g->items[i].top > bottom + NEAR_ROWS)) {
+        i += 1U;
+    }
+    if (i == g->count && g->count < TIT_MOST_GAPS) {
+        g->items[g->count++] =
+            (titellus_rectangle){.left = left, .top = strips.y, .width = right - left, .height = strips.height};
+        return;
+    }
+    titellus_rectangle *r = &g->items[(i < g->count) ? i : g->count - 1U];
+    const uint32_t r_right = (r->left + r->width > right) ? r->left + r->width : right;
+    const uint32_t r_bottom = (r->top + r->height > bottom) ? r->top + r->height : bottom;
+    r->left = (left < r->left) ? left : r->left;
+    r->top = (strips.y < r->top) ? strips.y : r->top;
+    r->width = r_right - r->left;
+    r->height = r_bottom - r->top;
+}
+
 static bool close_move(grower *w, const growing *g) {
     tit_move move;
     if ((uint64_t)g->move.width * g->move.height * TIT_STRIP < LEAST_AREA || w->moves->count == MOST_MOVES ||
         !settle(w->finder, g, &move)) {
+        add_gap(w->finder, g->move);
         return true;
     }
     tit_move *items = tit_grow(w->moves->items, &w->moves->capacity, w->moves->count + 1U, sizeof *items);
@@ -438,22 +473,6 @@ static uint32_t run_of_moved(const tit_move_finder *f, uint32_t y, uint32_t s, t
         end += 1U;
     }
     return end - s;
-}
-
-static void add_gap(tit_move_finder *f, uint32_t y, uint32_t s) {
-    tit_gaps *g = &f->gaps;
-    const uint32_t left = s * TIT_STRIP;
-    const uint32_t right = left + strip_width(f, s);
-    g->area += right - left;
-    titellus_rectangle *last = (g->count > 0U) ? &g->items[g->count - 1U] : NULL;
-    if (last == NULL || (y > last->top + last->height + NEAR_ROWS && g->count < TIT_MOST_GAPS)) {
-        g->items[g->count++] = (titellus_rectangle){.left = left, .top = y, .width = right - left, .height = 1U};
-        return;
-    }
-    const uint32_t end = (last->left + last->width > right) ? last->left + last->width : right;
-    last->left = (left < last->left) ? left : last->left;
-    last->width = end - last->left;
-    last->height = y + 1U - last->top;
 }
 
 /* Lets rectangles go on through a row where all of it has moved as they have, and starts new ones elsewhere. */
@@ -487,7 +506,7 @@ static bool grow_row(grower *w, uint32_t y, const tit_shift *shifts, uint32_t co
             s += best.move.width;
         } else {
             if (f->covered[s] == 0U) {
-                add_gap(f, y, s);
+                add_gap(f, (tit_move){.x = s, .y = y, .width = 1U, .height = 1U});
             }
             s += 1U;
         }
@@ -528,35 +547,73 @@ const tit_gaps *tit_move_gaps(const tit_move_finder *f) {
     return &f->gaps;
 }
 
-static void fill(uint32_t *pixels, uint32_t width, const tit_moves *moves, uint32_t colour) {
-    for (uint32_t i = 0; i < moves->count; ++i) {
-        const tit_move *m = &moves->items[i];
-        for (uint32_t y = m->y; y < m->y + m->height; ++y) {
-            uint32_t *row = pixels + (size_t)y * width + m->x;
-            for (uint32_t x = 0; x < m->width; ++x) {
-                row[x] = colour;
-            }
+/* Gives the pixels of a move, as far as they lie in a box, one colour. */
+static void fill_move(uint32_t *pixels, uint32_t width, titellus_rectangle box, tit_move m, uint32_t colour) {
+    const uint32_t left = (m.x > box.left) ? m.x : box.left;
+    const uint32_t top = (m.y > box.top) ? m.y : box.top;
+    const uint32_t right = (m.x + m.width < box.left + box.width) ? m.x + m.width : box.left + box.width;
+    const uint32_t bottom = (m.y + m.height < box.top + box.height) ? m.y + m.height : box.top + box.height;
+    for (uint32_t y = top; y < bottom; ++y) {
+        uint32_t *row = pixels + (size_t)y * width;
+        for (uint32_t x = left; x < right; ++x) {
+            row[x] = colour;
         }
     }
 }
 
-void tit_mask_moves(const uint32_t *now, uint32_t width, titellus_rectangle part, const tit_moves *moves,
-                    uint32_t *masked) {
-    for (uint32_t y = part.top; y < part.top + part.height; ++y) {
-        const size_t at = (size_t)y * width + part.left;
-        memcpy(masked + at, now + at, part.width * sizeof *now);
+static void fill(uint32_t *pixels, uint32_t width, titellus_rectangle box, const tit_moves *moves, uint32_t colour) {
+    for (uint32_t i = 0; i < moves->count; ++i) {
+        fill_move(pixels, width, box, moves->items[i], colour);
     }
-    fill(masked, width, moves, 0U); /* no pixel is 0, since the fourth byte is 255 */
-    uint32_t common = 0xFF000000U; /* leads a count of all that are left, if one colour has the majority */
+}
+
+static void fill_box(uint32_t *pixels, uint32_t width, titellus_rectangle box, uint32_t colour) {
+    fill_move(pixels, width, box, (tit_move){.x = box.left, .y = box.top, .width = box.width, .height = box.height},
+              colour);
+}
+
+void tit_mask_moves(const uint32_t *now, uint32_t width, uint32_t height, const tit_gaps *gaps, const tit_moves *moves,
+                    tit_masked *masked) {
+    uint32_t *to = masked->pixels;
+    uint32_t common = masked->colour; /* leads a count of all that are left, if one colour has the majority */
     uint32_t lead = 0;
-    for (uint32_t y = part.top; y < part.top + part.height; ++y) {
-        const uint32_t *row = masked + (size_t)y * width + part.left;
-        for (uint32_t x = y % SAMPLE_STEP; x < part.width; x += SAMPLE_STEP) {
-            if (row[x] != 0U) {
-                common = (lead == 0U) ? row[x] : common;
-                lead = (row[x] == common) ? lead + 1U : lead - 1U;
+    for (uint32_t i = 0; masked->is_flat && i < masked->gaps.count; ++i) {
+        fill_box(to, width, masked->gaps.items[i], masked->colour);
+    }
+    for (uint32_t i = 0; i < gaps->count; ++i) {
+        const titellus_rectangle r = gaps->items[i];
+        for (uint32_t y = r.top; y < r.top + r.height; ++y) {
+            const size_t at = (size_t)y * width + r.left;
+            memcpy(to + at, now + at, r.width * sizeof *now);
+        }
+        fill(to, width, r, moves, 0U); /* no pixel is 0, since the fourth byte is 255 */
+        for (uint32_t y = r.top; y < r.top + r.height; ++y) {
+            const uint32_t *row = to + (size_t)y * width + r.left;
+            for (uint32_t x = y % SAMPLE_STEP; x < r.width; x += SAMPLE_STEP) {
+                if (row[x] != 0U) {
+                    common = (lead == 0U) ? row[x] : common;
+                    lead = (row[x] == common) ? lead + 1U : lead - 1U;
+                }
             }
         }
     }
-    fill(masked, width, moves, common);
+    if (masked->is_flat && common == masked->colour) {
+        for (uint32_t i = 0; i < gaps->count; ++i) {
+            fill(to, width, gaps->items[i], moves, common);
+        }
+    } else {
+        const titellus_rectangle all = {.width = width, .height = height};
+        fill_box(to, width, all, common);
+        for (uint32_t i = 0; i < gaps->count; ++i) {
+            const titellus_rectangle r = gaps->items[i];
+            for (uint32_t y = r.top; y < r.top + r.height; ++y) {
+                const size_t at = (size_t)y * width + r.left;
+                memcpy(to + at, now + at, r.width * sizeof *now);
+            }
+            fill(to, width, r, moves, common);
+        }
+    }
+    masked->is_flat = true;
+    masked->colour = common;
+    masked->gaps = *gaps;
 }

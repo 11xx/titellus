@@ -50,6 +50,28 @@ Reading asks for the size first and then fills memory of the caller:
 
 [`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle inside a page of any length for about the cost of that rectangle.
 
+## Record a screen
+
+What a screen shows over time can be kept without loss too, as a JPEG XL animation. Each frame is given whole, and the library finds out what is new: text that scrolls is moved, words that stand somewhere else already are copied, and only the rest is written.
+
+    #include <titellus-recording.h>
+
+    titellus_recording screen = {
+        .width = width, .height = height, .layout = TITELLUS_BGRX, .ticks_per_second = 60,
+    };
+    titellus_recorder *recorder;
+    if (titellus_recorder_open(&screen, NULL, &sink, &recorder) == TITELLUS_OK) {
+        while (capture(pixels) && titellus_recorder_add(recorder, pixels, stride, 1) == TITELLUS_OK) {
+        }
+        report(titellus_recorder_finish(recorder));
+        titellus_recorder_close(recorder);
+    }
+
+A player gives the frames back one by one, tells which rectangle has changed, and goes to any time. [`include/titellus-recording.h`](include/titellus-recording.h) has both. The tool does the same with folders of PNG files:
+
+    titellus record -f 60 frames recording.jxl
+    titellus play recording.jxl frames
+
 ## Give a picture to other programs
 
 Not every program opens JPEG XL yet. `libtitellus-convert`, a small library beside this one, gives a file to them as PNG, for example when it is dragged, copied or uploaded:
@@ -84,9 +106,10 @@ Of the 85 other entries (programs at each of their levels and numbers of threads
 ## What it does not do
 
 - It writes 8 to 16 bits a channel, RGB or grey, with or without alpha. It is always lossless, and has no levels to choose from.
-- It reads its own files and still lossless pictures of other writers with 1, 2, 4 or 8 to 16 bits a channel. Everything else, such as lossy files, floating-point samples and animations, is refused with a status that says so.
+- It reads its own files and still lossless pictures of other writers with 1, 2, 4 or 8 to 16 bits a channel. Everything else, such as lossy files and floating-point samples, is refused with a status that says so.
 - It converts no colours. A file says what its colours are, by the numbers that a PNG has in its chunk `cICP` or with an ICC profile, and `titellus_read_info` tells a program what it has to convert.
 - It is made to be fast with colours of 8 bits. Deep and grey pictures take several times as long to write and to read.
+- Recordings are opaque, in sRGB and with 8 bits a channel. The player also plays other lossless animations of 8 bits, as long as their frames replace what they cover and are not blended with it.
 
 ## Tests and measurements
 

@@ -46,13 +46,6 @@ void tit_move_finder_advance(tit_move_finder *finder);
 /* Replaces moves. False when memory runs out. */
 bool tit_find_moves(tit_move_finder *finder, const uint32_t *now, const uint32_t *before, tit_moves *moves);
 
-/*
- * Copies the pixels in a part of the picture that no move covers, and gives all others there one colour that is common
- * among these.
- */
-void tit_mask_moves(const uint32_t *now, uint32_t width, titellus_rectangle part, const tit_moves *moves,
-                    uint32_t *masked);
-
 /* The pixels that no move covers, about, and stretches of rows that hold them all. */
 enum {
     TIT_MOST_GAPS = 16,
@@ -64,5 +57,20 @@ typedef struct tit_gaps {
 } tit_gaps;
 
 const tit_gaps *tit_move_gaps(const tit_move_finder *finder);
+
+/* A picture that has one colour but for its gaps. */
+typedef struct tit_masked {
+    uint32_t *pixels;
+    bool is_flat; /* false before its first use */
+    uint32_t colour;
+    tit_gaps gaps;
+} tit_masked;
+
+/*
+ * Copies the pixels in the gaps that no move covers, and gives all others one colour that is common among these. What
+ * the picture held before saves most of the work.
+ */
+void tit_mask_moves(const uint32_t *now, uint32_t width, uint32_t height, const tit_gaps *gaps, const tit_moves *moves,
+                    tit_masked *masked);
 
 #endif

@@ -12,9 +12,10 @@ void tit_copy_frame(const tit_view *view, uint32_t *to) {
     for (uint32_t y = 0; y < view->height; ++y, to += view->width) {
         const uint8_t *from = view->pixels + y * view->stride;
         if (view->bytes == 4U) {
-            memcpy(to, from, (size_t)view->width * sizeof *to);
             for (uint32_t x = 0; x < view->width; ++x) {
-                to[x] |= 0xFF000000U;
+                uint32_t pixel;
+                memcpy(&pixel, from + (size_t)x * sizeof pixel, sizeof pixel);
+                to[x] = pixel | 0xFF000000U;
             }
             continue;
         }

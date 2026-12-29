@@ -36,7 +36,7 @@ titellus_status titellus_recorder_open(const titellus_recording *recording, cons
 
 /*
  * Adds what the screen shows for so many ticks, at least one. The library finds out what has changed; a frame without
- * change makes the one before last longer. After any failure the recorder can only be closed.
+ * change makes the one before last longer. After any failure but a wrong argument, the recorder can only be closed.
  */
 titellus_status titellus_recorder_add(titellus_recorder *recorder, const uint8_t *pixels, size_t stride,
                                       uint32_t ticks);
