@@ -51,8 +51,8 @@ TIT_AVX2 static bool same_box_avx2(const uint32_t *a, uint32_t stride_a, const u
 #endif
 
 /* Whether two boxes of cells of words are alike. */
-static bool same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
-                     uint32_t height) {
+bool tit_same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
+                  uint32_t height) {
 #if TIT_X86
     if (width > 0U && tit_cpu_has_avx2()) {
         return same_box_avx2(a, stride_a, b, stride_b, width, height);
@@ -133,8 +133,8 @@ static void check_batch(void *context, uint32_t worker, uint32_t index) {
         const tit_word *a = &words->words[g->word];
         const tit_word *b = &words->words[e->word];
         if (g->width != e->width || g->height != e->height ||
-            !same_box(words->cells + a->cells + (size_t)g->top * a->width + g->x, a->width,
-                      words->cells + b->cells + (size_t)e->top * b->width + e->x, b->width, g->width, g->height)) {
+            !tit_same_box(words->cells + a->cells + (size_t)g->top * a->width + g->x, a->width,
+                          words->cells + b->cells + (size_t)e->top * b->width + e->x, b->width, g->width, g->height)) {
             d->entry_of[i] = TIT_NONE;
             atomic_store(&d->has_lies, true);
         }
@@ -301,8 +301,8 @@ bool tit_same_part(const tit_words *words, const tit_word *w, uint32_t x, const 
     tit_find_column_rows(words->columns + w->columns + x, length, &top_a, &end_a);
     tit_find_column_rows(from->columns, length, &top_b, &end_b);
     return end_a - top_a == end_b - top_b &&
-           same_box(words->cells + w->cells + (size_t)top_a * w->width + x, w->width,
-                    from->cells + (size_t)top_b * from->stride, from->stride, length, end_a - top_a);
+           tit_same_box(words->cells + w->cells + (size_t)top_a * w->width + x, w->width,
+                        from->cells + (size_t)top_b * from->stride, from->stride, length, end_a - top_a);
 }
 
 void tit_offer(tit_step_back *step, uint32_t cost, uint32_t from, uint32_t source) {

@@ -14,7 +14,7 @@ enum {
     TIT_MIN_GROUP_DIM = 128,
     TIT_MAX_GROUP_DIM = 1024,
     TIT_MAX_SECTIONS = 65536, /* libjxl opens no frame with more */
-    TIT_ALPHA_SLOT = 3, /* the one that no sheet is kept in */
+    TIT_ALPHA_SLOT = 3, /* the one that no sheet is kept in, but the alpha of a page, or a picture that goes on */
 };
 
 typedef enum tit_frame_kind {
@@ -58,6 +58,9 @@ typedef struct tit_frame {
     bool has_alpha;
     bool is_grey;
     bool has_patches; /* the shared section begins with them */
+    bool is_part; /* of the picture, over all its width: it is put on what the frames before it have shown */
+    bool goes_on; /* another part follows, for which the picture is kept so far */
+    uint32_t top; /* of a part, in the picture */
     tit_section shared; /* unused when there is one group */
     const tit_section *groups;
     const tit_showing *showing; /* or null outside of recordings */

@@ -27,7 +27,6 @@ typedef struct alpha_band {
 
 typedef struct alpha_work {
     const tit_view *view;
-    bool has_avx2;
     alpha_band *bands;
     uint8_t places[VALUES]; /* of each value in the palette */
     _Atomic bool failed;
@@ -70,6 +69,16 @@ TIT_AVX2 static uint32_t find_steps_avx2(const uint8_t *row, uint32_t first, uin
 }
 #endif
 
+uint32_t tit_find_alpha_steps(const uint8_t *row, uint32_t width, tit_step *to) {
+    to[0] = (tit_step){.x = 0U, .colour = row[3]};
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return 1U + find_steps_avx2(row, 1U, width, to + 1);
+    }
+#endif
+    return 1U + find_steps(row, 1U, width, to + 1);
+}
+
 static void read_band(void *context, uint32_t worker, uint32_t index) {
     alpha_work *w = context;
     alpha_band *b = &w->bands[index];
@@ -87,15 +96,7 @@ static void read_band(void *context, uint32_t worker, uint32_t index) {
             break;
         }
         b->steps = steps;
-        steps[count++] = (tit_step){.x = 0U, .colour = row[3]};
-#if TIT_X86
-        if (w->has_avx2) {
-            count += find_steps_avx2(row, 1U, width, steps + count);
-            b->ends[y] = count;
-            continue;
-        }
-#endif
-        count += find_steps(row, 1U, width, steps + count);
+        count += tit_find_alpha_steps(row, width, steps + count);
         b->ends[y] = count;
     }
     if (!ok) {
@@ -143,7 +144,6 @@ bool tit_code_alpha(tit_indexed_code *code, tit_pool *pool, const tit_view *view
     int32_t palette[CHANNELS * VALUES];
     alpha_work w = {
         .view = view,
-        .has_avx2 = tit_cpu_has_avx2(),
         .bands = tit_new_zeroed(band_count, sizeof *w.bands),
     };
     tit_step_rows *rows = tit_new(band_count * sizeof *rows);

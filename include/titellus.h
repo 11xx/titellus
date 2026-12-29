@@ -106,6 +106,11 @@ typedef struct titellus_options {
     /*
      * Most bytes that reading may take beside file, pixels and threads. 0 stands for 256 MiB, 64 bytes for each pixel
      * and the size of the file. Below that one thread draws pages, so that a limit is enough every time or never.
+     *
+     * For writing it is what a long page of 8 bits may take, about, whatever its height. 0 stands for 256 MiB, or up to
+     * twice that where a page is full of maps and photographs. Each thread needs some hundred rows, and has them also
+     * where that is more. Less memory makes such a page fall into more frames, and so changes the file, which the number
+     * of threads never does. Grey pictures and those of 16 bits are held whole, whatever the limit.
      */
     size_t memory;
     bool may_round; /* deeper files can be read into samples of 8 bits, which are rounded */
@@ -115,7 +120,12 @@ typedef struct titellus_options {
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
                                size_t *size);
 
-/* The same from rows that a function gives, which are kept until the file is made, and to a sink. */
+/*
+ * The same file from rows that a function gives, and to a sink, which is always called by the calling thread. Rows are
+ * forgotten as soon as what they hold is known, but for those of pictures up to 32 Mi pixels that memory allows for, of
+ * grey pictures and of those of 16 bits, which are kept until the file is made. The sink gets a page of photographs in
+ * parts, while there are rows to come; one of text is mostly gathered to its end.
+ */
 titellus_status titellus_write_rows(const titellus_rows *rows, const titellus_options *options,
                                     const titellus_sink *sink);
 

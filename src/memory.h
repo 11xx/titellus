@@ -27,6 +27,9 @@ void tit_heap_close(tit_heap *heap);
  */
 void tit_ask_large_pages(void *memory, size_t size);
 
+/* Takes back all memory that the heap gave, and keeps it for what it gives from then on. Nobody may be using it. */
+void tit_heap_reset(tit_heap *heap);
+
 /* Readies some memory, while the other threads have something better to do. */
 void tit_heap_prepare(tit_heap *heap);
 

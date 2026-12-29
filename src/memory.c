@@ -54,6 +54,7 @@ struct tit_heap_worker {
 
 struct tit_heap {
     pthread_mutex_t lock; /* guards all of this */
+    pthread_cond_t prepared;
     uint8_t *at; /* the rest of the page that parts are taken from */
     uint8_t *end;
     uint8_t *ready; /* a page that has been touched, or null */
@@ -63,6 +64,8 @@ struct tit_heap {
     size_t left; /* bytes that may still be taken from the system */
     bool is_limited;
     uint32_t threads;
+    bool is_used; /* its memory may hold what was there before it was reset */
+    uint32_t preparing; /* threads that are touching a page */
     tit_heap_worker workers[];
 };
 
@@ -82,22 +85,62 @@ void tit_ask_large_pages(void *memory, size_t size) {
 
 static_assert(sizeof(block) <= UNIT && sizeof(reservation) <= UNIT, "headers fit in a unit");
 
-void tit_heap_close(tit_heap *heap) {
-    if (heap == NULL) {
-        return;
-    }
-    while (heap->reservations != NULL) {
-        reservation *next = heap->reservations->next;
-        free(heap->reservations);
-        heap->reservations = next;
-    }
+static void drop_watched(tit_heap *heap) {
     while (heap->watched != NULL) {
         block *next = heap->watched->next;
         free(heap->watched);
         heap->watched = next;
     }
+}
+
+/* Gives reservations back to the system, but for so many of the latest ones. */
+static void drop_reservations(tit_heap *heap, uint32_t kept) {
+    reservation **link = &heap->reservations;
+    for (; kept > 0U && *link != NULL; --kept) {
+        link = &(*link)->next;
+    }
+    while (*link != NULL) {
+        reservation *next = (*link)->next;
+        heap->left += heap->is_limited ? (*link)->size : 0U;
+        free(*link);
+        *link = next;
+    }
+}
+
+void tit_heap_close(tit_heap *heap) {
+    if (heap == NULL) {
+        return;
+    }
+    drop_reservations(heap, 0U);
+    drop_watched(heap);
+    pthread_cond_destroy(&heap->prepared);
     pthread_mutex_destroy(&heap->lock);
     free(heap);
+}
+
+static size_t first_page(const reservation *r) {
+    const size_t used = PAGE - (uintptr_t)r % PAGE; /* so that they are pages of the system too */
+    return used + ((used < UNIT) ? PAGE : 0U);
+}
+
+void tit_heap_reset(tit_heap *heap) {
+    pthread_mutex_lock(&heap->lock);
+    while (heap->preparing > 0U) { /* a page that is not to be written to later */
+        pthread_cond_wait(&heap->prepared, &heap->lock);
+    }
+    drop_watched(heap);
+    drop_reservations(heap, 1U);
+    if (heap->reservations != NULL) {
+        heap->reservations->used = first_page(heap->reservations);
+    }
+    heap->at = NULL;
+    heap->end = NULL;
+    heap->ready = NULL;
+    heap->is_used = true;
+    for (uint32_t i = 0; i < heap->threads; ++i) {
+        heap->workers[i] = (tit_heap_worker){.heap = heap};
+    }
+    pthread_mutex_unlock(&heap->lock);
 }
 
 void tit_heap_stop(tit_heap *heap) {
@@ -139,7 +182,7 @@ static uint32_t class_of(size_t *size) {
     return (whole - 2U) * STEPS + (uint32_t)((units - ((size_t)1 << whole)) / step) + STEPS - 1U;
 }
 
-/* Takes whole pages, which have never been used and are all zeros, from the reservation. The lock is held. */
+/* Takes whole pages, all zeros unless the heap has been reset, from the reservation. The lock is held. */
 static uint8_t *reserve(tit_heap *heap, size_t size) {
     size = (size + PAGE - 1U) & ~((size_t)PAGE - 1U);
     reservation *r = heap->reservations;
@@ -156,8 +199,7 @@ static uint8_t *reserve(tit_heap *heap, size_t size) {
         }
         tit_ask_large_pages(r, larger);
         r->size = larger;
-        r->used = PAGE - (uintptr_t)r % PAGE; /* so that they are pages of the system too */
-        r->used += (r->used < UNIT) ? PAGE : 0U;
+        r->used = first_page(r);
         r->next = heap->reservations;
         heap->reservations = r;
         heap->left -= heap->is_limited ? larger : 0U;
@@ -207,10 +249,13 @@ void tit_heap_prepare(tit_heap *heap) {
     pthread_mutex_lock(&heap->lock);
     const bool is_used = heap->at != NULL;
     uint8_t *page = is_used ? reserve(heap, PAGE) : NULL;
+    heap->preparing += 1U;
     pthread_mutex_unlock(&heap->lock);
     touch(page, PAGE);
     pthread_mutex_lock(&heap->lock);
     heap->ready = page;
+    heap->preparing -= 1U;
+    pthread_cond_broadcast(&heap->prepared);
     pthread_mutex_unlock(&heap->lock);
 }
 
@@ -218,6 +263,7 @@ tit_heap *tit_heap_open(uint32_t threads, size_t most) {
     tit_heap *heap = calloc(1, sizeof *heap + threads * sizeof heap->workers[0]);
     if (heap != NULL) {
         pthread_mutex_init(&heap->lock, NULL);
+        pthread_cond_init(&heap->prepared, NULL);
         heap->threads = threads;
         heap->left = most;
         heap->is_limited = most != TIT_HEAP_UNLIMITED;
@@ -333,7 +379,7 @@ void *tit_new_zeroed(size_t count, size_t size) {
     if (memory == NULL && own_heap->heap->is_limited) {
         return take_plain(NULL, count * size, true);
     }
-    if (memory != NULL && !is_new) {
+    if (memory != NULL && (!is_new || own_heap->heap->is_used)) {
         memset(memory, 0, count * size);
     }
     return memory;

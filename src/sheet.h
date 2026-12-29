@@ -17,7 +17,7 @@ enum {
 
 /*
  * Adds the frames to the file, and appends the boxes cut from them and where they go to patches. The matcher has found
- * the pieces and puts the words together from them here.
+ * the pieces and puts the words together from them here; it is null when that has been done.
  */
 bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit_words *words, tit_matches *matches,
                     tit_matcher *matcher, bool has_alpha);

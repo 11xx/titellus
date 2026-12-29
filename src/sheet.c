@@ -573,8 +573,14 @@ static bool measure_recut(const tit_matches *m, tit_sheet_kind kind, uint32_t ro
     return ok;
 }
 
-/* Cuts the pieces of the sheet for photographs where a few tall ones leave much of it empty. */
+/*
+ * Cuts the pieces of the sheet for photographs where a few tall ones leave much of it empty. Not those that a long page
+ * has gathered, whose memory is its own.
+ */
 static bool cut_tall_pieces(sheet_work *w) {
+    if (w->matcher == NULL) {
+        return true;
+    }
     sheet *s = &w->sheets[TIT_PHOTOS];
     const uint64_t now = (uint64_t)s->width * s->height;
     uint64_t area = 0;
@@ -633,7 +639,7 @@ static void do_first_job(void *context, uint32_t worker, uint32_t index) {
             ok = arrange(&w->sheets[kind]);
         }
     } else {
-        ok = tit_place_words(w->matcher, w->pool);
+        ok = w->matcher == NULL || tit_place_words(w->matcher, w->pool);
     }
     if (!ok) {
         atomic_store(&w->failed, true);

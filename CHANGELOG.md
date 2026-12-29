@@ -4,7 +4,7 @@ titellus follows the [PVP](https://pvp.haskell.org/) (`MAJOR.MINOR.PATCH`). It p
 
 ## 0.1.0
 
-- Writes 8-bit pictures, with or without alpha and with red or blue first, as lossless JPEG XL with one default setting: from memory or from a source of rows, to memory or to a sink. Words and letters that repeat are stored once, those of terminals and editors cell by cell; drawings and photographs on a page are found and written each in their own way.
+- Writes 8-bit pictures, with or without alpha and with red or blue first, as lossless JPEG XL with one default setting: from memory or from a source of rows, to memory or to a sink. Pages of any length take little memory, and are written on many threads. Words and letters that repeat are stored once, those of terminals and editors cell by cell; drawings and photographs on a page are found and written each in their own way.
 - Writes grey pictures and up to 16 bits a channel. A page with few colours takes about as many bytes as with 8 bits.
 - Keeps what colours mean: the numbers of ITU-T H.273, as for Display P3, BT.2020, PQ and HLG, an ICC profile to the byte, and whether alpha is multiplied in. Nothing is converted.
 - Reads these files and still lossless files of other writers with 1, 2, 4 or 8 to 16 bits a channel, whole or any rectangle, within a memory limit. Files that are broken, cut off or not supported give a status that says so.

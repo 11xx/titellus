@@ -200,6 +200,10 @@ void tit_pool_close(tit_pool *pool) {
     free(pool);
 }
 
+void tit_pool_reset(tit_pool *pool) {
+    tit_heap_reset(pool->heap);
+}
+
 void tit_pool_watch(tit_pool *pool, bool (*cancelled)(void *context), void *context) {
     pool->cancelled = cancelled;
     pool->cancel_context = context;

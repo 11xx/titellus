@@ -36,6 +36,9 @@ void tit_pool_want(tit_pool *pool, uint32_t threads);
 void tit_pool_widen(tit_pool *pool);
 void tit_pool_close(tit_pool *pool);
 
+/* Takes back all memory that the threads took from the pool's own heap, to give it out anew. No work may be going on. */
+void tit_pool_reset(tit_pool *pool);
+
 uint32_t tit_pool_threads(const tit_pool *pool);
 
 /*

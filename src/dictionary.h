@@ -123,6 +123,10 @@ typedef struct tit_columns_view {
     uint32_t count;
 } tit_columns_view;
 
+/* Whether boxes of the same size hold the same cells. */
+bool tit_same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
+                  uint32_t height);
+
 /* Whether the cells of a stretch of a word are those of as many columns elsewhere. */
 bool tit_same_part(const tit_words *words, const tit_word *w, uint32_t x, const tit_columns_view *from,
                    uint32_t length);

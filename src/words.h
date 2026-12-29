@@ -64,4 +64,10 @@ bool tit_find_words(tit_words *found, tit_pool *pool, tit_band *bands, uint32_t 
                     const tit_maps *maps, tit_regions *drawings);
 void tit_free_words(tit_words *found);
 
+/*
+ * Fills the columns of words from their cells and appends their glyphs, of which the list has capacity for so many.
+ * For words from the first to before the end that are taken and neither regions nor tiled.
+ */
+bool tit_index_words(tit_words *words, uint32_t first, uint32_t end, size_t *glyph_capacity);
+
 #endif

@@ -452,33 +452,52 @@ static void read_word(const search *s, uint32_t index, const tit_powers *powers)
     tit_read_columns(s->found, w, powers);
 }
 
-/* Cuts a batch of words into glyphs. */
-static void cut_words(void *context, uint32_t worker, uint32_t index) {
-    search *s = context;
-    (void)worker;
-    tit_words *found = s->found;
+/* Cuts words into glyphs, which the search finds in the picture, or without one are there with all their cells. */
+static bool index_words(const search *s, const tit_words *found, uint32_t first, uint32_t end, glyph_list *list) {
     tit_powers powers;
     tit_set_powers(&powers);
-    const uint32_t end = ((index + 1U) * WORDS_AT_ONCE < found->count) ? (index + 1U) * WORDS_AT_ONCE : found->count;
-    for (uint32_t i = index * WORDS_AT_ONCE; i < end; ++i) {
+    bool ok = true;
+    for (uint32_t i = first; ok && i < end; ++i) {
         const tit_word *w = &found->words[i];
         if (!w->taken || w->region != 0U || w->tiles != 0U) {
             continue;
         }
-        read_word(s, i, &powers);
+        if (s != NULL) {
+            read_word(s, i, &powers);
+        } else {
+            tit_read_columns(found, w, &powers);
+        }
         const tit_column *columns = found->columns + w->columns;
         uint32_t start = UINT32_MAX;
-        for (uint32_t x = 0; x <= w->width; ++x) {
+        for (uint32_t x = 0; ok && x <= w->width; ++x) {
             const bool blank = x == w->width || columns[x].end == 0U;
             if (!blank) {
                 start = (start == UINT32_MAX) ? x : start;
             } else if (start != UINT32_MAX) {
-                if (!add_glyph(&s->lists[index], (tit_glyph){.word = i, .x = start, .width = x - start}, columns)) {
-                    atomic_store(&s->failed, true);
-                }
+                ok = add_glyph(list, (tit_glyph){.word = i, .x = start, .width = x - start}, columns);
                 start = UINT32_MAX;
             }
         }
+    }
+    return ok;
+}
+
+bool tit_index_words(tit_words *words, uint32_t first, uint32_t end, size_t *glyph_capacity) {
+    glyph_list list = {.items = words->glyphs, .capacity = *glyph_capacity, .count = words->glyph_count};
+    const bool ok = index_words(NULL, words, first, end, &list);
+    words->glyphs = list.items;
+    words->glyph_count = list.count;
+    *glyph_capacity = list.capacity;
+    return ok;
+}
+
+static void cut_words(void *context, uint32_t worker, uint32_t index) {
+    search *s = context;
+    (void)worker;
+    const uint32_t first = index * WORDS_AT_ONCE;
+    const uint32_t end = (first + WORDS_AT_ONCE < s->found->count) ? first + WORDS_AT_ONCE : s->found->count;
+    if (!index_words(s, s->found, first, end, &s->lists[index])) {
+        atomic_store(&s->failed, true);
     }
 }
 

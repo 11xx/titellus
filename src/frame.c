@@ -130,6 +130,33 @@ static void put_showing(tit_bits *out, const tit_frame *f) {
     }
 }
 
+/* Where a frame lies that is shown, and what becomes of the picture below it. */
+static void put_place(tit_bits *out, const tit_frame *f) {
+    tit_put(out, f->is_part ? 1U : 0U, 1U);
+    if (f->is_part) {
+        tit_put_u32(out, &crop_field, 0U);
+        tit_put_u32(out, &crop_field, tit_pack_signed((int32_t)f->top));
+        tit_put_u32(out, &crop_field, f->width);
+        tit_put_u32(out, &crop_field, f->height);
+    }
+    for (uint32_t i = 0; i < (f->has_alpha ? 2U : 1U); ++i) {
+        if (f->kind == TIT_FRAME_ON_ALPHA) { /* colours too: readers differ about where alpha alone is added */
+            tit_put(out, 1U | TIT_ALPHA_SLOT << 2U, 4U);
+        } else {
+            tit_put(out, 0U, 2U); /* replaces what is below */
+            if (f->is_part) {
+                tit_put(out, TIT_ALPHA_SLOT, 2U); /* and leaves the rest as it is there */
+            }
+        }
+    }
+    const bool is_last = f->kind != TIT_FRAME_ALPHA && !f->goes_on;
+    tit_put(out, is_last ? 1U : 0U, 1U);
+    if (!is_last) {
+        tit_put(out, TIT_ALPHA_SLOT, 2U);
+        tit_put(out, 0U, f->is_part ? 0U : 1U); /* kept as it is shown, which a part always is */
+    }
+}
+
 static void put_fields(tit_bits *out, const tit_frame *f) {
     const bool sheet = f->kind == TIT_FRAME_SHEET;
     tit_put(out, 0U, 1U); /* not all defaults */
@@ -154,20 +181,8 @@ static void put_fields(tit_bits *out, const tit_frame *f) {
     } else if (f->showing != NULL) {
         put_showing(out, f);
     } else {
-        tit_put(out, 0U, 3U); /* one pass, no crop */
-        if (f->kind == TIT_FRAME_ON_ALPHA) { /* colours too: readers differ about where alpha alone is added */
-            tit_put(out, 1U | TIT_ALPHA_SLOT << 2U, 4U);
-            tit_put(out, 1U | TIT_ALPHA_SLOT << 2U, 4U);
-        } else {
-            tit_put(out, 0U, f->has_alpha ? 4U : 2U); /* replaces what is below */
-        }
-        if (f->kind == TIT_FRAME_ALPHA) {
-            tit_put(out, 0U, 1U); /* not the last frame */
-            tit_put(out, TIT_ALPHA_SLOT, 2U);
-            tit_put(out, 0U, 1U); /* kept as it is shown */
-        } else {
-            tit_put(out, 1U, 1U);
-        }
+        tit_put(out, 0U, 2U); /* one pass */
+        put_place(out, f);
     }
     tit_put(out, 0U, 2U); /* no name */
     tit_put(out, 0U, 4U); /* no filters */
