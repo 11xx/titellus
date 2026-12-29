@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: titellus-jpeg
+Description: Turns JPEG files into smaller JPEG XL files, and back to the same bytes
+Version: @VERSION@
+Requires: titellus = @VERSION@
+Libs: -L${libdir} -ltitellus-jpeg
+Cflags: -I${includedir}

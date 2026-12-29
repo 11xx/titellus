@@ -25,11 +25,13 @@ FLAGS = $(STRICT) $(CFLAGS) $(WERROR) $(SAME_SUMS) -Iinclude -Isrc -fvisibility=
 SOURCES = $(wildcard src/*.c)
 OBJECTS = $(SOURCES:src/%.c=$(OUT)/src/%.o)
 CONVERT_OBJECTS = $(patsubst convert/%.c,$(OUT)/convert/%.o,$(wildcard convert/*.c))
+JPEG_OBJECTS = $(patsubst jpeg/%.c,$(OUT)/jpeg/%.o,$(wildcard jpeg/*.c))
 TESTS = $(patsubst tests/%.c,$(OUT)/tests/%,$(wildcard tests/test_*.c))
 TEST_PARTS = $(patsubst tests/%.c,$(OUT)/tests/%.o,$(wildcard tests/make_*.c) tests/damage_case.c tests/draw_page.c tests/deep_page.c)
 SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-all: $(OUT)/libtitellus.a $(OUT)/titellus.pc $(OUT)/libtitellus-convert.a $(OUT)/titellus-convert.pc
+all: $(OUT)/libtitellus.a $(OUT)/titellus.pc $(OUT)/libtitellus-convert.a $(OUT)/titellus-convert.pc \
+     $(OUT)/libtitellus-jpeg.a $(OUT)/titellus-jpeg.pc
 
 # The command line tool needs libpng, which the library does not.
 tool: $(OUT)/titellus
@@ -46,6 +48,15 @@ $(OUT)/libtitellus.a: $(OBJECTS)
 $(OUT)/libtitellus-convert.a: $(CONVERT_OBJECTS)
 	rm -f $@
 	$(AR) rcs $@ $^
+
+# What turns JPEG files into JPEG XL files and back, beside the library and not part of it.
+$(OUT)/libtitellus-jpeg.a: $(JPEG_OBJECTS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(OUT)/jpeg/%.o: jpeg/%.c Makefile
+	@mkdir -p $(@D)
+	$(CC) $(FLAGS) -fPIC -c $< -o $@
 
 $(OUT)/convert/%.o: convert/%.c Makefile
 	@mkdir -p $(@D)
@@ -64,9 +75,11 @@ $(OUT)/tests/parts.a: $(TEST_PARTS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-$(OUT)/tests/%: tests/%.c $(OUT)/tests/parts.a $(OUT)/libtitellus-convert.a $(OUT)/libtitellus.a Makefile
+$(OUT)/tests/%: tests/%.c $(OUT)/tests/parts.a $(OUT)/libtitellus-convert.a $(OUT)/libtitellus-jpeg.a \
+                $(OUT)/libtitellus.a Makefile
 	@mkdir -p $(@D)
-	$(CC) $(FLAGS) $< $(OUT)/tests/parts.a $(OUT)/libtitellus-convert.a $(OUT)/libtitellus.a -lm -o $@
+	$(CC) $(FLAGS) $< $(OUT)/tests/parts.a $(OUT)/libtitellus-convert.a $(OUT)/libtitellus-jpeg.a \
+	    $(OUT)/libtitellus.a -lm -o $@
 
 PC_LIBDIR = $(patsubst $(PREFIX)/%,$${prefix}/%,$(LIBDIR))
 PC_INCLUDEDIR = $(patsubst $(PREFIX)/%,$${prefix}/%,$(INCLUDEDIR))
@@ -121,13 +134,14 @@ bench:
 	$(MAKE) -C bench graph
 
 format:
-	clang-format -i $(wildcard include/*.h src/*.[ch] convert/*.[ch] tests/*.[ch] tools/*.[ch])
+	clang-format -i $(wildcard include/*.h src/*.[ch] convert/*.[ch] jpeg/*.[ch] tests/*.[ch] tools/*.[ch])
 
 install: all
 	install -d $(DESTDIR)$(INCLUDEDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR)
-	install -m 644 include/titellus.h include/titellus-recording.h include/titellus-convert.h $(DESTDIR)$(INCLUDEDIR)/
-	install -m 644 $(OUT)/libtitellus.a $(OUT)/libtitellus-convert.a $(DESTDIR)$(LIBDIR)/
-	install -m 644 $(OUT)/titellus.pc $(OUT)/titellus-convert.pc $(DESTDIR)$(PKGCONFIGDIR)/
+	install -m 644 include/titellus.h include/titellus-recording.h include/titellus-convert.h include/titellus-jpeg.h \
+		$(DESTDIR)$(INCLUDEDIR)/
+	install -m 644 $(OUT)/libtitellus.a $(OUT)/libtitellus-convert.a $(OUT)/libtitellus-jpeg.a $(DESTDIR)$(LIBDIR)/
+	install -m 644 $(OUT)/titellus.pc $(OUT)/titellus-convert.pc $(OUT)/titellus-jpeg.pc $(DESTDIR)$(PKGCONFIGDIR)/
 
 install-tool: tool
 	install -d $(DESTDIR)$(BINDIR)
@@ -136,7 +150,7 @@ install-tool: tool
 clean:
 	rm -rf $(OUT)
 
--include $(OBJECTS:.o=.d) $(CONVERT_OBJECTS:.o=.d) $(TEST_PARTS:.o=.d) $(TESTS:=.d)
+-include $(OBJECTS:.o=.d) $(CONVERT_OBJECTS:.o=.d) $(JPEG_OBJECTS:.o=.d) $(TEST_PARTS:.o=.d) $(TESTS:=.d)
 
 # Kept, although only named by patterns.
 .SECONDARY: $(TEST_PARTS) $(TESTS)
