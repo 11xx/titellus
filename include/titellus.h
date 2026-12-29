@@ -43,6 +43,7 @@ typedef enum titellus_layout {
     TITELLUS_RGBX,
     TITELLUS_BGRA,
     TITELLUS_BGRX,
+    TITELLUS_BGR,
 } titellus_layout;
 
 typedef struct titellus_picture {

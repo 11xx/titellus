@@ -13,7 +13,7 @@ enum {
 
 /* The bytes of pixels in the order of a layout: numbers of planes, of which the fourth one is alpha. */
 static void order_planes(const tit_plane_kinds *k, const tit_output *o, int32_t *planes) {
-    const bool is_bgr = o->layout == TITELLUS_BGRA || o->layout == TITELLUS_BGRX;
+    const bool is_bgr = tit_layout_is_swapped(o->layout);
     for (int32_t i = 0; i < 3; ++i) {
         planes[i] = (k->colours == 1U) ? 0 : is_bgr ? 2 - i : i;
     }

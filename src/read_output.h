@@ -1,6 +1,7 @@
 #ifndef TIT_READ_OUTPUT_H
 #define TIT_READ_OUTPUT_H
 
+#include "layout.h"
 #include "read_frame.h"
 
 /* Where the pixels of a picture go, after turning it as its orientation says. */
@@ -15,8 +16,6 @@ typedef struct tit_output {
     int32_t alpha_scale;
     int32_t alpha; /* the plane that holds it, or TIT_NO_ALPHA */
 } tit_output;
-
-uint32_t tit_layout_bytes(titellus_layout layout);
 
 /* The size of the picture as it is shown. */
 void tit_output_size(const tit_picture_header *picture, uint32_t *width, uint32_t *height);

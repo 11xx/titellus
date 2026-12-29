@@ -23,14 +23,14 @@ static uint32_t next(uint32_t *random) {
 }
 
 static uint32_t layout_bytes(titellus_layout layout) {
-    return (layout == TITELLUS_RGB) ? 3U : 4U;
+    return (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
 }
 
 /* Compares what was read with the page. Bytes between the rows have to stay as they were. */
 static void check_pixels(const titellus_picture *page, titellus_rectangle r, titellus_layout layout,
                          const uint8_t *pixels, size_t stride) {
     const uint32_t bytes = layout_bytes(layout);
-    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX;
+    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX || layout == TITELLUS_BGR;
     const bool has_alpha = layout == TITELLUS_RGBA || layout == TITELLUS_BGRA;
     for (uint32_t y = 0; y < r.height; ++y) {
         const uint8_t *row = pixels + y * stride;

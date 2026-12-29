@@ -307,11 +307,15 @@ typedef struct source {
     uint32_t cancels_at;
 } source;
 
+static size_t bytes_of(titellus_layout layout) {
+    return (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
+}
+
 static bool give_rows(void *context, uint32_t first_row, uint32_t rows, uint8_t *pixels, size_t stride) {
     source *s = context;
     CHECK(first_row == s->next_row && rows > 0U && rows <= s->picture->height - first_row);
     s->next_row += rows;
-    const size_t row = (size_t)s->picture->width * (s->picture->layout == TITELLUS_RGB ? 3U : 4U);
+    const size_t row = (size_t)s->picture->width * bytes_of(s->picture->layout);
     for (uint32_t y = 0; y < rows; ++y) {
         memcpy(pixels + y * stride, s->picture->pixels + (first_row + y) * s->picture->stride, row);
     }
@@ -396,7 +400,7 @@ static uint8_t pattern(int kind, uint32_t x, uint32_t y, uint32_t c) {
 }
 
 static titellus_picture draw(int kind, uint32_t width, uint32_t height, titellus_layout layout) {
-    const uint32_t size = (layout == TITELLUS_RGB) ? 3U : 4U;
+    const size_t size = bytes_of(layout);
     uint8_t *pixels = malloc((size_t)width * height * size);
     CHECK(pixels != NULL);
     for (size_t i = 0; i < (size_t)width * height * size; ++i) {
@@ -416,7 +420,7 @@ static void test_shapes(void) {
                                          {700, 1}, {333, 211}, {12000, 30}, {500, 1100}};
     for (uint32_t i = 0; i < sizeof shapes / sizeof *shapes; ++i) {
         for (int kind = 0; kind < PATTERNS; ++kind) {
-            const titellus_layout layout = (titellus_layout)((i + (uint32_t)kind) % (TITELLUS_BGRX + 1U));
+            const titellus_layout layout = (titellus_layout)((i + (uint32_t)kind) % (TITELLUS_BGR + 1U));
             const titellus_picture picture = draw(kind, shapes[i][0], shapes[i][1], layout);
             (void)check_picture(&picture);
             release(&picture);

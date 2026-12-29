@@ -16,8 +16,8 @@ static void fail(uint64_t seed, const char *what, titellus_status status) {
 
 /* Whether a row of some layout shows what the made file says. */
 static bool is_row_right(const uint8_t *got, const uint8_t *rgba, uint32_t width, titellus_layout layout) {
-    const uint32_t bytes = (layout == TITELLUS_RGB) ? 3U : 4U;
-    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX;
+    const uint32_t bytes = (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
+    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX || layout == TITELLUS_BGR;
     const bool shows_alpha = layout == TITELLUS_RGBA || layout == TITELLUS_BGRA;
     for (uint32_t x = 0; x < width; ++x, got += bytes, rgba += 4) {
         if (got[is_bgr ? 2 : 0] != rgba[0] || got[1] != rgba[1] || got[is_bgr ? 0 : 2] != rgba[2] ||

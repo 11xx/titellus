@@ -39,7 +39,7 @@ static uint32_t below(page *p, uint32_t limit) {
 }
 
 static uint32_t bytes_of(titellus_layout layout) {
-    return (layout == TITELLUS_RGB) ? 3U : 4U;
+    return (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
 }
 
 static void set(page *p, uint32_t x, uint32_t y, uint32_t colour) {
@@ -48,7 +48,7 @@ static void set(page *p, uint32_t x, uint32_t y, uint32_t colour) {
         return;
     }
     uint8_t *to = p->pixels + y * v->stride + (size_t)x * bytes_of(v->layout);
-    const bool swapped = v->layout == TITELLUS_BGRA || v->layout == TITELLUS_BGRX;
+    const bool swapped = v->layout == TITELLUS_BGRA || v->layout == TITELLUS_BGRX || v->layout == TITELLUS_BGR;
     to[swapped ? 2 : 0] = (uint8_t)colour;
     to[1] = (uint8_t)(colour >> 8U);
     to[swapped ? 0 : 2] = (uint8_t)(colour >> 16U);
@@ -202,7 +202,7 @@ titellus_picture draw_page(uint32_t seed, uint32_t most_side) {
     titellus_picture *v = &p->picture;
     v->width = any_side(p, most_side);
     v->height = any_side(p, most_side);
-    v->layout = (titellus_layout)below(p, TITELLUS_BGRX + 1U);
+    v->layout = (titellus_layout)below(p, TITELLUS_BGR + 1U);
     reserve_pixels(p);
     for (uint32_t i = 0; i < LETTERS * LETTER_HEIGHT * LETTER_WIDTH; ++i) {
         const uint32_t cover = below(p, 9U);
@@ -271,7 +271,8 @@ titellus_picture draw_photograph(uint32_t seed, uint32_t most_side) {
 
 void page_pixel(const titellus_picture *picture, uint32_t x, uint32_t y, uint8_t rgba[4]) {
     const uint8_t *from = picture->pixels + y * picture->stride + (size_t)x * bytes_of(picture->layout);
-    const bool swapped = picture->layout == TITELLUS_BGRA || picture->layout == TITELLUS_BGRX;
+    const bool swapped =
+        picture->layout == TITELLUS_BGRA || picture->layout == TITELLUS_BGRX || picture->layout == TITELLUS_BGR;
     rgba[0] = from[swapped ? 2 : 0];
     rgba[1] = from[1];
     rgba[2] = from[swapped ? 0 : 2];

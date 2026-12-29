@@ -35,8 +35,8 @@ static void draw(uint32_t x, uint32_t y, bool has_alpha, uint8_t *rgba) {
 }
 
 static void check_pixels(const uint8_t *pixels, titellus_rectangle r, titellus_layout layout, bool has_alpha) {
-    const size_t bytes = (layout == TITELLUS_RGB) ? 3U : 4U;
-    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX;
+    const size_t bytes = (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
+    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX || layout == TITELLUS_BGR;
     const bool shows_alpha = has_alpha && (layout == TITELLUS_RGBA || layout == TITELLUS_BGRA);
     for (uint32_t y = 0; y < r.height; ++y) {
         for (uint32_t x = 0; x < r.width; ++x) {
@@ -55,8 +55,8 @@ static void check_file(const sample_file *file) {
     CHECK(titellus_read_info(file->data, file->size, &info) == TITELLUS_OK);
     CHECK(info.width == WIDTH && info.height == HEIGHT && info.has_alpha == file->has_alpha && info.can_read);
     const titellus_rectangle all = {.width = WIDTH, .height = HEIGHT};
-    for (int layout = TITELLUS_RGB; layout <= (int)TITELLUS_BGRX; ++layout) {
-        const size_t stride = WIDTH * ((layout == TITELLUS_RGB) ? 3U : 4U);
+    for (int layout = TITELLUS_RGB; layout <= (int)TITELLUS_BGR; ++layout) {
+        const size_t stride = WIDTH * ((layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U);
         CHECK(titellus_read(file->data, file->size, NULL, (titellus_layout)layout, pixels, stride) == TITELLUS_OK);
         check_pixels(pixels, all, (titellus_layout)layout, file->has_alpha);
     }

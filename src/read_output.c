@@ -15,10 +15,6 @@ static turn turn_of(uint32_t orientation) {
     return turns[orientation - 1U];
 }
 
-uint32_t tit_layout_bytes(titellus_layout layout) {
-    return (layout == TITELLUS_RGB) ? 3U : 4U;
-}
-
 void tit_output_size(const tit_picture_header *picture, uint32_t *width, uint32_t *height) {
     const bool swap = turn_of(picture->orientation).swap;
     *width = swap ? picture->height : picture->width;
@@ -51,7 +47,7 @@ tit_output tit_output_open(const tit_picture_header *picture, titellus_rectangle
     };
     out.origin += t.flip_x ? (ptrdiff_t)(rectangle.width - 1U) * bytes : 0;
     out.origin += t.flip_y ? (ptrdiff_t)(rectangle.height - 1U) * (ptrdiff_t)stride : 0;
-    if (picture->alpha != TIT_NO_ALPHA && (layout == TITELLUS_RGBA || layout == TITELLUS_BGRA)) {
+    if (picture->alpha != TIT_NO_ALPHA && tit_layout_has_alpha(layout)) {
         out.alpha = (int32_t)picture->colours + picture->alpha;
         out.alpha_scale = 255 / ((1 << picture->extra_depths[picture->alpha]) - 1);
     }
@@ -72,7 +68,7 @@ typedef struct sample_row {
 } sample_row;
 
 static void write_row(const tit_output *o, const sample_row *row, uint8_t *to, uint32_t width) {
-    const bool is_bgr = o->layout == TITELLUS_BGRA || o->layout == TITELLUS_BGRX;
+    const bool is_bgr = tit_layout_is_swapped(o->layout);
     const int32_t *first = is_bgr ? row->blue : row->red;
     const int32_t *third = is_bgr ? row->red : row->blue;
     for (uint32_t x = 0; x < width; ++x) {
@@ -80,7 +76,7 @@ static void write_row(const tit_output *o, const sample_row *row, uint8_t *to, u
         pixel[0] = to_byte(first[x], o->colour_scale);
         pixel[1] = to_byte(row->green[x], o->colour_scale);
         pixel[2] = to_byte(third[x], o->colour_scale);
-        if (o->layout != TITELLUS_RGB) {
+        if (tit_layout_bytes(o->layout) == 4U) {
             pixel[3] = (row->alpha != NULL) ? to_byte(row->alpha[x], o->alpha_scale) : 255U;
         }
     }

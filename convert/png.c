@@ -472,7 +472,7 @@ static void run_workers(png_shared *s, uint8_t *memory, size_t worker_bytes, uin
 
 titellus_status titellus_write_png(const titellus_rows *rows, const titellus_options *options,
                                    const titellus_sink *sink) {
-    if (rows->width == 0U || rows->height == 0U || rows->layout > TITELLUS_BGRX) {
+    if (rows->width == 0U || rows->height == 0U || rows->layout > TITELLUS_BGR) {
         return TITELLUS_BAD_ARGUMENT;
     }
     if (rows->width > MAX_WIDTH || rows->height > INT32_MAX) {
@@ -487,8 +487,8 @@ titellus_status titellus_write_png(const titellus_rows *rows, const titellus_opt
         .rows = rows,
         .options = (options != NULL) ? *options : (titellus_options){0},
         .sink = sink,
-        .loaded_bytes = (rows->layout == TITELLUS_RGB) ? 3U : 4U,
-        .is_swapped = rows->layout == TITELLUS_BGRA || rows->layout == TITELLUS_BGRX,
+        .loaded_bytes = (rows->layout == TITELLUS_RGB || rows->layout == TITELLUS_BGR) ? 3U : 4U,
+        .is_swapped = rows->layout == TITELLUS_BGRA || rows->layout == TITELLUS_BGRX || rows->layout == TITELLUS_BGR,
         .channels = channels,
         .row_bytes = row_bytes,
         .piece_rows = (uint32_t)piece_rows,

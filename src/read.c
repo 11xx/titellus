@@ -5,6 +5,7 @@
 
 #include <unistd.h>
 
+#include "layout.h"
 #include "read_container.h"
 #include "read_draw.h"
 #include "read_profile.h"
@@ -231,18 +232,13 @@ titellus_status titellus_reader_open(const uint8_t *file, size_t size, const tit
     return TITELLUS_OK;
 }
 
-static bool is_layout(titellus_layout layout) {
-    return layout == TITELLUS_RGB || layout == TITELLUS_RGBA || layout == TITELLUS_RGBX || layout == TITELLUS_BGRA ||
-           layout == TITELLUS_BGRX;
-}
-
 titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle rectangle, titellus_layout layout,
                                      uint8_t *pixels, size_t stride) {
     tit_drawing *d = &reader->drawing;
     uint32_t width;
     uint32_t height;
     tit_output_size(&d->picture, &width, &height);
-    if (!is_layout(layout) || rectangle.width == 0U || rectangle.height == 0U || rectangle.left >= width ||
+    if (!tit_is_layout(layout) || rectangle.width == 0U || rectangle.height == 0U || rectangle.left >= width ||
         rectangle.top >= height || rectangle.width > width - rectangle.left ||
         rectangle.height > height - rectangle.top || stride / tit_layout_bytes(layout) < rectangle.width) {
         return TITELLUS_BAD_ARGUMENT;
@@ -314,7 +310,7 @@ static uint8_t *new_pixels(uint64_t bytes) {
 titellus_status titellus_read_new(const uint8_t *file, size_t size, const titellus_options *options,
                                   titellus_layout layout, uint8_t **pixels, titellus_info *info) {
     titellus_reader *reader;
-    titellus_status status = is_layout(layout) ? open_whole(file, size, options, &reader) : TITELLUS_BAD_ARGUMENT;
+    titellus_status status = tit_is_layout(layout) ? open_whole(file, size, options, &reader) : TITELLUS_BAD_ARGUMENT;
     if (status != TITELLUS_OK) {
         return status;
     }

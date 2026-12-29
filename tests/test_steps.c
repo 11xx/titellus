@@ -86,8 +86,8 @@ static uint8_t shown(const layer *layers, uint32_t pixel, uint32_t channel) {
 
 static void check_part(titellus_reader *reader, const layer *layers, uint32_t width, titellus_rectangle r,
                        titellus_layout layout) {
-    const uint32_t bytes = (layout == TITELLUS_RGB) ? 3U : 4U;
-    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX;
+    const uint32_t bytes = (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
+    const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX || layout == TITELLUS_BGR;
     const bool has_alpha = layout == TITELLUS_RGBA || layout == TITELLUS_BGRA;
     uint8_t *pixels = malloc((size_t)r.width * r.height * bytes);
     CHECK(pixels != NULL);

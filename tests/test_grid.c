@@ -178,8 +178,8 @@ static terminal draw_terminal(uint32_t seed) {
     t.cell_height = (t.cell_height > t.cell_width * 3U) ? t.cell_width * 3U - 1U : t.cell_height;
     t.picture.width = 300U + below(&t, 1100U);
     t.picture.height = 250U + below(&t, 800U);
-    t.picture.layout = (titellus_layout)below(&t, TITELLUS_BGRX + 1U);
-    t.bytes = (t.picture.layout == TITELLUS_RGB) ? 3U : 4U;
+    t.picture.layout = (titellus_layout)below(&t, TITELLUS_BGR + 1U);
+    t.bytes = (t.picture.layout == TITELLUS_RGB || t.picture.layout == TITELLUS_BGR) ? 3U : 4U;
     t.picture.stride = (size_t)t.picture.width * t.bytes + below(&t, MOST_GAP);
     t.pixels = malloc(t.picture.stride * t.picture.height);
     CHECK(t.pixels != NULL);

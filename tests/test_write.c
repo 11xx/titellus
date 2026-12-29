@@ -338,7 +338,7 @@ static void check_rows(uint32_t seed) {
     CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
     source s = {
         .page = &page,
-        .row_bytes = (size_t)page.width * ((page.layout == TITELLUS_RGB) ? 3U : 4U),
+        .row_bytes = (size_t)page.width * ((page.layout == TITELLUS_RGB || page.layout == TITELLUS_BGR) ? 3U : 4U),
         .end = page.height,
     };
     const titellus_rows rows = {
@@ -363,6 +363,51 @@ static void check_rows(uint32_t seed) {
     free((void *)(uintptr_t)page.pixels);
 }
 
+/*
+ * The order of the bytes in memory says next to nothing about the file, and bytes without a meaning say nothing. Hashes
+ * see the order, and what they hint at may differ a little, unless next to nothing is kept of them.
+ */
+static void check_layouts(uint32_t seed, bool is_photograph) {
+    const titellus_picture page = is_photograph ? draw_photograph(seed, 600U) : draw_page(seed, MOST_SIDE);
+    const size_t count = (size_t)page.width * page.height;
+    uint8_t *pixels = malloc(count * 4U);
+    uint8_t *back = malloc(count * 4U);
+    CHECK(pixels != NULL && back != NULL);
+    size_t first = 0;
+    for (int i = TITELLUS_RGB; i <= (int)TITELLUS_BGR; ++i) {
+        const titellus_layout layout = (titellus_layout)i;
+        const size_t bytes = (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
+        const bool is_bgr = layout == TITELLUS_BGRA || layout == TITELLUS_BGRX || layout == TITELLUS_BGR;
+        const bool has_alpha = layout == TITELLUS_RGBA || layout == TITELLUS_BGRA;
+        for (size_t at = 0; at < count; ++at) {
+            uint8_t rgba[4];
+            page_pixel(&page, (uint32_t)(at % page.width), (uint32_t)(at / page.width), rgba);
+            const uint8_t last = has_alpha ? 255U : (uint8_t)(at * 7U);
+            const uint8_t ordered[4] = {rgba[is_bgr ? 2 : 0], rgba[1], rgba[is_bgr ? 0 : 2], last};
+            memcpy(pixels + at * bytes, ordered, bytes);
+        }
+        const size_t stride = page.width * bytes;
+        const titellus_picture same = {pixels, stride, page.width, page.height, layout};
+        uint8_t *file = NULL;
+        size_t size = 0;
+        CHECK(titellus_write(&same, NULL, &file, &size) == TITELLUS_OK);
+        CHECK(titellus_read(file, size, NULL, layout, back, stride) == TITELLUS_OK);
+        for (size_t at = 0; at < count; ++at) {
+            CHECK(memcmp(back + at * bytes, pixels + at * bytes, 3U) == 0 &&
+                  (bytes == 3U || back[at * 4U + 3U] == 255U));
+        }
+        first = (i == TITELLUS_RGB) ? size : first;
+#ifndef TIT_WEAK_HASHES
+        const size_t unlike = (size > first) ? size - first : first - size;
+        CHECK(unlike <= first / 100U);
+#endif
+        titellus_free(file);
+    }
+    free(back);
+    free(pixels);
+    free((void *)(uintptr_t)page.pixels);
+}
+
 static void check_arguments(void) {
     static const uint8_t pixel[4];
     uint8_t *file = NULL;
@@ -382,6 +427,9 @@ static void check_arguments(void) {
 }
 
 int main(void) {
+    for (uint32_t seed = 0; seed < 24U; ++seed) {
+        check_layouts(seed, seed % 8U == 7U);
+    }
     check_arguments();
     check_pages(1U, PAGES, MOST_SIDE);
     check_limits();

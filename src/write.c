@@ -7,6 +7,7 @@
 #include "drawing.h"
 #include "ground.h"
 #include "layer.h"
+#include "layout.h"
 #include "memory.h"
 #include "sheet.h"
 #include "strips.h"
@@ -299,12 +300,8 @@ static bool read_page(writer *w, bool may_have_grid) {
     return ok && tit_add_strips(&w->grid, &w->words);
 }
 
-static uint32_t bytes_of(titellus_layout layout) {
-    return (layout == TITELLUS_RGB) ? 3U : 4U;
-}
-
 static titellus_status check_size(uint32_t width, uint32_t height, titellus_layout layout) {
-    if (width == 0U || height == 0U || layout > TITELLUS_BGRX) {
+    if (width == 0U || height == 0U || !tit_is_layout(layout)) {
         return TITELLUS_BAD_ARGUMENT;
     }
     /* A frame as large as the picture has no smaller groups than these. */
@@ -342,7 +339,7 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
                                size_t *size) {
     const titellus_status status = check_size(picture->width, picture->height, picture->layout);
-    const uint32_t bytes = bytes_of(picture->layout);
+    const uint32_t bytes = tit_layout_bytes(picture->layout);
     if (status != TITELLUS_OK || picture->stride / bytes < picture->width) {
         return (status != TITELLUS_OK) ? status : TITELLUS_BAD_ARGUMENT;
     }
@@ -352,7 +349,7 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
                  .width = picture->width,
                  .height = picture->height,
                  .bytes = bytes,
-                 .is_swapped = picture->layout == TITELLUS_BGRA || picture->layout == TITELLUS_BGRX},
+                 .is_swapped = tit_layout_is_swapped(picture->layout)},
     };
     uint32_t threads = (options != NULL) ? options->threads : 0U;
     if (threads == 0U) {
@@ -366,7 +363,7 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
         tit_pool_watch(w.pool, options->cancelled, options->cancel_context);
     }
     tit_file parts = {0};
-    const bool has_alpha = picture->layout == TITELLUS_RGBA || picture->layout == TITELLUS_BGRA;
+    const bool has_alpha = tit_layout_has_alpha(picture->layout);
     const bool ok = put_all(&w, has_alpha, &parts);
     size_t joined_size = 0;
     uint8_t *joined = ok ? tit_join_file(w.pool, &parts, &joined_size) : NULL;
@@ -401,7 +398,7 @@ titellus_status titellus_write_rows(const titellus_rows *rows, const titellus_op
     if (status != TITELLUS_OK) {
         return status;
     }
-    const size_t stride = (size_t)rows->width * bytes_of(rows->layout);
+    const size_t stride = (size_t)rows->width * tit_layout_bytes(rows->layout);
     uint8_t *pixels = malloc(stride * rows->height);
     uint8_t *file = NULL;
     size_t size = 0;
