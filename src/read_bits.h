@@ -29,17 +29,8 @@ static inline tit_in tit_in_open(const uint8_t *data, size_t size) {
     return (tit_in){.at = data, .end = data + size};
 }
 
-static inline void tit_in_fill_slowly(tit_in *in) {
-    while (in->count <= 56U) {
-        if (in->at < in->end) {
-            in->bits |= (uint64_t)*in->at << in->count;
-            in->at += 1U;
-        } else {
-            in->zeros += 8U;
-        }
-        in->count += 8U;
-    }
-}
+/* The same as tit_in_fill near the end. Passed by value, since loops keep theirs in registers. */
+tit_in tit_in_fill_slowly(tit_in in);
 
 /* Afterwards at least 56 bits are there. */
 static inline void tit_in_fill(tit_in *in) {
@@ -51,7 +42,7 @@ static inline void tit_in_fill(tit_in *in) {
         in->count |= 56U;
         return;
     }
-    tit_in_fill_slowly(in);
+    *in = tit_in_fill_slowly(*in);
 }
 
 static inline uint32_t tit_in_peek(const tit_in *in, uint32_t count) {

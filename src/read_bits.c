@@ -1,5 +1,18 @@
 #include "read_bits.h"
 
+tit_in tit_in_fill_slowly(tit_in in) {
+    while (in.count <= 56U) {
+        if (in.at < in.end) {
+            in.bits |= (uint64_t)*in.at << in.count;
+            in.at += 1U;
+        } else {
+            in.zeros += 8U;
+        }
+        in.count += 8U;
+    }
+    return in;
+}
+
 void tit_in_skip(tit_in *in, uint64_t count) {
     tit_in_fill(in);
     if (count <= in->count) {
