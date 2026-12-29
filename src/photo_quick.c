@@ -37,7 +37,8 @@ typedef struct quick_job {
     uint32_t count; /* of groups */
     uint32_t channels;
     uint32_t probes; /* groups that are probed, spread over the picture */
-    uint32_t probe_rows; /* of each of them */
+    uint32_t probe_rows; /* of each of them that is as high as the highest; lower ones have fewer */
+    uint32_t highest;
     size_t channel_room; /* bytes of a group's channel, at most */
     bool plain;
     uint32_t threads;
@@ -96,16 +97,15 @@ static const tit_fixed_row *describe_row(quick_worker *w, const tit_photo_group 
 
 /* Counts numbers in some rows of a group. */
 static void probe_group(void *context, uint32_t worker, uint32_t index) {
-    enum { STEP = 89 }; /* so that the rows of neighbours lie at different heights */
     quick_job *job = context;
     quick_worker *w = open_worker(job, worker);
     if (w == NULL) {
         return;
     }
-    const tit_photo_group g = open_group(job, w, (uint32_t)((uint64_t)index * job->count / job->probes));
-    const uint32_t count = (job->probe_rows < g.height) ? job->probe_rows : g.height;
+    const tit_photo_group g = open_group(job, w, tit_photo_sampled_group(index, job->probes, job->count));
+    const uint32_t count = tit_photo_sampled_rows(job->probe_rows, g.height, job->highest);
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t y = (index * STEP + i * g.height / count) % g.height;
+        const uint32_t y = tit_photo_sampled_row(index, i, count, g.height);
         for (uint32_t row = (y < RING) ? 0U : y - (RING - 1U); row <= y; ++row) {
             load_row(w, &g, row, job->plain);
         }
@@ -552,6 +552,7 @@ bool tit_photo_code_quickly(tit_photo *photo, tit_pool *pool, const tit_pixels *
         .channels = pixels->has_alpha ? 4U : 3U,
         .probes = probes,
         .probe_rows = (probe_rows == 0U) ? 1U : probe_rows,
+        .highest = highest,
         .channel_room = ((size_t)widest * highest * NUMBER_BITS + 7U) / 8U + HEADER_BYTES,
         .plain = plain,
         .threads = threads,

@@ -19,6 +19,28 @@ const int16_t tit_error_limits[TIT_ERROR_LEVELS - 1] = {0, 2, 4, 7, 11, 16, 23, 
 const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1] = {0, 1, 3, 8, 20};
 const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1] = {0, 2, 6, 14, 30};
 
+/* A number below most, without order. */
+static uint32_t scatter(uint32_t i, uint32_t most) {
+    uint32_t v = (i + 1U) * 0x9E3779B1U;
+    v = (v ^ v >> 15U) * 0x85EBCA77U;
+    return (v ^ v >> 13U) % most;
+}
+
+uint32_t tit_photo_sampled_group(uint32_t sample, uint32_t samples, uint32_t groups) {
+    const uint32_t start = (uint32_t)((uint64_t)sample * groups / samples);
+    return start + scatter(sample, (uint32_t)((sample + 1ULL) * groups / samples) - start);
+}
+
+uint32_t tit_photo_sampled_row(uint32_t sample, uint32_t i, uint32_t rows, uint32_t height) {
+    const uint32_t top = i * height / rows;
+    return top + scatter(sample * rows + i, (i + 1U) * height / rows - top);
+}
+
+uint32_t tit_photo_sampled_rows(uint32_t rows, uint32_t height, uint32_t highest) {
+    const uint32_t share = (uint32_t)(((uint64_t)rows * height + highest - 1U) / highest);
+    return (share < height) ? share : height;
+}
+
 tit_photo_group tit_photo_group_at(const tit_pixels *pixels, uint32_t channels, uint32_t group_dim, uint32_t index) {
     const uint32_t columns = (pixels->width + group_dim - 1U) / group_dim;
     const uint32_t x = index % columns * group_dim;

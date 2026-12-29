@@ -71,6 +71,14 @@ typedef struct tit_photo_group {
     tit_transform transform;
 } tit_photo_group;
 
+/*
+ * Which groups to sample, which of their rows, and how many for a group that is not as high as the highest. All lie
+ * without order: at even distances they could all miss what repeats in a picture.
+ */
+uint32_t tit_photo_sampled_group(uint32_t sample, uint32_t samples, uint32_t groups);
+uint32_t tit_photo_sampled_row(uint32_t sample, uint32_t i, uint32_t rows, uint32_t height);
+uint32_t tit_photo_sampled_rows(uint32_t rows, uint32_t height, uint32_t highest);
+
 /* One of the groups of a picture, without a transform. */
 tit_photo_group tit_photo_group_at(const tit_pixels *pixels, uint32_t channels, uint32_t group_dim, uint32_t index);
 

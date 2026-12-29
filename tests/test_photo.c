@@ -402,6 +402,33 @@ static void check_trap(tit_pool *pool, trap kind, uint32_t width, uint32_t heigh
     free(rgba);
 }
 
+/* Half noise and half calm, in columns of so many pixels, as the quick way writes it. */
+static size_t size_of_columns(tit_pool *pool, uint8_t *rgba, uint32_t columns) {
+    enum { WIDTH = 2048, HEIGHT = 512 };
+    uint32_t random = 5U;
+    for (uint32_t i = 0; i < WIDTH * HEIGHT; ++i) {
+        const uint32_t noise = next_random(&random);
+        const uint32_t calm = 100U + i % WIDTH / 32U + (noise >> 9U & 3U);
+        const uint32_t pixel = (i % WIDTH / columns % 2U != 0U) ? noise : calm | calm << 8U | calm << 16U;
+        memcpy(rgba + (size_t)i * 4U, &pixel, sizeof pixel);
+    }
+    const tit_view v = {.pixels = rgba, .stride = WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .bytes = 4U};
+    const tit_pixels p = {.view = &v, .width = WIDTH, .height = HEIGHT};
+    tit_photo photo;
+    CHECK(tit_photo_code_quickly(&photo, pool, &p, TIT_MIN_GROUP_DIM, !tit_cpu_has_avx2()));
+    const size_t size = size_of(&photo);
+    tit_photo_release(&photo);
+    return size;
+}
+
+/* What is sampled to choose the codes must not miss a kind of groups that comes at even distances. */
+static void check_columns(tit_pool *pool, uint8_t *rgba) {
+    enum { SHARE = 20 };
+    const size_t even = size_of_columns(pool, rgba, TIT_MIN_GROUP_DIM);
+    const size_t halves = size_of_columns(pool, rgba, 8U * TIT_MIN_GROUP_DIM);
+    CHECK(even <= halves + halves / SHARE);
+}
+
 static void draw_all(tit_view *v, uint8_t *rgba, drawing kind, uint32_t *random) {
     for (size_t k = 0; k < (size_t)v->width * v->height * 4U; ++k) {
         const uint32_t pixel = (uint32_t)(k / 4U);
@@ -456,6 +483,7 @@ int main(void) {
     check_signed_cells(one, many, 300U, 60U, 511U);
     check_long_numbers(one, many);
     check_highest_state(one, many);
+    check_columns(many, rgba);
     check_trap(many, TRAP_ZIGZAG, 513U, 513U, TIT_MAX_GROUP_DIM);
     check_trap(many, TRAP_BANDS, 2048U, 512U, TIT_MAX_GROUP_DIM);
     check_trap(many, TRAP_STRIP, 1U, 262145U, 256U);

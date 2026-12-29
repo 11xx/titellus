@@ -189,13 +189,6 @@ static uint32_t count_row(pairs_worker *w, const uint8_t *tokens, uint32_t width
     return far;
 }
 
-/* A number below most, without order: groups and rows at even distances could all miss what repeats in a picture. */
-static uint32_t scatter(uint32_t i, uint32_t most) {
-    uint32_t v = (i + 1U) * 0x9E3779B1U;
-    v = (v ^ v >> 15U) * 0x85EBCA77U;
-    return (v ^ v >> 13U) % most;
-}
-
 /* Counts numbers in some rows of a group. */
 static void probe_group(void *context, uint32_t worker, uint32_t index) {
     pairs_job *job = context;
@@ -209,15 +202,11 @@ static void probe_group(void *context, uint32_t worker, uint32_t index) {
     for (uint32_t i = 0; i < TIT_PAIRS; ++i) {
         tokens[tit_pair_place(order[0][i], order[1][i])] = (uint8_t)tit_tokenize(tit_pair_config, i).token;
     }
-    const uint32_t start = (uint32_t)((uint64_t)index * job->count / job->probes);
-    const uint32_t span = (uint32_t)((index + 1ULL) * job->count / job->probes) - start;
-    const tit_photo_group g = open_group(job, w, start + scatter(index, span));
-    const uint32_t share = (uint32_t)(((uint64_t)job->probe_rows * g.height + job->highest - 1U) / job->highest);
-    const uint32_t count = (share < g.height) ? share : g.height;
+    const tit_photo_group g = open_group(job, w, tit_photo_sampled_group(index, job->probes, job->count));
+    const uint32_t count = tit_photo_sampled_rows(job->probe_rows, g.height, job->highest);
     uint32_t far = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t top = i * g.height / count;
-        const uint32_t y = top + scatter(index * count + i, (i + 1U) * g.height / count - top);
+        const uint32_t y = tit_photo_sampled_row(index, i, count, g.height);
         for (uint32_t row = (y < RING) ? 0U : y - (RING - 1U); row <= y; ++row) {
             load_row(w, &g, row, job->plain);
         }
