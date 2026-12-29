@@ -437,8 +437,8 @@ static void draw_planes(maker *m) {
     const uint32_t mcu_rows = (plan->height + 8U * plan->down - 1U) / (8U * plan->down);
     for (uint32_t c = 0; c < plan->components; ++c) {
         plane *p = &m->planes[c];
-        p->across = (c == 0U) ? plan->across : 1U;
-        p->down = (c == 0U) ? plan->down : 1U;
+        p->across = (c == 0U) ? plan->across : (plan->other_across > 0U) ? plan->other_across : 1U;
+        p->down = (c == 0U) ? plan->down : (plan->other_down > 0U) ? plan->other_down : 1U;
         p->columns = mcu_columns * p->across;
         p->rows = mcu_rows * p->down;
         const uint32_t width = (plan->width * p->across + plan->across - 1U) / plan->across;

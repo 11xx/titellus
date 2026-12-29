@@ -40,7 +40,10 @@ typedef struct titellus_jpeg_options {
     uint32_t threads; /* at most this many, with the calling one; 0 chooses by the size of the picture */
     bool (*cancelled)(void *context); /* or null; asked now and then, by any thread */
     void *cancel_context;
-    /* About the most bytes to take beside the files. 0 stands for 256 MiB and 64 bytes for each pixel. */
+    /*
+     * The most bytes that what is read from a file may take. 0 stands for 256 MiB and 64 bytes for each pixel. What
+     * making a JPEG XL file takes comes on top, up to about 30 bytes for each pixel and a few MiB for each thread.
+     */
     size_t memory;
     /* Writing ends with making the JPEG again and comparing it. This leaves that out, for half the time. */
     bool skip_check;
@@ -48,9 +51,10 @@ typedef struct titellus_jpeg_options {
 
 /*
  * Makes a JPEG XL file from a complete JPEG file, in memory that titellus_jpeg_free releases. JPEG files with one or
- * three components of 8 bits can be taken, baseline or progressive, whose chroma has at least half the rows and
- * columns. Those with arithmetic codes, four components, restart intervals that change from scan to scan or damage are
- * refused.
+ * three components of 8 bits can be taken, baseline or progressive, with sampling factors of 1 and 2, of which the first
+ * component has the largest, and of 1 alone when they hold RGB. Those with arithmetic codes, four components or restart
+ * intervals that change from scan to scan are refused, and so is damage that leaves in doubt what the picture is. Bytes
+ * between segments that belong to nothing are kept.
  */
 titellus_jpeg_status titellus_jpeg_write(const uint8_t *jpeg, size_t size, const titellus_jpeg_options *options,
                                          uint8_t **file, size_t *file_size);

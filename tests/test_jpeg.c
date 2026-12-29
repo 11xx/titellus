@@ -52,6 +52,10 @@ static jpeg_plan plan_of(uint32_t number) {
     p.has_odd_padding = next(&r) % 4U == 0U;
     p.has_notes = next(&r) % 3U == 0U;
     p.has_odd_bytes = next(&r) % 4U == 0U;
+    if (next(&r) % 3U == 0U) { /* chroma of the same size, or with fewer rows or columns only */
+        p.other_across = p.across;
+        p.other_down = (p.across == 1U) ? p.down : 1U;
+    }
     return p;
 }
 
@@ -275,6 +279,21 @@ static bytes put_into(bytes jpeg, size_t at, const char *text, size_t size) {
     return to;
 }
 
+/* A progressive file has to send DC in scans of its own. */
+static void check_whole_scan(void) {
+    const jpeg_plan plan = {.width = 33, .height = 19, .components = 3, .across = 1, .down = 1, .detail = 3};
+    bytes jpeg = {0};
+    jpeg.data = make_jpeg(&plan, 1U, &jpeg.size);
+    size_t frame = 2;
+    while (jpeg.data[frame + 1U] != 0xC0U && jpeg.data[frame + 1U] != 0xC1U) {
+        frame += 2U + ((size_t)jpeg.data[frame + 2U] << 8U | jpeg.data[frame + 3U]);
+    }
+    CHECK(try_write(jpeg) == TITELLUS_JPEG_OK);
+    jpeg.data[frame + 1U] = 0xC2U;
+    CHECK(try_write(jpeg) == TITELLUS_JPEG_DAMAGED);
+    free(jpeg.data);
+}
+
 /* An interval may be 0 or said again. One that changes, and bytes before a restart, have no place in the new file. */
 static void check_intervals(void) {
     for (uint32_t interval = 0; interval < 4U; interval += 3U) {
@@ -452,6 +471,7 @@ int main(int count, char **arguments) {
     check_refusals();
     check_repeated_scan();
     check_intervals();
+    check_whole_scan();
     check_missing_coefficients();
     check_others();
     for (uint32_t i = 0; i < PLANS; ++i) {

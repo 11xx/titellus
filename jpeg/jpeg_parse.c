@@ -194,7 +194,7 @@ static bool is_scan_sound(const parser *p, const tij_scan *scan) {
     }
     return scan->first <= scan->last && scan->last < TIJ_COEFFICIENTS && scan->low <= MOST_LOW_BIT &&
            (scan->high == 0U || scan->high == scan->low + 1U) && (scan->first == 0U || scan->count == 1U) &&
-           (scan->first > 0U || scan->last == 0U || scan->high == 0U);
+           (scan->first > 0U || scan->last == 0U);
 }
 
 static titellus_status read_scan(parser *p, const uint8_t *s, size_t size) {

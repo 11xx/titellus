@@ -17,8 +17,10 @@ typedef struct jpeg_plan {
     uint32_t width;
     uint32_t height;
     uint32_t components; /* 1 or 3 */
-    uint32_t across; /* sampling factors of the first one; the others have 1 */
+    uint32_t across; /* sampling factors of the first one */
     uint32_t down;
+    uint32_t other_across; /* of the others, at most those; 0 is 1 */
+    uint32_t other_down;
     made_scans scans;
     uint32_t interval; /* MCUs between restarts, or 0 */
     uint32_t detail; /* how much is in the blocks: 0 for nothing but DC, up to 8 */

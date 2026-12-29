@@ -520,8 +520,10 @@ static titellus_status read_group(reader *r, uint32_t group, tit_in *in) {
             }
         }
     }
-    const bool may_follow =
-        r->jpeg->component_count == TIJ_COMPONENTS && tij_most_across(r->jpeg) * tij_most_down(r->jpeg) == 1U;
+    bool may_follow = r->jpeg->component_count == TIJ_COMPONENTS; /* where all channels are of one size */
+    for (uint32_t c = 0; c < TIJ_CHANNELS; ++c) {
+        may_follow = may_follow && r->ac.shifts.x[c] == 0U && r->ac.shifts.y[c] == 0U;
+    }
     return (!may_follow || (follow_luma(r, 0U, &a) && follow_luma(r, 2U, &a))) ? TITELLUS_OK : TITELLUS_DAMAGED;
 }
 
