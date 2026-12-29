@@ -182,10 +182,11 @@ static bool reserve_signs(tit_slice *s) {
         kinds += p->grid.cell_count;
     }
     s->kinds = tit_new(kinds * sizeof *s->kinds);
+    s->kind_of = tit_new((p->words.glyph_count + 1U) * sizeof *s->kind_of);
     s->signs = tit_new(signs * sizeof *s->signs);
     s->patterns = tit_new(signs * sizeof *s->patterns);
     s->uses = tit_new(signs * sizeof *s->uses);
-    return s->kinds != NULL && s->signs != NULL && s->patterns != NULL && s->uses != NULL;
+    return s->kinds != NULL && s->kind_of != NULL && s->signs != NULL && s->patterns != NULL && s->uses != NULL;
 }
 
 static bool is_same_pattern(const tit_slice *s, const tit_pattern *a, const tit_pattern *b) {
@@ -244,7 +245,8 @@ static bool sort_words(tit_slice *s, const table *patterns) {
                 s->kinds[s->kind_count] = *g;
                 kinds.slots[at] = ++s->kind_count;
             }
-            s->signs[s->sign_count++] = (tit_sign){.kind = kinds.slots[at] - 1U, .x = g->x, .y = g->top};
+            s->kind_of[i] = kinds.slots[at] - 1U;
+            s->signs[s->sign_count++] = (tit_sign){.kind = s->kind_of[i], .x = g->x, .y = g->top};
         }
         add_use(s, patterns, first, words->words[word].x, words->words[word].y);
     }

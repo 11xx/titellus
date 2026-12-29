@@ -1,4 +1,4 @@
-#include "leaf_parts.h"
+#include "leaf_index.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -12,7 +12,7 @@
 
 enum {
     WORD_SHIFT = 10, /* words stand so far below each other, by a power of two, when places are to tell their word */
-    KNOWN_COLUMNS = 1 << 15, /* of the first letters that new ones are compared with, and of the last ones */
+    MOST_KNOWN = 1 << 20, /* pieces of the leaf that the new glyphs of a slice are compared with */
     PIXELS_OF_A_CUT = 16, /* as readers have it, and four places for each */
     PLACES_OF_A_CUT = 4,
     MOST_PLACES = 1 << 24, /* as readers have it too */
@@ -179,26 +179,45 @@ static bool keep_glyphs(merge *m) {
     return true;
 }
 
-/* Letters that are looked for in the slice: the first ones of the leaf, which are the most common, and the last. */
+static int compare_numbers(const void *a, const void *b) {
+    const uint32_t x = *(const uint32_t *)a;
+    const uint32_t y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/*
+ * Lists the pieces that new glyphs are compared with: those that have columns in common with them, and those that the
+ * glyphs beside them in their words are put together from, or these would be new once more.
+ */
 static bool list_known(merge *m) {
-    const tit_leaf *l = m->leaf;
-    const uint32_t count = (uint32_t)l->letter_room.count;
-    m->known_pieces = tit_new((count + 1U) * sizeof *m->known_pieces);
+    tit_leaf *l = m->leaf;
+    const tit_words *own = &m->slice->page.words;
+    m->known_pieces = tit_new((l->piece_room.count + 1U) * sizeof *m->known_pieces);
     if (m->known_pieces == NULL) {
         return false;
     }
-    uint32_t columns = 0;
-    uint32_t end = 0;
-    for (; end < count && columns < KNOWN_COLUMNS; ++end) {
-        columns += l->words.words[l->letters[end]].width;
-        m->known_pieces[m->known++] = l->letters[end];
+    tit_start_list(l);
+    uint32_t last = NOTHING;
+    for (uint32_t i = 0; i < m->new_count; ++i) {
+        const uint32_t word = m->slice->kinds[m->news[i]].word;
+        if (word == last) {
+            continue;
+        }
+        last = word;
+        for (uint32_t g = m->slice->first_glyphs[word]; g < own->glyph_count && own->glyphs[g].word == word; ++g) {
+            const tit_known_glyph *known = &m->glyphs[m->slice->kind_of[g]];
+            for (uint32_t k = known->first; k < known->first + known->count; ++k) {
+                tit_list_piece(l, l->atoms[k].cut.piece, m->known_pieces, &m->known);
+            }
+            if (known->count == 0U) {
+                tit_find_alike(l, tit_glyph_columns(own, &own->glyphs[g]), own->glyphs[g].width, m->known_pieces,
+                               &m->known);
+            }
+        }
     }
-    uint32_t first = count;
-    for (columns = 0; first > end && columns < KNOWN_COLUMNS; --first) {
-        columns += l->words.words[l->letters[first - 1U]].width;
-    }
-    for (; first < count; ++first) {
-        m->known_pieces[m->known++] = l->letters[first];
+    m->known = (m->known < MOST_KNOWN) ? m->known : MOST_KNOWN;
+    if (m->known > 0U) {
+        qsort(m->known_pieces, m->known, sizeof *m->known_pieces, compare_numbers);
     }
     return true;
 }
@@ -217,7 +236,7 @@ static bool gather_words(merge *m) {
     size_t glyphs = 0;
     m->word_of = tit_new((kinds + 1U) * sizeof *m->word_of);
     m->words.words = tit_new(((size_t)m->known + kinds + 1U) * sizeof *m->words.words);
-    static_assert(MOST_NEWS + 2 * KNOWN_COLUMNS < UINT32_MAX >> WORD_SHIFT, "all words have a place");
+    static_assert(MOST_NEWS + MOST_KNOWN < UINT32_MAX >> WORD_SHIFT, "all words have a place");
     if (m->word_of == NULL || m->words.words == NULL) {
         return false;
     }
@@ -786,8 +805,9 @@ bool tit_take_letters(tit_leaf *l, const tit_slice *slice, bool *fits) {
         *fits = false;
         return true;
     }
-    if (!sort_kinds(&m) || (m.new_cells > 0U && !keep_cells(&m)) || (m.new_count > 0U && !match_glyphs(&m)) ||
-        !list_atoms(&m, fits)) {
+    /* What is kept from here on may be forgotten again, so it is not in the index yet. */
+    if (!tit_index_pieces(l) || !sort_kinds(&m) || (m.new_cells > 0U && !keep_cells(&m)) ||
+        (m.new_count > 0U && !match_glyphs(&m)) || !list_atoms(&m, fits)) {
         return false;
     }
     if (!*fits) {

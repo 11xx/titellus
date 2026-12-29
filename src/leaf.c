@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "leaf_parts.h"
+#include "leaf_index.h"
 #include "memory.h"
 #include "sheet.h"
 #include "steps.h"
@@ -117,6 +117,7 @@ static void free_arrays(tit_leaf *l) {
     free(l->atoms);
     free(l->known);
     free(l->known_slots);
+    tit_free_index(l);
 }
 
 /* The arrays stay for the next slices, which need about as much. Giving them back would leave holes in memory. */
@@ -135,6 +136,7 @@ bool tit_empty_leaf(tit_leaf *l) {
     if (l->slots != NULL) {
         memset(l->slots, 0, l->slot_count * sizeof *l->slots);
     }
+    tit_forget_index(l);
     l->words.count = 0;
     l->matches.map_area = 0;
     l->weight = 0;

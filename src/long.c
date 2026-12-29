@@ -10,7 +10,7 @@
 #include "scan.h"
 
 enum {
-    LONG_PIXELS = 1 << 26, /* from which on a page is written in slices; below, a page at once is faster */
+    LONG_PIXELS = 1 << 26, /* from which on pictures go in slices; below, photographs and maps are faster at once */
     MOST_WIDTH = 1 << 22, /* with which all that a slice holds can be counted in 32 bits */
     SLICE_SHARE = 20, /* a slice takes one part in so many of the memory */
     SLICE_BYTES = 26, /* for each of its pixels, about */

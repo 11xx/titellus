@@ -45,6 +45,7 @@ typedef struct tit_slice {
     uint32_t *first_glyphs; /* of each word, among the glyphs of the page */
     tit_glyph *kinds; /* signs that are alike have one kind; this is where the first of each stands */
     uint32_t kind_count;
+    uint32_t *kind_of; /* for each glyph of the page */
     uint32_t first_strip; /* the first word that holds cells of the grid, whose kinds stand behind all others */
     tit_sign *signs;
     uint32_t sign_count;

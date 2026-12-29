@@ -2,7 +2,7 @@
 #define TIT_LEAF_PARTS_H
 
 #include "leaf.h"
-#include "match.h"
+#include "dictionary.h"
 
 /* The inside of a leaf, for the two files that gather and write it. */
 /* Memory of the leaf that grows, from malloc, which can make large blocks larger without a copy. */
@@ -28,6 +28,24 @@ typedef struct tit_known_glyph {
     uint32_t first; /* of its atoms */
     uint32_t count;
 } tit_known_glyph;
+
+/* The places before a column where the same few columns begin, one more than each or 0. */
+typedef struct tit_column_link {
+    uint32_t before[TIT_REACHES];
+    uint32_t piece;
+} tit_column_link;
+
+/* See leaf_index.h. */
+typedef struct tit_letter_index {
+    uint32_t *heads[TIT_REACHES];
+    uint32_t bits; /* of the number of slots in each */
+    tit_column_link *links; /* for each column of the leaf */
+    tit_room link_room;
+    size_t letters; /* that are in it */
+    uint32_t *lists; /* for each piece, the last list that it is on */
+    tit_room list_room;
+    uint32_t list; /* the one that is being made, from 1 on */
+} tit_letter_index;
 
 struct tit_leaf {
     tit_heap *heap; /* for what is gone after each slice */
@@ -58,6 +76,7 @@ struct tit_leaf {
     tit_room glyph_end_room;
     uint32_t *letters; /* the pieces that are no regions */
     tit_room letter_room;
+    tit_letter_index index;
     tit_atom *atoms;
     tit_room atom_room;
     tit_known_glyph *known;
