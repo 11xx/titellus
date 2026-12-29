@@ -27,7 +27,7 @@ enum {
     MOST_BYTES = 64, /* for each pixel, that any one array may take; so sizes fit where addresses have 32 bits */
     SMALL_PIXELS = 1 << 16, /* below which one thread is as fast as many */
     DEFAULT_THREADS = 8,
-    FIRST_THREADS = 4, /* waking more is not worth it for a page with little on it */
+    FIRST_THREADS = 6, /* waking more is not worth it for a page with little on it */
     LARGE_PIXELS = 1 << 23, /* enough for all threads whatever is on them */
     ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
     ICON_BYTES = 31, /* for 32 pixels that are not ground: letters take fewer */
