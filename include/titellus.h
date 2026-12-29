@@ -74,8 +74,8 @@ typedef struct titellus_options {
     bool (*cancelled)(void *context); /* or null; asked now and then, by any thread */
     void *cancel_context;
     /*
-     * Most bytes that reading may take beside file, pixels and threads; 0 chooses by the picture. Below that, which is
-     * 256 MiB and 64 bytes for each pixel, pages are drawn by one thread, so that the same limit is enough every time.
+     * Most bytes that reading may take beside file, pixels and threads. 0 stands for 256 MiB, 64 bytes for each pixel
+     * and the size of the file. Below that one thread draws pages, so that a limit is enough every time or never.
      */
     size_t memory;
 } titellus_options;
