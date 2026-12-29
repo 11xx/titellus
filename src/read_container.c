@@ -21,13 +21,20 @@ typedef struct box {
     bool is_cut; /* reaches over the end of the file */
 } box;
 
-/* What the boxes hold of the codestream: all of it in one box, or parts that follow each other. */
+typedef struct part {
+    const uint8_t *data; /* null when it is missing */
+    size_t size;
+} part;
+
+/* What the boxes hold of the codestream: all of it in one box, or numbered parts. */
 typedef struct findings {
-    const uint8_t *data; /* of the first */
+    part first; /* of those in the file */
     size_t size; /* of all */
     uint32_t count;
-    bool is_complete;
-    uint8_t *joined; /* where to put the parts together, or null */
+    uint32_t wanted; /* how many there have to be, or 0 while the last one has not come */
+    bool any_order; /* the version of the file allows it */
+    part *parts; /* where to note as many as were counted before, by number, or null */
+    uint32_t room;
 } findings;
 
 static uint32_t read_big(const uint8_t *p) {
@@ -66,15 +73,25 @@ static titellus_status next_box(const uint8_t **at, const uint8_t *end, box *b) 
     return TITELLUS_OK;
 }
 
-static void add_content(findings *f, const uint8_t *data, size_t size) {
+static bool is_complete(const findings *f) {
+    return f->wanted > 0U && f->count == f->wanted;
+}
+
+/* False when the part has come before. One with a number beyond the room has a gap before it, and is of no use. */
+static bool add_part(findings *f, uint32_t number, const uint8_t *data, size_t size) {
+    const part p = {.data = data, .size = size};
     if (f->count == 0U) {
-        f->data = data;
-    }
-    if (f->joined != NULL) {
-        memcpy(f->joined + f->size, data, size);
+        f->first = p;
     }
     f->size += size;
     f->count += 1U;
+    if (f->parts != NULL && number < f->room) {
+        if (f->parts[number].data != NULL) {
+            return false;
+        }
+        f->parts[number] = p;
+    }
+    return true;
 }
 
 /* False when a box of the codestream stands where none may. */
@@ -83,26 +100,31 @@ static bool add_box(findings *f, const box *b) {
         if (f->count > 0U) {
             return false;
         }
-        add_content(f, b->content, b->size);
-        f->is_complete = true;
-        return true;
+        f->wanted = 1U;
+        return add_part(f, 0U, b->content, b->size);
     }
     if (!has_type(b, "jxlp")) {
         return true;
     }
-    if (f->is_complete) {
+    if (is_complete(f)) {
         return false;
     }
     if (b->size < INDEX_BYTES) {
         return b->is_cut;
     }
     const uint32_t index = read_big(b->content);
-    if ((index & ~(uint32_t)LAST_PART) != f->count) {
+    const uint32_t number = index & ~(uint32_t)LAST_PART;
+    if (number != f->count && !f->any_order) {
         return false;
     }
-    add_content(f, b->content + INDEX_BYTES, b->size - INDEX_BYTES);
-    f->is_complete = (index & (uint32_t)LAST_PART) != 0U;
-    return true;
+    if (number != index) {
+        if (f->wanted > 0U) {
+            return false;
+        }
+        f->wanted = number + 1U;
+    }
+    return (f->wanted == 0U || number < f->wanted) &&
+           add_part(f, number, b->content + INDEX_BYTES, b->size - INDEX_BYTES);
 }
 
 /* What other brands follow the first one is left open, as all readers do. */
@@ -128,8 +150,27 @@ static titellus_status search(const uint8_t *at, const uint8_t *end, findings *f
         if (is_first && !is_brand_known(&b)) {
             return TITELLUS_DAMAGED;
         }
+        f->any_order = f->any_order || (is_first && b.content[sizeof brand] > 0U);
     }
-    return f->is_complete ? TITELLUS_OK : TITELLUS_CUT_OFF;
+    return is_complete(f) ? TITELLUS_OK : TITELLUS_CUT_OFF;
+}
+
+/* Puts the parts together, up to the first one that is missing. */
+static titellus_status join(tit_guard *guard, const uint8_t *first, const uint8_t *end, const findings *found,
+                            tit_codestream *stream) {
+    findings f = {.room = found->count};
+    f.parts = tit_guard_calloc(guard, f.room, sizeof *f.parts);
+    stream->joined = tit_guard_alloc(guard, found->size + 1U, 1U);
+    if (f.parts != NULL && stream->joined != NULL) {
+        stream->rest = search(first, end, &f);
+        for (uint32_t i = 0; i < f.room && f.parts[i].data != NULL; ++i) {
+            memcpy(stream->joined + stream->size, f.parts[i].data, f.parts[i].size);
+            stream->size += f.parts[i].size;
+        }
+        stream->data = stream->joined;
+    }
+    tit_guard_free(guard, f.parts);
+    return (stream->data != NULL) ? TITELLUS_OK : tit_guard_status(guard);
 }
 
 static titellus_status open_boxes(tit_guard *guard, const uint8_t *file, size_t size, tit_codestream *stream) {
@@ -139,17 +180,11 @@ static titellus_status open_boxes(tit_guard *guard, const uint8_t *file, size_t 
     if (f.count == 0U) {
         return stream->rest;
     }
-    if (f.count > 1U) {
-        stream->joined = tit_guard_alloc(guard, f.size + 1U, 1U);
-        if (stream->joined == NULL) {
-            return tit_guard_status(guard);
-        }
-        f = (findings){.joined = stream->joined};
-        search(first, file + size, &f);
-        f.data = stream->joined;
+    if (f.count > 1U || (f.any_order && f.wanted != 1U)) {
+        return join(guard, first, file + size, &f, stream);
     }
-    stream->data = f.data;
-    stream->size = f.size;
+    stream->data = f.first.data;
+    stream->size = f.first.size;
     return TITELLUS_OK;
 }
 

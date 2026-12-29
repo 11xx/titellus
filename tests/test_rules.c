@@ -131,10 +131,12 @@ static void check_container(const char *letters, titellus_status want) {
 }
 
 static void check_containers(void) {
-    static const char *const sound[] = {"tw", "nw", "to", "txw", "txwx", "t012L", "t0x1x2xLx"};
-    static const char *const damaged[] = {"w",   "bw",  "mw",    "sw",   "xtw",    "ttw",  "tww",
-                                          "t0w", "tw0", "t102L", "t02L", "t012LL", "tL012"};
-    static const char *const cut[] = {"", "t", "tx", "tc", "twy", "t012", "t0"};
+    static const char *const sound[] = {"tw",        "nw",    "to",    "txw",     "txwx", "t012L",
+                                        "t0x1x2xLx", "n012L", "n102L", "nxL2x10", "n0L21"};
+    static const char *const damaged[] = {"w",      "bw",     "mw",     "sw",     "xtw",    "ttw",   "tww",
+                                          "t0w",    "tw0",    "t102L",  "t02L",   "t012LL", "tL012", "n0012L",
+                                          "nL0012", "n012LL", "nLL012", "n21L20", "nw0",    "n1w"};
+    static const char *const cut[] = {"", "t", "tx", "tc", "twy", "t012", "t0", "n1", "n10", "nL12", "n01L"};
     for (size_t i = 0; i < sizeof sound / sizeof *sound; ++i) {
         check_container(sound[i], TITELLUS_OK);
     }
