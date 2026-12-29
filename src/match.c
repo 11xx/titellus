@@ -14,9 +14,7 @@ struct tit_matcher {
     uint32_t *homes; /* for each such column the one of a piece that holds the same, counted through all words */
     uint32_t *piece_of; /* for each column of a word that is in a piece, that piece */
     uint32_t *sheet_columns; /* the columns of all pieces, one piece behind the other */
-    uint32_t *sheet_quads; /* like quads, for them */
-    uint32_t *sheet_heads;
-    uint32_t sheet_shift;
+    tit_chains sheet; /* of these columns */
     uint32_t *cut_heads; /* chains of the cuts, one more than their numbers */
     uint32_t cut_shift;
     uint32_t *cut_next;
@@ -260,28 +258,17 @@ static bool link_sheet(tit_matcher *m) {
     for (uint32_t i = 0; i < m->strip_pieces; ++i) {
         count += found->pieces[i].width;
     }
-    m->sheet_shift = tit_slot_shift(count);
     m->sheet_columns = tit_new((count + 1U) * sizeof *m->sheet_columns);
-    m->sheet_quads = tit_new((count + 1U) * sizeof *m->sheet_quads);
-    m->sheet_heads = tit_new_zeroed((size_t)1 << (64U - m->sheet_shift), sizeof *m->sheet_heads);
-    if (m->sheet_columns == NULL || m->sheet_quads == NULL || m->sheet_heads == NULL) {
+    if (m->sheet_columns == NULL || !tit_open_chains(&m->sheet, count)) {
         return false;
     }
-    uint32_t at = 0;
     for (uint32_t i = 0; i < m->strip_pieces; ++i) {
         const tit_piece *p = &found->pieces[i];
         const uint32_t first = m->d.words->words[p->word].columns + p->x;
-        const tit_column *columns = m->d.words->columns + first;
-        for (uint32_t x = 0; x < p->width; ++x, ++at) {
-            m->sheet_columns[at] = first + x;
-            m->sheet_quads[at] = 0;
-            if (x + TIT_QUAD <= p->width && columns[x].end != 0U && columns[x + 1U].end != 0U &&
-                columns[x + 2U].end != 0U) {
-                uint32_t *head = &m->sheet_heads[tit_slot(tit_quad_key(columns + x), m->sheet_shift)];
-                m->sheet_quads[at] = *head;
-                *head = at + 1U;
-            }
+        for (uint32_t x = 0; x < p->width; ++x) {
+            m->sheet_columns[m->sheet.count + x] = first + x;
         }
+        tit_add_columns(&m->sheet, m->d.words->columns + first, p->width);
     }
     return true;
 }
@@ -293,8 +280,8 @@ static uint32_t match_sheet(const tit_matcher *m, const tit_word *w, uint32_t x,
     const tit_word *from = &m->d.words->words[p->word];
     const uint32_t left = from->columns + p->x + p->width - column;
     const tit_column *own = m->d.words->columns + w->columns + x;
-    if (left <= longest || limit <= longest || own[longest].hash != m->d.words->columns[column + longest].hash) {
-        return 0U; /* it cannot be longer */
+    if (left <= longest) {
+        return 0U;
     }
     const uint32_t length = tit_match_length(own, m->d.words->columns + column, (left < limit) ? left : limit);
     const tit_columns_view view = {
@@ -303,6 +290,31 @@ static uint32_t match_sheet(const tit_matcher *m, const tit_word *w, uint32_t x,
         .stride = from->width,
     };
     return (length > 0U && tit_same_part(m->d.words, w, x, &view, length)) ? length : 0U;
+}
+
+/* The longest stretch on the sheet that begins like the columns of a glyph from here on, if longer than one known. */
+static uint32_t find_on_sheet(const tit_matcher *m, const tit_word *w, uint32_t x, uint32_t limit, uint32_t longest,
+                              uint32_t *source) {
+    const tit_chains *c = &m->sheet;
+    const tit_column *own = m->d.words->columns + w->columns + x;
+    const tit_reach_keys keys = tit_find_keys(own, limit);
+    for (uint32_t r = 0; r < TIT_REACHES && (r == TIT_FAR || longest < TIT_LONG); ++r) {
+        uint32_t next = keys.has[r] ? c->heads[r][tit_slot(keys.of[r], c->shift)] : 0U;
+        for (uint32_t tries = (r == TIT_FAR) ? TIT_LONG_TRIES : TIT_TRIES; next != 0U && longest < limit && tries > 0U;
+             --tries) {
+            const uint32_t at = next - 1U;
+            next = c->before[r][at];
+            if (at + longest >= c->count || c->hashes[at + longest] != own[longest].hash) {
+                continue; /* it cannot be longer */
+            }
+            const uint32_t length = match_sheet(m, w, x, limit, m->sheet_columns[at], longest);
+            if (length > longest) {
+                longest = length;
+                *source = m->sheet_columns[at];
+            }
+        }
+    }
+    return longest;
 }
 
 /* Where the columns end that one piece holds from the home of a column of a new glyph on, side by side as here. */
@@ -339,14 +351,7 @@ static void improve_entry(tit_matcher *m, uint32_t index, tit_step_back *steps) 
         uint32_t length = at_home;
         uint32_t source = homes[x];
         if (x + TIT_QUAD <= g->width && x >= covered && source != w->columns + g->x + x) {
-            uint32_t at = m->sheet_heads[tit_slot(tit_quad_key(own + x), m->sheet_shift)];
-            for (uint32_t tries = TIT_TRIES; at != 0U && tries > 0U; --tries, at = m->sheet_quads[at - 1U]) {
-                const uint32_t more = match_sheet(m, w, g->x + x, g->width - x, m->sheet_columns[at - 1U], length);
-                if (more > length) {
-                    length = more;
-                    source = m->sheet_columns[at - 1U];
-                }
-            }
+            length = find_on_sheet(m, w, g->x + x, g->width - x, length, &source);
             covered = (length > 4U * TIT_QUAD) ? x + length - 2U * TIT_QUAD : 0U;
         }
         for (uint32_t i = (in_run && length == at_home) ? length + 1U : 1U; i <= length; ++i) {
@@ -497,8 +502,7 @@ void tit_free_matcher(tit_matcher *m) {
     tit_drop(m->homes);
     tit_drop(m->piece_of);
     tit_drop(m->sheet_columns);
-    tit_drop(m->sheet_quads);
-    tit_drop(m->sheet_heads);
+    tit_free_chains(&m->sheet);
     tit_drop(m->cut_heads);
     tit_drop(m->cut_next);
     tit_drop(m->atoms);

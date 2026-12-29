@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "cpu.h"
 #include "memory.h"
 #include "slots.h"
 
@@ -20,8 +21,43 @@ const tit_column *tit_glyph_columns(const tit_words *words, const tit_glyph *g) 
     return words->columns + words->words[g->word].columns + g->x;
 }
 
-bool tit_same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
-                  uint32_t height) {
+#if TIT_X86
+
+#include <immintrin.h>
+
+/* Up to seven cells behind each row are loaded too. */
+TIT_AVX2 static bool same_box_avx2(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b,
+                                   uint32_t width, uint32_t height) {
+    const uint32_t whole = (width - 1U) / 8U * 8U;
+    const __m256i used =
+        _mm256_cmpgt_epi32(_mm256_set1_epi32((int32_t)(width - whole)), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+    for (uint32_t y = 0; y < height; ++y, a += stride_a, b += stride_b) {
+        __m256i unlike = _mm256_setzero_si256();
+        for (uint32_t x = 0; x < whole; x += 8U) {
+            unlike =
+                _mm256_or_si256(unlike, _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(const void *)(a + x)),
+                                                         _mm256_loadu_si256((const __m256i *)(const void *)(b + x))));
+        }
+        const __m256i last = _mm256_xor_si256(_mm256_loadu_si256((const __m256i *)(const void *)(a + whole)),
+                                              _mm256_loadu_si256((const __m256i *)(const void *)(b + whole)));
+        unlike = _mm256_or_si256(unlike, _mm256_and_si256(last, used));
+        if (_mm256_testz_si256(unlike, unlike) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+#endif
+
+/* Whether two boxes of cells of words are alike. */
+static bool same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
+                     uint32_t height) {
+#if TIT_X86
+    if (width > 0U && tit_cpu_has_avx2()) {
+        return same_box_avx2(a, stride_a, b, stride_b, width, height);
+    }
+#endif
     for (uint32_t y = 0; y < height; ++y) {
         const uint32_t *row_a = a + (size_t)y * stride_a;
         const uint32_t *row_b = b + (size_t)y * stride_b;
@@ -97,8 +133,8 @@ static void check_batch(void *context, uint32_t worker, uint32_t index) {
         const tit_word *a = &words->words[g->word];
         const tit_word *b = &words->words[e->word];
         if (g->width != e->width || g->height != e->height ||
-            !tit_same_box(words->cells + a->cells + (size_t)g->top * a->width + g->x, a->width,
-                          words->cells + b->cells + (size_t)e->top * b->width + e->x, b->width, g->width, g->height)) {
+            !same_box(words->cells + a->cells + (size_t)g->top * a->width + g->x, a->width,
+                      words->cells + b->cells + (size_t)e->top * b->width + e->x, b->width, g->width, g->height)) {
             d->entry_of[i] = TIT_NONE;
             atomic_store(&d->has_lies, true);
         }
@@ -138,39 +174,101 @@ static bool settle_lies(tit_dictionary *d) {
     return true;
 }
 
-uint64_t tit_quad_key(const tit_column *columns) {
+static uint64_t mix_key(uint64_t key, uint64_t more) {
+    key = (key ^ more) * UINT64_C(0x9E3779B97F4A7C15);
+    return key ^ key >> 29U;
+}
+
+/* What tells a column apart that stands beside another one. */
+static uint64_t beside(const tit_column *first, const tit_column *column) {
+    const uint32_t top = (uint32_t)column->top - first->top + 0x10000U;
+    return column->hash + top * UINT64_C(0xD6E8FEB86659FD93);
+}
+
+static uint64_t near_key(const tit_column *columns) {
     uint64_t key = columns[0].hash;
     for (uint32_t i = 1; i < TIT_QUAD; ++i) {
-        const uint32_t top = (uint32_t)columns[i].top - columns[0].top + 0x10000U;
-        key = (key ^ (columns[i].hash + top * UINT64_C(0xD6E8FEB86659FD93))) * UINT64_C(0x9E3779B97F4A7C15);
-        key ^= key >> 29U;
+        key = mix_key(key, beside(&columns[0], &columns[i]));
     }
     return key;
 }
 
-/* Links the places in the dictionary where probably the same few columns begin. */
-static bool link_quads(tit_dictionary *d) {
-    const size_t count = d->entries[d->entry_count].start;
-    const uint32_t shift = tit_slot_shift(count);
-    uint32_t *heads = tit_new_zeroed((size_t)1 << (64U - shift), sizeof *heads);
-    d->owners = tit_new((count + 1U) * sizeof *d->owners);
-    d->quads = tit_new_zeroed(count + 1U, sizeof *d->quads);
-    const bool ok = heads != NULL && d->owners != NULL && d->quads != NULL;
-    for (uint32_t i = 0; ok && i < d->entry_count; ++i) {
-        const tit_glyph *g = &d->words->glyphs[d->entries[i].glyph];
-        const tit_column *columns = tit_glyph_columns(d->words, g);
-        const uint32_t start = d->entries[i].start;
-        for (uint32_t x = 0; x < g->width; ++x) {
-            d->owners[start + x] = i;
-            if (x + TIT_QUAD <= g->width) {
-                uint32_t *head = &heads[tit_slot(tit_quad_key(columns + x), shift)];
-                d->quads[start + x] = *head;
-                *head = start + x + 1U;
-            }
-        }
+/* The key of TIT_LONG columns from those of their halves. */
+static uint64_t far_key(const tit_column *columns, uint64_t first, uint64_t second) {
+    const uint32_t top = (uint32_t)columns[TIT_QUAD].top - columns[0].top + 0x10000U;
+    return mix_key(first, second + top * UINT64_C(0xD6E8FEB86659FD93));
+}
+
+tit_reach_keys tit_find_keys(const tit_column *columns, uint32_t count) {
+    tit_reach_keys keys = {.has = {[TIT_NEAR] = count >= TIT_QUAD, [TIT_FAR] = count >= TIT_LONG}};
+    keys.of[TIT_NEAR] = keys.has[TIT_NEAR] ? near_key(columns) : 0U;
+    if (keys.has[TIT_FAR]) {
+        keys.of[TIT_FAR] = far_key(columns, keys.of[TIT_NEAR], near_key(columns + TIT_QUAD));
     }
-    tit_drop(heads);
+    return keys;
+}
+
+bool tit_open_chains(tit_chains *c, size_t columns) {
+    *c = (tit_chains){.shift = tit_slot_shift(columns), .hashes = tit_new((columns + 1U) * sizeof *c->hashes)};
+    bool ok = c->hashes != NULL;
+    for (uint32_t r = 0; r < TIT_REACHES; ++r) {
+        c->before[r] = tit_new_zeroed(columns + 1U, sizeof *c->before[r]);
+        c->heads[r] = tit_new_zeroed((size_t)1 << (64U - c->shift), sizeof *c->heads[r]);
+        ok = ok && c->before[r] != NULL && c->heads[r] != NULL;
+    }
     return ok;
+}
+
+void tit_free_chains(tit_chains *c) {
+    tit_drop(c->hashes);
+    for (uint32_t r = 0; r < TIT_REACHES; ++r) {
+        tit_drop(c->before[r]);
+        tit_drop(c->heads[r]);
+    }
+}
+
+static void link(tit_chains *c, tit_reach reach, uint64_t key, uint32_t at) {
+    uint32_t *head = &c->heads[reach][tit_slot(key, c->shift)];
+    c->before[reach][at] = *head;
+    *head = at + 1U;
+}
+
+void tit_add_columns(tit_chains *c, const tit_column *columns, uint32_t count) {
+    uint64_t keys[TIT_QUAD] = {0}; /* of the last columns with one, each in the place that its number has here */
+    uint32_t inked = 0; /* columns without a blank one, up to this one */
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t at = c->count + i;
+        c->hashes[at] = columns[i].hash;
+        inked = (columns[i].end != 0U) ? inked + 1U : 0U;
+        if (inked < TIT_QUAD) {
+            continue;
+        }
+        const uint64_t key = near_key(columns + i + 1U - TIT_QUAD);
+        link(c, TIT_NEAR, key, at + 1U - TIT_QUAD);
+        if (inked >= TIT_LONG) {
+            const uint64_t far = far_key(columns + i + 1U - TIT_LONG, keys[i % TIT_QUAD], key);
+            link(c, TIT_FAR, far, at + 1U - TIT_LONG);
+        }
+        keys[i % TIT_QUAD] = key;
+    }
+    c->count += count;
+}
+
+/* Links the places in the dictionary where probably the same few columns begin. */
+static bool link_columns(tit_dictionary *d) {
+    const size_t count = d->entries[d->entry_count].start;
+    d->owners = tit_new((count + 1U) * sizeof *d->owners);
+    if (d->owners == NULL || !tit_open_chains(&d->chains, count)) {
+        return false;
+    }
+    for (uint32_t i = 0; i < d->entry_count; ++i) {
+        const tit_glyph *g = &d->words->glyphs[d->entries[i].glyph];
+        for (uint32_t x = 0; x < g->width; ++x) {
+            d->owners[d->entries[i].start + x] = i;
+        }
+        tit_add_columns(&d->chains, tit_glyph_columns(d->words, g), g->width);
+    }
+    return true;
 }
 
 static tit_columns_view view_entry(const tit_dictionary *d, uint32_t column) {
@@ -203,8 +301,8 @@ bool tit_same_part(const tit_words *words, const tit_word *w, uint32_t x, const 
     tit_find_column_rows(words->columns + w->columns + x, length, &top_a, &end_a);
     tit_find_column_rows(from->columns, length, &top_b, &end_b);
     return end_a - top_a == end_b - top_b &&
-           tit_same_box(words->cells + w->cells + (size_t)top_a * w->width + x, w->width,
-                        from->cells + (size_t)top_b * from->stride, from->stride, length, end_a - top_a);
+           same_box(words->cells + w->cells + (size_t)top_a * w->width + x, w->width,
+                    from->cells + (size_t)top_b * from->stride, from->stride, length, end_a - top_a);
 }
 
 void tit_offer(tit_step_back *step, uint32_t cost, uint32_t from, uint32_t source) {
@@ -219,18 +317,26 @@ static uint32_t try_part(const tit_dictionary *d, planner *p, const tit_word *w,
     const tit_column *own = d->words->columns + w->columns + x;
     uint32_t longest = 0;
     uint32_t source = TIT_NONE;
-    uint32_t candidate = d->quads[column];
-    for (uint32_t tries = TIT_TRIES; candidate != 0U && tries > 0U; --tries, candidate = d->quads[candidate - 1U]) {
-        const tit_columns_view from = view_entry(d, candidate - 1U);
-        uint32_t limit = (from.count < end - x) ? from.count : end - x;
-        limit = (limit < column - (candidate - 1U)) ? limit : column - (candidate - 1U);
-        if (limit <= longest || own[longest].hash != from.columns[longest].hash) {
-            continue; /* it cannot be longer */
-        }
-        const uint32_t length = tit_match_length(own, from.columns, limit);
-        if (length > longest) {
-            longest = length;
-            source = candidate - 1U;
+    const uint64_t *hashes = d->chains.hashes;
+    for (uint32_t r = 0; r < TIT_REACHES && longest < TIT_LONG; ++r) {
+        const uint32_t *before = d->chains.before[r];
+        uint32_t candidate = before[column];
+        for (uint32_t tries = (r == TIT_FAR) ? TIT_LONG_TRIES : TIT_TRIES;
+             candidate != 0U && x + longest < end && tries > 0U; --tries) {
+            const uint32_t at = candidate - 1U;
+            candidate = before[at];
+            /* One column more has to agree, which begins no later than one of the own glyph, so there is one. */
+            if (hashes[at + longest] != own[longest].hash) {
+                continue;
+            }
+            const tit_columns_view from = view_entry(d, at);
+            uint32_t limit = (from.count < end - x) ? from.count : end - x;
+            limit = (limit < column - at) ? limit : column - at;
+            const uint32_t length = tit_match_length(own, from.columns, limit);
+            if (length > longest) {
+                longest = length;
+                source = at;
+            }
         }
     }
     if (longest < TIT_QUAD) {
@@ -434,7 +540,7 @@ bool tit_make_dictionary(tit_dictionary *d, tit_pool *pool, const tit_words *wor
         return false;
     }
     tit_pool_run(pool, d->batch_count, check_batch, d);
-    if ((atomic_load(&d->has_lies) && !settle_lies(d)) || !link_quads(d)) {
+    if ((atomic_load(&d->has_lies) && !settle_lies(d)) || !link_columns(d)) {
         return false;
     }
     tit_pool_run(pool, d->batch_count, plan_batch, d);
@@ -449,5 +555,5 @@ void tit_free_dictionary(tit_dictionary *d) {
     tit_drop(d->entry_of);
     tit_drop(d->entries);
     tit_drop(d->owners);
-    tit_drop(d->quads);
+    tit_free_chains(&d->chains);
 }

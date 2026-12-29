@@ -16,7 +16,9 @@ enum {
     TIT_USED_CUT_BITS = 15,
     TIT_PART_BITS = 34, /* of a part of a glyph, which may have been used before or not */
     TIT_QUAD = 3, /* columns that have to agree before a match inside a glyph is looked at */
-    TIT_TRIES = 32, /* most of which end at the first look */
+    TIT_LONG = 2 * TIT_QUAD, /* that are looked for first, because few places share so many */
+    TIT_TRIES = 8, /* for each of the two */
+    TIT_LONG_TRIES = 64,
     TIT_GLYPHS_AT_ONCE = 64,
 };
 
@@ -55,13 +57,40 @@ typedef struct tit_step_back {
     uint32_t source; /* the first column of the match, or TIT_NONE for new columns */
 } tit_step_back;
 
+/*
+ * Columns of glyphs or pieces, one behind the other, and for each place the last one before it where probably the same
+ * TIT_QUAD or TIT_LONG columns begin. Places in heads and before are one more than they are, or 0.
+ */
+typedef enum tit_reach {
+    TIT_FAR,
+    TIT_NEAR,
+} tit_reach;
+
+enum {
+    TIT_REACHES = TIT_NEAR + 1,
+};
+
+typedef struct tit_chains {
+    uint64_t *hashes; /* of the columns */
+    uint32_t *before[TIT_REACHES];
+    uint32_t *heads[TIT_REACHES];
+    uint32_t shift;
+    uint32_t count; /* of columns so far */
+} tit_chains;
+
+/* The keys of the columns that begin at one; has tells which of them there are. */
+typedef struct tit_reach_keys {
+    uint64_t of[TIT_REACHES];
+    bool has[TIT_REACHES];
+} tit_reach_keys;
+
 typedef struct tit_dictionary {
     const tit_words *words;
     uint32_t *entry_of; /* of each glyph */
     tit_entry *entries;
     uint32_t entry_count;
     uint32_t *owners; /* the entry of each column of the dictionary */
-    uint32_t *quads; /* for each such column one more than the last one before it in the same slot, or 0 */
+    tit_chains chains; /* of these columns */
     tit_batch *batches;
     uint32_t batch_count;
     _Atomic bool has_lies; /* glyphs with equal hashes that are not alike */
@@ -75,13 +104,16 @@ void tit_free_dictionary(tit_dictionary *d);
 /* What the search for matches on the sheet needs too. */
 const tit_column *tit_glyph_columns(const tit_words *words, const tit_glyph *g);
 
-/* Whether boxes of the same size hold the same cells. */
-bool tit_same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
-                  uint32_t height);
-
 /* The rows that these columns use. */
 void tit_find_column_rows(const tit_column *columns, uint32_t count, uint32_t *top, uint32_t *end);
-uint64_t tit_quad_key(const tit_column *columns);
+
+/* False when memory runs out; free them all the same. */
+bool tit_open_chains(tit_chains *c, size_t columns);
+void tit_free_chains(tit_chains *c);
+
+/* Adds some columns side by side, in which blank ones may be. */
+void tit_add_columns(tit_chains *c, const tit_column *columns, uint32_t count);
+tit_reach_keys tit_find_keys(const tit_column *columns, uint32_t count);
 uint32_t tit_match_length(const tit_column *a, const tit_column *b, uint32_t limit);
 /* The columns behind one in the dictionary, up to the end of its entry. */
 typedef struct tit_columns_view {
