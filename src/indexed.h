@@ -28,7 +28,7 @@ typedef struct tit_stretch {
 
 typedef struct tit_indexed {
     tit_frame frame;
-    const int16_t *palette; /* first channel first */
+    const int32_t *palette; /* first channel first */
     uint32_t colours;
     uint32_t channels;
     uint32_t classes;

@@ -2,6 +2,7 @@
 #define TIT_FRAME_H
 
 #include "entropy.h"
+#include "format.h"
 #include "pool.h"
 
 /*
@@ -35,10 +36,15 @@ typedef struct tit_frame {
     uint32_t group_dim; /* a power of two from TIT_MIN_GROUP_DIM to TIT_MAX_GROUP_DIM */
     uint32_t slot; /* of a sheet: the number from 0 to 3 that patches know it by */
     bool has_alpha;
+    bool is_grey;
     bool has_patches; /* the shared section begins with them */
     tit_section shared; /* unused when there is one group */
     const tit_section *groups;
 } tit_frame;
+
+static inline uint32_t tit_frame_channels(const tit_frame *frame) {
+    return (frame->is_grey ? 1U : 3U) + (frame->has_alpha ? 1U : 0U);
+}
 
 uint32_t tit_frame_group_count(const tit_frame *frame);
 
@@ -66,7 +72,8 @@ bool tit_add_parts(tit_file *file, const tit_section *parts, uint32_t count);
  * Appends the signature and the header of a file with these frames, after a container where they are too much for a
  * plain one.
  */
-bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool has_alpha, const tit_file *frames);
+bool tit_put_file_header(tit_bits *out, tit_pool *pool, uint32_t width, uint32_t height, const tit_format *format,
+                         const tit_file *frames);
 
 /* Appends what stands before the sections of a frame, which follow it, the shared one first. */
 bool tit_put_frame_header(tit_bits *out, const tit_frame *frame);

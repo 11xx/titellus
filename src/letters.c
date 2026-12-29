@@ -300,7 +300,7 @@ bool tit_add_letters(tit_file *file, tit_pool *pool, const tit_letters *letters)
             .frame = letters->frame,
             .palette = letters->palette,
             .colours = letters->colours,
-            .channels = letters->frame.has_alpha ? 4U : 3U,
+            .channels = tit_frame_channels(&letters->frame),
             .classes = letters->classes,
             .starts = letters->starts,
             .predictors = c->predictors,

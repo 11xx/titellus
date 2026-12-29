@@ -387,7 +387,8 @@ static void check_layouts(uint32_t seed, bool is_photograph) {
             memcpy(pixels + at * bytes, ordered, bytes);
         }
         const size_t stride = page.width * bytes;
-        const titellus_picture same = {pixels, stride, page.width, page.height, layout};
+        const titellus_picture same = {
+            .pixels = pixels, .stride = stride, .width = page.width, .height = page.height, .layout = layout};
         uint8_t *file = NULL;
         size_t size = 0;
         CHECK(titellus_write(&same, NULL, &file, &size) == TITELLUS_OK);

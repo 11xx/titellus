@@ -1,8 +1,10 @@
 #include "alpha.h"
 
 #include <stdatomic.h>
+#include <string.h>
 
 #include "cpu.h"
+#include "deep.h"
 #include "memory.h"
 
 #if TIT_X86
@@ -115,7 +117,7 @@ static void place_band(void *context, uint32_t worker, uint32_t index) {
 }
 
 /* The values that occur, in their order. Gives their number. */
-static uint32_t fill_palette(alpha_work *w, uint32_t band_count, int16_t *palette) {
+static uint32_t fill_palette(alpha_work *w, uint32_t band_count, int32_t *palette) {
     uint8_t values[VALUES];
     uint32_t count = 0;
     for (uint32_t v = 0; v < VALUES; ++v) {
@@ -128,18 +130,17 @@ static uint32_t fill_palette(alpha_work *w, uint32_t band_count, int16_t *palett
             values[count++] = (uint8_t)v;
         }
     }
-    for (uint32_t i = 0; i < count; ++i) { /* black below the colours of the page */
-        palette[i] = 0;
-        palette[count + i] = 0;
-        palette[2U * count + i] = 0;
-        palette[3U * count + i] = values[i];
+    const uint32_t colours = w->view->format->is_grey ? 1U : 3U;
+    memset(palette, 0, (size_t)colours * count * sizeof *palette); /* black below the colours of the page */
+    for (uint32_t i = 0; i < count; ++i) {
+        palette[colours * count + i] = (w->view->deep != NULL) ? w->view->deep->alphas[values[i]] : values[i];
     }
     return count;
 }
 
 bool tit_code_alpha(tit_indexed_code *code, tit_pool *pool, const tit_view *view) {
     const uint32_t band_count = (view->height + BAND_ROWS - 1U) / BAND_ROWS;
-    int16_t palette[CHANNELS * VALUES];
+    int32_t palette[CHANNELS * VALUES];
     alpha_work w = {
         .view = view,
         .has_avx2 = tit_cpu_has_avx2(),
@@ -157,14 +158,15 @@ bool tit_code_alpha(tit_indexed_code *code, tit_pool *pool, const tit_view *view
                       .width = view->width,
                       .height = view->height,
                       .group_dim = TIT_STEPS_GROUP,
-                      .has_alpha = true},
+                      .has_alpha = true,
+                      .is_grey = view->format->is_grey},
             .bands = rows,
             .band_rows = BAND_ROWS,
             .palette = palette,
             .colours = fill_palette(&w, band_count, palette),
-            .channels = CHANNELS,
             .has_slopes = true,
         };
+        s.channels = tit_frame_channels(&s.frame);
         tit_pool_run(pool, band_count, place_band, &w);
         for (uint32_t b = 0; b < band_count; ++b) {
             rows[b] = (tit_step_rows){.steps = w.bands[b].steps, .ends = w.bands[b].ends};

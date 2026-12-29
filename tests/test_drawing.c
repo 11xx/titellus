@@ -71,7 +71,8 @@ static size_t check_colours(uint32_t colours, layout kind, bool has_alpha, bool 
         CHECK(frames.is_wide == is_wide);
         tit_bits header = {0};
         tit_file file = {0};
-        CHECK(tit_put_file_header(&header, WIDTH, HEIGHT, has_alpha, &frames) && tit_add_bits(&file, &header) &&
+        const tit_format format = tit_usual_format(has_alpha);
+        CHECK(tit_put_file_header(&header, pool, WIDTH, HEIGHT, &format, &frames) && tit_add_bits(&file, &header) &&
               tit_add_parts(&file, frames.parts, frames.count));
         uint8_t *joined = tit_join_file(pool, &file, &size);
         CHECK(joined != NULL);

@@ -45,7 +45,7 @@ static void check_sheet(tit_pool *pool, uint32_t width, uint32_t height, bool is
     const size_t pixels = (size_t)width * height;
     uint16_t *places = malloc(pixels * sizeof *places);
     uint8_t *read = malloc(pixels * 4U);
-    int16_t palette[3U * COLOURS]; /* all of red first */
+    int32_t palette[3U * COLOURS]; /* all of red first */
     uint32_t starts[CLASSES];
     tit_stretch stretches[CLASSES];
     CHECK(places != NULL && read != NULL);
@@ -93,13 +93,14 @@ static void check_sheet(tit_pool *pool, uint32_t width, uint32_t height, bool is
         free(places);
         return;
     }
-    CHECK(tit_put_file_header(&header, width, height, false, &frames) && tit_add_bits(&file, &header));
+    const tit_format format = tit_usual_format(false);
+    CHECK(tit_put_file_header(&header, pool, width, height, &format, &frames) && tit_add_bits(&file, &header));
     CHECK(tit_add_parts(&file, frames.parts, frames.count));
     size_t size = 0;
     uint8_t *data = tit_join_file(pool, &file, &size);
     CHECK(data != NULL && titellus_read(data, size, NULL, TITELLUS_RGBA, read, (size_t)width * 4U) == TITELLUS_OK);
     for (size_t i = 0; i < pixels; ++i) {
-        const int16_t *colour = palette + places[i];
+        const int32_t *colour = palette + places[i];
         const uint8_t rgba[4] = {(uint8_t)colour[0], (uint8_t)colour[COLOURS], (uint8_t)colour[2U * COLOURS], 255U};
         CHECK(memcmp(rgba, read + i * 4U, sizeof rgba) == 0);
     }

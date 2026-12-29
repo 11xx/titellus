@@ -4,7 +4,9 @@
 #include <string.h>
 
 #include "alpha.h"
+#include "deep.h"
 #include "drawing.h"
+#include "format.h"
 #include "ground.h"
 #include "layer.h"
 #include "layout.h"
@@ -129,6 +131,17 @@ static bool is_filled(const writer *w) {
     return w->regions.count == 1U && r->width == w->view.width && r->height == w->view.height;
 }
 
+/* Of pixels that stand for others. False when memory runs out, and when there are too many for a page. */
+static bool name_cells(writer *w) {
+    bool fits = true;
+    if (w->view.deep == NULL || atomic_load(&w->failed)) {
+        return true;
+    }
+    const bool ok = tit_deep_name_cells(w->view.deep, w->pool, w->bands, w->band_count, &fits);
+    w->words.is_tangled = ok && !fits;
+    return ok && fits;
+}
+
 /* Reads the rows and finds the words in them, once more where drawings turn up, unless one of these is all there is. */
 static bool find_words(writer *w) {
     tit_regions drawings = {0};
@@ -139,6 +152,9 @@ static bool find_words(writer *w) {
     }
     if (marks > FULL_MARKS) {
         tit_pool_widen(w->pool);
+    }
+    if (!name_cells(w)) {
+        return w->words.is_tangled;
     }
     bool ok =
         !atomic_load(&w->failed) && tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &drawings);
@@ -153,8 +169,8 @@ static bool find_words(writer *w) {
             w->regions.items[0].map_cost = clearly_map; /* what stands on a ground is no photograph */
         } else if (ok) {
             tit_pool_run(w->pool, w->band_count, read_band, w);
-            ok =
-                !atomic_load(&w->failed) && tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, NULL);
+            ok = name_cells(w) && !atomic_load(&w->failed) &&
+                 tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, NULL);
         }
     }
     tit_drop(drawings.items);
@@ -265,7 +281,9 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     }
     ok = ok && (!has_alpha || tit_add_indexed(&p.sheets, &p.alpha, NULL));
     tit_count_frame(&p.sheets, w->view.width, w->view.height);
-    ok = ok && tit_put_file_header(&w->front, w->view.width, w->view.height, has_alpha, &p.sheets) &&
+    tit_format format = *w->view.format;
+    format.has_alpha = has_alpha;
+    ok = ok && tit_put_file_header(&w->front, w->pool, w->view.width, w->view.height, &format, &p.sheets) &&
          tit_add_bits(file, &w->front) && tit_add_parts(file, p.sheets.parts, p.sheets.count) &&
          tit_add_indexed(file, &p.layer, (w->matches.place_count > 0U) ? &p.patches : NULL);
     const size_t size = ok ? tit_file_size(file) : 0U;
@@ -311,10 +329,37 @@ static titellus_status check_size(uint32_t width, uint32_t height, titellus_layo
     return (fits && can_count) ? TITELLUS_OK : TITELLUS_TOO_LARGE;
 }
 
+/* What the pixels stand for is only looked for in what is no photograph at first sight. */
+static bool prepare_deep(writer *w, bool *is_photo) {
+    tit_deep *deep = w->view.deep;
+    bool fits = true;
+    const bool ok = tit_is_all_photo(&w->view, is_photo) && (*is_photo || tit_deep_name_colours(deep, w->pool, &fits));
+    *is_photo = *is_photo || !fits;
+    return ok;
+}
+
+static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
+    const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = FLT_MAX};
+    tit_pool_widen(w->pool);
+    w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha);
+}
+
 static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     const tit_view *v = &w->view;
     if ((uint64_t)v->width * v->height > LARGE_PIXELS) {
         tit_pool_widen(w->pool);
+    }
+    if (v->deep != NULL) {
+        bool is_photo = false;
+        has_alpha = has_alpha && !v->deep->is_opaque;
+        w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
+        if (!prepare_deep(w, &is_photo)) {
+            return false;
+        }
+        if (is_photo) {
+            return put_photo(w, has_alpha, file);
+        }
     }
     const bool translucent = has_alpha && !tit_is_opaque(w->pool, v);
     if (translucent && (uint64_t)v->width * v->height <= ICON_PIXELS) {
@@ -326,9 +371,7 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
         return false;
     }
     if (is_photo) {
-        const tit_region all = {.width = v->width, .height = v->height, .map_cost = FLT_MAX};
-        tit_pool_widen(w->pool);
-        return put_whole(w, file, &all, translucent);
+        return put_photo(w, translucent, file);
     }
     if (!read_page(w, !translucent)) {
         return false;
@@ -336,12 +379,44 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     return is_filled(w) ? put_whole(w, file, w->regions.items, translucent) : put_picture(w, file, translucent);
 }
 
+/* What the header will say. False when it cannot, or when the bits do not go with the layout. */
+static bool describe(const titellus_picture *picture, tit_format *format) {
+    const uint32_t most = tit_layout_is_wide(picture->layout) ? 16U : 8U;
+    *format = (tit_format){
+        .bits = (picture->bits != 0U) ? picture->bits : most,
+        .is_grey = tit_layout_is_grey(picture->layout),
+        .is_multiplied = picture->is_multiplied,
+        .colour = {.primaries = TIT_SRGB_PRIMARIES, .transfer = TIT_SRGB_TRANSFER},
+    };
+    if (picture->colour != NULL) {
+        format->colour = *picture->colour;
+    }
+    return format->bits >= 8U && format->bits <= most && tit_format_is_sound(format);
+}
+
+/* Makes something that pages can be found in of a picture that is not of the usual kind. False without memory. */
+static bool open_deep(writer *w, tit_deep *deep, const titellus_picture *picture, bool *is_sound) {
+    if (!tit_deep_open(deep, w->pool, picture, w->view.format->bits, is_sound)) {
+        return false;
+    }
+    w->view.pixels = (const uint8_t *)deep->stand_in;
+    w->view.stride = (size_t)picture->width * sizeof *deep->stand_in;
+    w->view.bytes = sizeof *deep->stand_in;
+    w->view.is_swapped = false;
+    w->view.deep = deep;
+    return true;
+}
+
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
                                size_t *size) {
     const titellus_status status = check_size(picture->width, picture->height, picture->layout);
+    tit_format format;
+    if (status != TITELLUS_OK) {
+        return status;
+    }
     const uint32_t bytes = tit_layout_bytes(picture->layout);
-    if (status != TITELLUS_OK || picture->stride / bytes < picture->width) {
-        return (status != TITELLUS_OK) ? status : TITELLUS_BAD_ARGUMENT;
+    if (picture->stride / bytes < picture->width || !describe(picture, &format)) {
+        return TITELLUS_BAD_ARGUMENT;
     }
     writer w = {
         .view = {.pixels = picture->pixels,
@@ -349,7 +424,8 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
                  .width = picture->width,
                  .height = picture->height,
                  .bytes = bytes,
-                 .is_swapped = tit_layout_is_swapped(picture->layout)},
+                 .is_swapped = tit_layout_is_swapped(picture->layout),
+                 .format = &format},
     };
     uint32_t threads = (options != NULL) ? options->threads : 0U;
     if (threads == 0U) {
@@ -362,16 +438,18 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
     if (options != NULL) {
         tit_pool_watch(w.pool, options->cancelled, options->cancel_context);
     }
+    tit_deep deep;
+    bool is_sound = true;
+    bool ok = tit_layout_is_usual(picture->layout) || open_deep(&w, &deep, picture, &is_sound);
     tit_file parts = {0};
-    const bool has_alpha = tit_layout_has_alpha(picture->layout);
-    const bool ok = put_all(&w, has_alpha, &parts);
+    ok = ok && is_sound && put_all(&w, tit_layout_has_alpha(picture->layout), &parts);
     size_t joined_size = 0;
     uint8_t *joined = ok ? tit_join_file(w.pool, &parts, &joined_size) : NULL;
     const bool stopped = tit_pool_is_stopped(w.pool);
     tit_pool_close(w.pool); /* and with it all other memory */
     if (joined == NULL || stopped) {
         free(joined);
-        return stopped ? TITELLUS_CANCELLED : TITELLUS_NO_MEMORY;
+        return stopped ? TITELLUS_CANCELLED : is_sound ? TITELLUS_NO_MEMORY : TITELLUS_BAD_ARGUMENT;
     }
     *file = joined;
     *size = joined_size;
@@ -413,6 +491,9 @@ titellus_status titellus_write_rows(const titellus_rows *rows, const titellus_op
             .width = rows->width,
             .height = rows->height,
             .layout = rows->layout,
+            .bits = rows->bits,
+            .is_multiplied = rows->is_multiplied,
+            .colour = rows->colour,
         };
         status = titellus_write(&picture, options, &file, &size);
     }

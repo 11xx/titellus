@@ -15,7 +15,7 @@ uint16_t tit_add_palette_leaves(tit_tree *tree);
 void tit_put_palette_header(tit_bits *out, uint32_t colours, uint32_t channels);
 
 /* Appends the numbers of a palette; it holds all of its first channel first. False when memory runs out. */
-bool tit_push_palette(tit_symbols *s, const int16_t *palette, uint32_t colours, uint32_t channels);
+bool tit_push_palette(tit_symbols *s, const int32_t *palette, uint32_t colours, uint32_t channels);
 
 /* The same for a palette of places in another one, in TIT_PLACE_CONTEXTS contexts from this one on. */
 enum { TIT_PLACE_CONTEXTS = 4 };

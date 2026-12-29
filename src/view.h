@@ -5,7 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The caller's picture. */
+struct tit_deep;
+struct tit_format;
+
+/* The caller's picture, or what stands for it. */
 typedef struct tit_view {
     const uint8_t *pixels;
     size_t stride;
@@ -14,6 +17,8 @@ typedef struct tit_view {
     uint32_t bytes; /* of a pixel, 3 or 4 */
     uint32_t ignored; /* bits of a loaded pixel to set, for a byte that has no meaning */
     bool is_swapped; /* blue comes first */
+    const struct tit_format *format; /* what the file will say about its samples */
+    struct tit_deep *deep; /* what the pixels stand for, see deep.h, or null when they are the caller's */
 } tit_view;
 
 /* The pixel as four bytes in the order of the source. */

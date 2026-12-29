@@ -42,11 +42,13 @@ uint32_t tit_frame_stream(const tit_frame *frame, uint32_t group) {
     return 1U + 3U * lf_group_count(frame) + QUANT_TABLES + group;
 }
 
-bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool has_alpha, const tit_file *frames) {
+bool tit_put_file_header(tit_bits *out, tit_pool *pool, uint32_t width, uint32_t height, const tit_format *format,
+                         const tit_file *frames) {
     if (!tit_bits_reserve(out, FRONT_BYTES)) {
         return false;
     }
-    if (frames->longest_side > LEVEL5_MAX_DIM || frames->pixels > LEVEL5_MAX_PIXELS || frames->is_wide) {
+    if (frames->longest_side > LEVEL5_MAX_DIM || frames->pixels > LEVEL5_MAX_PIXELS || frames->is_wide ||
+        format->bits > TIT_NARROW_BITS) {
         /* Level 10 has to be announced, and only a container can. Its last box runs to the end of the file. */
         static const uint8_t container[] = {
             0U,  0U,  0U,  12U, 'J', 'X', 'L', ' ', 13U, 10U, 0x87U, 10U, 0U,  0U,  0U,  20U, 'f',
@@ -62,17 +64,9 @@ bool tit_put_file_header(tit_bits *out, uint32_t width, uint32_t height, bool ha
     tit_put(out, 0U, 3U); /* the width is written out */
     tit_put_u32(out, &size_field, width);
 
-    tit_put(out, 0U, 2U); /* not all defaults, no orientation or animation */
-    tit_put(out, 0U, 3U); /* 8-bit integers */
-    tit_put(out, frames->is_wide ? 0U : 1U, 1U); /* whether buffers of 16 bits suffice */
-    tit_put(out, has_alpha ? 1U : 0U, 2U);
-    if (has_alpha) {
-        tit_put(out, 1U, 1U); /* 8-bit alpha that is not multiplied in */
+    if (!tit_put_format(out, pool, format, frames->is_wide) || !tit_bits_reserve(out, 1U)) {
+        return false;
     }
-    tit_put(out, 0U, 1U); /* not XYB */
-    tit_put(out, 1U, 1U); /* sRGB */
-    tit_put(out, 0U, 2U); /* no extensions */
-    tit_put(out, 1U, 1U); /* default transform data */
     tit_align(out);
     return true;
 }

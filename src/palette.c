@@ -34,13 +34,13 @@ static int32_t clamped_gradient(int32_t left, int32_t up, int32_t up_left) {
     return (v < low) ? low : (v > high) ? high : v;
 }
 
-bool tit_push_palette(tit_symbols *s, const int16_t *palette, uint32_t colours, uint32_t channels) {
+bool tit_push_palette(tit_symbols *s, const int32_t *palette, uint32_t colours, uint32_t channels) {
     if (!tit_symbols_reserve(s, (size_t)colours * channels)) {
         return false;
     }
     for (uint32_t c = 0; c < channels; ++c) {
-        const int16_t *row = palette + (size_t)c * colours;
-        const int16_t *above = (c > 0U) ? row - colours : NULL;
+        const int32_t *row = palette + (size_t)c * colours;
+        const int32_t *above = (c > 0U) ? row - colours : NULL;
         for (uint32_t i = 0; i < colours; ++i) {
             int32_t guess = 0;
             if (c == 0U) {
@@ -92,7 +92,8 @@ void tit_put_palette_header(tit_bits *out, uint32_t colours, uint32_t channels) 
     tit_put(out, 1U | 1U << 1U | 1U << 2U, 4U); /* the shared tree, default weights, one transform */
     tit_put(out, 1U, 2U); /* a palette */
     tit_put(out, 0U, 5U); /* from the first channel */
-    tit_put(out, (channels > 1U) ? channels - 2U : 0U, 2U);
+    static const tit_u32 channels_field = {.offset = {1U, 3U, 4U, 1U}, .bits = {0U, 0U, 0U, 13U}};
+    tit_put_u32(out, &channels_field, channels);
     tit_put_u32(out, &colours_field, colours);
     tit_put(out, 0U, 6U); /* no differences, no prediction */
 }

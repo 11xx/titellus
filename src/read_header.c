@@ -1,5 +1,6 @@
 #include "read_header.h"
 
+#include "format.h"
 #include "read_codes.h"
 
 enum {
@@ -23,6 +24,8 @@ enum {
     SPACE_XYB = 2,
     CUSTOM = 2,
     WHITE_D65 = 1,
+    WHITE_DCI = 11,
+    PRIMARIES_P3 = 11,
     PRIMARIES_SRGB = 1,
     CURVE_SRGB = 13,
 };
@@ -120,9 +123,15 @@ static uint32_t read_depth(tit_in *in) {
     return 0U;
 }
 
-/* Depths whose largest sample goes into 255 without rest. */
+/* Depths whose largest sample goes into 255 without rest, and those that are given as they are. */
 static bool is_depth_exact(uint32_t depth) {
-    return depth == 1U || depth == 2U || depth == 4U || depth == 8U;
+    return depth == 1U || depth == 2U || depth == 4U || (depth >= 8U && depth <= TIT_MOST_DEPTH);
+}
+
+/* Whether alpha can be spread over the range of deeper colours without rest. Shallow ones both fill 8 bits. */
+static bool is_alpha_exact(uint32_t depth, uint32_t alpha_depth) {
+    const uint32_t least = (depth < 8U) ? 8U : depth;
+    return alpha_depth > 0U && alpha_depth <= least && ((1U << least) - 1U) % ((1U << alpha_depth) - 1U) == 0U;
 }
 
 static void read_extra(tit_in *in, uint32_t index, tit_picture_header *h) {
@@ -144,14 +153,18 @@ static void read_extra(tit_in *in, uint32_t index, tit_picture_header *h) {
             tit_in_read_u32(in, &filter_field);
         }
     }
-    h->supported &= depth > 0U && depth <= 8U;
+    h->supported &= depth > 0U && depth <= TIT_MOST_DEPTH;
     if (index < TIT_MAX_EXTRAS) {
         h->extra_depths[index] = (uint8_t)depth;
     }
     switch (type) {
     case EXTRA_ALPHA:
-        h->supported &= !multiplied && is_depth_exact(depth);
-        h->alpha = (h->alpha == TIT_NO_ALPHA) ? (int32_t)index : h->alpha;
+        h->supported &= is_depth_exact(depth);
+        if (h->alpha == TIT_NO_ALPHA) {
+            h->alpha = (int32_t)index;
+            h->is_multiplied = multiplied;
+        }
+        h->supported &= multiplied == h->is_multiplied;
         break;
     case EXTRA_DEPTH:
     case EXTRA_SELECTION:
@@ -165,16 +178,35 @@ static void read_extra(tit_in *in, uint32_t index, tit_picture_header *h) {
     }
 }
 
-static void skip_point(tit_in *in) {
+static tit_point read_point(tit_in *in) {
     static const tit_u32 field = {.offset = {0U, 524288U, 1048576U, 2097152U}, .bits = {19U, 19U, 20U, 21U}};
-    tit_in_read_u32(in, &field);
-    tit_in_read_u32(in, &field);
+    const int32_t x = tit_unpack_signed(tit_in_read_u32(in, &field));
+    return (tit_point){.x = x, .y = tit_unpack_signed(tit_in_read_u32(in, &field))};
+}
+
+/* The points that the numbers of the format stand for, by the numbers of H.273 that have them. */
+static uint8_t name_primaries(uint32_t white, const tit_point *white_point, uint32_t primaries,
+                              const tit_point rgb[3]) {
+    enum { NAME_P3 = 12, NAME_DCI = 11 };
+    static const tit_point d65 = {.x = 312700, .y = 329000};
+    if (white == WHITE_DCI) {
+        return (primaries == PRIMARIES_P3) ? NAME_DCI : TIT_UNKNOWN_COLOUR;
+    }
+    if (primaries == CUSTOM && (white == WHITE_D65 || white == CUSTOM)) {
+        return tit_primaries_of((white == CUSTOM) ? white_point : &d65, rgb);
+    }
+    if (white != WHITE_D65) {
+        return TIT_UNKNOWN_COLOUR;
+    }
+    return (primaries == PRIMARIES_P3) ? NAME_P3 : (uint8_t)primaries;
 }
 
 /* What the samples mean is told to the caller. It does not change them. */
 static void read_colours(tit_in *in, tit_picture_header *h) {
     h->colours = 3U;
     h->is_srgb = true;
+    h->primaries = TIT_SRGB_PRIMARIES;
+    h->transfer = TIT_SRGB_TRANSFER;
     if (tit_in_flag(in)) {
         return;
     }
@@ -183,28 +215,35 @@ static void read_colours(tit_in *in, tit_picture_header *h) {
     h->colours = (space == SPACE_GREY) ? 1U : 3U;
     h->supported &= space != SPACE_XYB;
     h->is_srgb = !h->has_profile && (space == SPACE_RGB || space == SPACE_GREY);
+    h->primaries = TIT_UNKNOWN_COLOUR;
+    h->transfer = TIT_UNKNOWN_COLOUR;
     if (h->has_profile) {
         return;
     }
     if (space != SPACE_XYB) {
         const uint32_t white = read_choice(in, WHITES);
         h->is_srgb &= white == WHITE_D65;
-        if (white == CUSTOM) {
-            skip_point(in);
-        }
+        const tit_point white_point = (white == CUSTOM) ? read_point(in) : (tit_point){0};
+        uint32_t primaries = (white == WHITE_DCI) ? PRIMARIES_P3 : PRIMARIES_SRGB; /* grey has none */
+        tit_point rgb[3] = {{0}};
         if (space != SPACE_GREY) {
-            const uint32_t primaries = read_choice(in, PRIMARIES);
+            primaries = read_choice(in, PRIMARIES);
             h->is_srgb &= primaries == PRIMARIES_SRGB;
             for (uint32_t i = 0; primaries == CUSTOM && i < 3U; ++i) {
-                skip_point(in);
+                rgb[i] = read_point(in);
             }
         }
+        h->primaries = name_primaries(white, &white_point, primaries, rgb);
         const bool has_gamma = tit_in_flag(in);
         if (has_gamma) {
             const uint32_t gamma = tit_in_read(in, 24U);
             tit_in_spoil_unless(in, gamma > 0U && gamma <= MOST_GAMMA);
+            h->transfer = tit_transfer_of_gamma(gamma);
+        } else {
+            h->transfer = (uint8_t)read_choice(in, CURVES);
         }
-        h->is_srgb &= !has_gamma && read_choice(in, CURVES) == CURVE_SRGB;
+        h->is_srgb &= h->transfer == CURVE_SRGB;
+        h->primaries = (space == SPACE_RGB || space == SPACE_GREY) ? h->primaries : TIT_UNKNOWN_COLOUR;
     }
     read_choice(in, INTENTS); /* how to bring the colours to a smaller range */
 }
@@ -288,6 +327,9 @@ static void read_metadata(tit_in *in, tit_picture_header *h) {
     }
     h->is_xyb = tit_in_flag(in);
     h->supported &= !h->is_xyb && h->extras <= TIT_MAX_EXTRAS;
+    if (h->supported && h->alpha != TIT_NO_ALPHA) {
+        h->supported = is_alpha_exact(h->depth, h->extra_depths[h->alpha]);
+    }
     read_colours(in, h);
     if (has_more) {
         read_brightness(in);
@@ -297,7 +339,15 @@ static void read_metadata(tit_in *in, tit_picture_header *h) {
 
 titellus_status tit_picture_header_read(tit_in *in, tit_picture_header *header) {
     tit_picture_header h = {
-        .orientation = 1U, .depth = 8U, .colours = 3U, .alpha = TIT_NO_ALPHA, .is_srgb = true, .supported = true};
+        .orientation = 1U,
+        .depth = 8U,
+        .colours = 3U,
+        .alpha = TIT_NO_ALPHA,
+        .is_srgb = true,
+        .primaries = TIT_SRGB_PRIMARIES,
+        .transfer = TIT_SRGB_TRANSFER,
+        .supported = true,
+    };
     const bool is_signed = tit_in_read(in, 16U) == SIGNATURE;
     if (!is_signed && !tit_in_failed(in)) {
         return TITELLUS_DAMAGED;

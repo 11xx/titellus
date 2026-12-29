@@ -5,6 +5,7 @@
 #include "drawing.h"
 #include "memory.h"
 #include "photo.h"
+#include "photo_deep.h"
 
 typedef struct whole {
     const tit_view *view;
@@ -48,8 +49,21 @@ bool tit_is_opaque(tit_pool *pool, const tit_view *view) {
     return !atomic_load(&s.found);
 }
 
+static tit_frame frame_of(const whole *w) {
+    return (tit_frame){
+        .kind = TIT_FRAME_PICTURE,
+        .width = w->view->width,
+        .height = w->view->height,
+        .has_alpha = w->has_alpha,
+        .is_grey = w->view->format->is_grey,
+    };
+}
+
 static bool add_photo(whole *w, bool has_time) {
     const tit_view *v = w->view;
+    if (v->deep != NULL) {
+        return tit_add_deep_photo(&w->as_photo, w->pool, &(tit_deep_photo){.frame = frame_of(w), .deep = v->deep});
+    }
     const tit_pixels pixels = {
         .view = v,
         .width = v->width,
@@ -62,29 +76,17 @@ static bool add_photo(whole *w, bool has_time) {
     if (!tit_photo_code(&photo, w->pool, &pixels, group_dim)) {
         return false;
     }
-    const tit_frame frame = {
-        .kind = TIT_FRAME_PICTURE,
-        .width = v->width,
-        .height = v->height,
-        .group_dim = group_dim,
-        .has_alpha = w->has_alpha,
-        .shared = photo.shared,
-        .groups = photo.groups,
-    };
+    tit_frame frame = frame_of(w);
+    frame.group_dim = group_dim;
+    frame.shared = photo.shared;
+    frame.groups = photo.groups;
     return tit_add_frame(&w->as_photo, &frame);
 }
 
 /* limit is the size of the other way, or 0. */
 static bool add_drawing(whole *w, size_t limit) {
-    const tit_drawing drawing = {
-        .frame = {.kind = TIT_FRAME_PICTURE,
-                  .width = w->view->width,
-                  .height = w->view->height,
-                  .group_dim = tit_drawing_group_dim(w->view->width, w->view->height),
-                  .has_alpha = w->has_alpha},
-        .view = w->view,
-        .limit = limit,
-    };
+    tit_drawing drawing = {.frame = frame_of(w), .view = w->view, .limit = limit};
+    drawing.frame.group_dim = tit_drawing_group_dim(w->view->width, w->view->height);
     return tit_add_drawing(&w->as_drawing, w->pool, &drawing, &w->drawing_fits);
 }
 
@@ -97,7 +99,9 @@ typedef struct candidate {
 
 static bool finish(candidate *c, const whole *w, const tit_file *frames) {
     *c = (candidate){.frames = frames};
-    if (!tit_put_file_header(&c->header, w->view->width, w->view->height, w->has_alpha, frames)) {
+    tit_format format = *w->view->format;
+    format.has_alpha = w->has_alpha;
+    if (!tit_put_file_header(&c->header, w->pool, w->view->width, w->view->height, &format, frames)) {
         return false;
     }
     c->size = c->header.len + tit_file_size(frames);

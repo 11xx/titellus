@@ -1,5 +1,6 @@
 #include "strips.h"
 
+#include "deep.h"
 #include "memory.h"
 #include "slots.h"
 
@@ -85,7 +86,11 @@ bool tit_add_strips(tit_grid *g, tit_words *words) {
         for (uint32_t y = 0; y < w->height; ++y) {
             for (uint32_t x = 0; x < w->width; ++x) {
                 const uint32_t pixel = tit_view_pixel(g->view, w->x + x, w->y + y);
-                cells[w->cells + (size_t)y * w->width + x] = tit_spread_difference(tit_spread_pixel(pixel), base);
+                uint32_t *cell = &cells[w->cells + (size_t)y * w->width + x];
+                *cell = tit_spread_difference(tit_spread_pixel(pixel), base);
+                if (g->view->deep != NULL && !tit_deep_add_cell(g->view->deep, pixel, w->ink, cell)) {
+                    return false;
+                }
             }
         }
         w->ink = w->width * w->height;

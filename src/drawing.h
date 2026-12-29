@@ -23,6 +23,7 @@ typedef struct tit_drawing {
     tit_frame frame; /* without its sections */
     const uint32_t *cells; /* row by row, 0 in alpha; or null */
     const tit_view *view; /* where there are no cells */
+    const struct tit_deep *deep; /* what cells stand for that are colours of a stand-in, see deep.h, or null */
     size_t limit; /* bytes that another way takes, or 0 when there is none */
 } tit_drawing;
 

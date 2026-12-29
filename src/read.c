@@ -27,6 +27,7 @@ struct titellus_reader {
     tit_guard guard;
     tit_codestream stream;
     tit_drawing drawing;
+    bool may_round;
 };
 
 static size_t add_sizes(size_t a, size_t b) {
@@ -83,7 +84,7 @@ static bool is_preview_sound(const tit_picture_header *picture, const tit_frame_
 /* Reads the headers of all frames. in stands behind that of the picture. */
 static titellus_status read_frames(tit_drawing *d, tit_in in) {
     if (d->picture.has_profile) {
-        const titellus_status status = tit_profile_skip(d->context.guard, &in);
+        const titellus_status status = tit_profile_skip(d->context.guard, &in, NULL);
         if (status != TITELLUS_OK) {
             return status;
         }
@@ -160,7 +161,16 @@ static size_t memory_to_open(const titellus_options *options, size_t size) {
 }
 
 static titellus_info info_of(const tit_picture_header *h) {
-    titellus_info info = {.has_alpha = h->alpha != TIT_NO_ALPHA, .has_other_colours = !h->is_srgb};
+    titellus_info info = {
+        .has_alpha = h->alpha != TIT_NO_ALPHA,
+        .has_other_colours = !h->is_srgb,
+        .bits = (h->depth < 8U) ? 8U : h->depth,
+        .is_grey = h->colours == 1U,
+        .is_multiplied = h->is_multiplied,
+        .has_profile = h->has_profile,
+        .primaries = h->primaries,
+        .transfer = h->transfer,
+    };
     tit_output_size(h, &info.width, &info.height);
     return info;
 }
@@ -190,6 +200,34 @@ titellus_status titellus_read_info(const uint8_t *file, size_t size, titellus_in
     return status;
 }
 
+titellus_status titellus_read_profile(const uint8_t *file, size_t size, uint8_t **profile, size_t *profile_size) {
+    titellus_reader *r = calloc(1, sizeof *r);
+    if (r == NULL) {
+        return TITELLUS_NO_MEMORY;
+    }
+    tit_guard_init(&r->guard, memory_to_open(NULL, size), NULL);
+    tit_guard_start(&r->guard, WORK_LEAST + (uint64_t)size * WORK_PER_BYTE);
+    tit_in in;
+    uint8_t *found = NULL;
+    size_t found_size = 0;
+    titellus_status status = open_picture(r, file, size, &in);
+    if (status == TITELLUS_OK && r->drawing.picture.has_profile) {
+        tit_coded_profile coded = {0};
+        status = tit_profile_skip(&r->guard, &in, &coded);
+        if (status == TITELLUS_OK) {
+            status = tit_profile_decode(&r->guard, &coded, &found, &found_size);
+        }
+        tit_guard_free(&r->guard, coded.bytes);
+    }
+    close_parts(r);
+    free(r);
+    if (status == TITELLUS_OK) {
+        *profile = found;
+        *profile_size = found_size;
+    }
+    return status;
+}
+
 /* How many threads the caller allows, or as many as there are cores. */
 static uint32_t most_threads(uint32_t allowed) {
     if (allowed == 0U) {
@@ -208,6 +246,7 @@ titellus_status titellus_reader_open(const uint8_t *file, size_t size, const tit
     tit_guard_init(&r->guard, memory_to_open(options, size), options);
     tit_guard_start(&r->guard, WORK_LEAST + (uint64_t)size * WORK_PER_BYTE);
     r->drawing.threads = most_threads((options != NULL) ? options->threads : 0U);
+    r->may_round = options != NULL && options->may_round;
     tit_in in;
     titellus_status status = open_picture(r, file, size, &in);
     if (status == TITELLUS_OK && r->stream.rest == TITELLUS_DAMAGED) {
@@ -233,6 +272,13 @@ titellus_status titellus_reader_open(const uint8_t *file, size_t size, const tit
     return TITELLUS_OK;
 }
 
+/* Whether the samples fit the layout as they are, or rounded where the caller allows it. */
+static bool holds_picture(const titellus_reader *reader, titellus_layout layout) {
+    const tit_picture_header *h = &reader->drawing.picture;
+    return (h->colours == 1U || !tit_layout_is_grey(layout)) &&
+           (h->depth <= 8U || tit_layout_is_wide(layout) || reader->may_round);
+}
+
 titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle rectangle, titellus_layout layout,
                                      uint8_t *pixels, size_t stride) {
     tit_drawing *d = &reader->drawing;
@@ -243,6 +289,9 @@ titellus_status titellus_reader_read(titellus_reader *reader, titellus_rectangle
         rectangle.top >= height || rectangle.width > width - rectangle.left ||
         rectangle.height > height - rectangle.top || stride / tit_layout_bytes(layout) < rectangle.width) {
         return TITELLUS_BAD_ARGUMENT;
+    }
+    if (!holds_picture(reader, layout)) {
+        return TITELLUS_UNSUPPORTED;
     }
     tit_guard_start(&reader->guard, work_for(d));
     const tit_output output = tit_output_open(&d->picture, rectangle, layout, pixels, stride);
@@ -322,6 +371,10 @@ titellus_status titellus_read_new(const uint8_t *file, size_t size, const titell
     }
     titellus_info found = info_of(&reader->drawing.picture);
     found.can_read = true;
+    if (!holds_picture(reader, layout)) {
+        titellus_reader_close(reader);
+        return TITELLUS_UNSUPPORTED;
+    }
     const uint64_t stride = (uint64_t)found.width * tit_layout_bytes(layout);
     uint8_t *memory = new_pixels(stride * found.height);
     if (memory == NULL) {

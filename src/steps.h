@@ -22,7 +22,7 @@ typedef struct tit_stepped {
     tit_frame frame; /* with TIT_STEPS_GROUP */
     const tit_step_rows *bands;
     uint32_t band_rows; /* of all bands but the last */
-    const int16_t *palette; /* first channel first */
+    const int32_t *palette; /* first channel first */
     uint32_t colours; /* at most TIT_MAX_PALETTE */
     uint32_t channels;
     bool has_slopes; /* numbers near each other stand for colours that are, so a guess goes on as the neighbours do */

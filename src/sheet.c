@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "deep.h"
 #include "drawing.h"
 #include "inks.h"
 #include "letters.h"
@@ -10,6 +11,7 @@
 #include "memory.h"
 #include "packing.h"
 #include "photo.h"
+#include "photo_deep.h"
 #include "sort.h"
 
 enum {
@@ -122,9 +124,10 @@ typedef struct cell_placer {
 static void place_row(const tit_words *words, const tit_piece *p, uint32_t y, uint32_t *to) {
     const tit_word *w = &words->words[p->word];
     if (w->region != 0U) {
+        const uint32_t name = (words->view->deep != NULL) ? TIT_COLOUR_CELL : 0U;
         tit_load_pixels(words->view, w->x + p->x, w->y + p->y + y, p->width, to);
         for (uint32_t x = 0; x < p->width; ++x) {
-            to[x] = tit_spread_pixel(to[x]);
+            to[x] = tit_spread_pixel(to[x]) | name;
         }
         return;
     }
@@ -342,7 +345,11 @@ static bool list_patches(const tit_matches *m, const tit_spot *corners, tit_patc
     return true;
 }
 
-static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, const uint32_t *cells) {
+static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, const uint32_t *cells,
+                       const tit_deep *deep) {
+    if (deep != NULL) {
+        return tit_add_deep_photo(file, pool, &(tit_deep_photo){.frame = *frame, .deep = deep, .cells = cells});
+    }
     const uint32_t **rows = tit_new(frame->height * sizeof *rows);
     if (rows == NULL) {
         return false;
@@ -389,13 +396,13 @@ static bool add_letters(tit_file *file, tit_pool *pool, const sheet *s, const ti
 
 /* Decides which pieces are letters and lays out their palette, which readers want to be small enough. */
 static bool choose_letters(tit_pool *pool, const tit_words *words, tit_matches *matches, tit_pieces *pieces,
-                           tit_ink_palette *palette, uint32_t channels) {
+                           tit_ink_palette *palette, const tit_frame *frame) {
     bool ok = tit_read_pieces(pieces, pool, words, matches);
     for (uint32_t weight = 15; ok; weight /= 2U) {
         tit_inks inks = {0};
         ok = sort_pieces(pieces, matches, weight);
         ok = ok && tit_class_inks(&inks, pieces, matches, TIT_LETTERS, TIT_MAX_CLASSES);
-        ok = ok && tit_lay_out_inks(palette, pool, &inks, pieces, channels);
+        ok = ok && tit_lay_out_inks(palette, pool, &inks, pieces, frame);
         tit_free_inks(&inks);
         if (!ok || palette->count < MAX_COLOURS || weight == 0U) {
             break;
@@ -433,6 +440,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
         .group_dim = (kind == TIT_LETTERS) ? TIT_LETTER_GROUP : tit_drawing_group_dim(s->width, s->height),
         .slot = kind,
         .has_alpha = w->has_alpha,
+        .is_grey = w->words->view->format->is_grey,
     };
     if (kind == TIT_LETTERS) {
         return add_letters(&w->frames[kind], w->pool, s, &frame, &w->pieces, &w->palette);
@@ -444,10 +452,11 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
         const tit_drawing drawing = {
             .frame = frame,
             .cells = cells,
+            .deep = w->words->view->deep,
         };
         ok = tit_add_drawing(&w->frames[kind], w->pool, &drawing, &fits);
     }
-    ok = ok && (fits || add_photos(&w->frames[kind], w->pool, &frame, cells));
+    ok = ok && (fits || add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view->deep));
     tit_drop(cells);
     return ok;
 }
@@ -477,7 +486,8 @@ static void do_first_job(void *context, uint32_t worker, uint32_t index) {
     (void)worker;
     bool ok = true;
     if (index == 0U) {
-        ok = choose_letters(w->pool, w->words, w->matches, &w->pieces, &w->palette, w->has_alpha ? 4U : 3U);
+        const tit_frame frame = {.has_alpha = w->has_alpha, .is_grey = w->words->view->format->is_grey};
+        ok = choose_letters(w->pool, w->words, w->matches, &w->pieces, &w->palette, &frame);
         for (uint32_t kind = 0; ok && kind < TIT_SHEETS; ++kind) {
             ok = arrange(&w->sheets[kind]);
         }

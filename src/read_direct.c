@@ -58,8 +58,8 @@ static bool fill_colours(tit_direct *d) {
 
 /* Rows that lie in memory from left to right, of 8 bits a sample. Others go the general way. */
 static bool is_plain(const tit_output *o) {
-    return o->colour_scale == 1 && (o->alpha == TIT_NO_ALPHA || o->alpha_scale == 1) &&
-           o->step_x == (ptrdiff_t)tit_layout_bytes(o->layout);
+    return o->colour_scale == 1 && tit_layout_is_usual(o->layout) &&
+           (o->alpha == TIT_NO_ALPHA || o->alpha_scale == 1) && o->step_x == (ptrdiff_t)tit_layout_bytes(o->layout);
 }
 
 titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame *frames, uint32_t index,

@@ -18,7 +18,7 @@ enum {
 
 typedef struct layer {
     uint32_t *numbers; /* one for each pixel */
-    int16_t palette[CHANNELS * COLOURS];
+    int32_t palette[CHANNELS * COLOURS];
     tit_indexed_code code;
 } layer;
 
@@ -118,7 +118,8 @@ static void check_picture(uint32_t seed) {
     tit_bits header = {0};
     size_t size = 0;
     CHECK(tit_add_indexed(&frames, &layers[0].code, NULL) && tit_add_indexed(&frames, &layers[1].code, NULL));
-    CHECK(tit_put_file_header(&header, width, height, true, &frames) && tit_add_bits(&parts, &header));
+    const tit_format format = tit_usual_format(true);
+    CHECK(tit_put_file_header(&header, pool, width, height, &format, &frames) && tit_add_bits(&parts, &header));
     CHECK(tit_add_parts(&parts, frames.parts, frames.count));
     uint8_t *file = tit_join_file(pool, &parts, &size);
     CHECK(file != NULL);

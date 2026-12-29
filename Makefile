@@ -26,7 +26,7 @@ SOURCES = $(wildcard src/*.c)
 OBJECTS = $(SOURCES:src/%.c=$(OUT)/src/%.o)
 CONVERT_OBJECTS = $(patsubst convert/%.c,$(OUT)/convert/%.o,$(wildcard convert/*.c))
 TESTS = $(patsubst tests/%.c,$(OUT)/tests/%,$(wildcard tests/test_*.c))
-TEST_PARTS = $(patsubst tests/%.c,$(OUT)/tests/%.o,$(wildcard tests/make_*.c) tests/damage_case.c tests/draw_page.c)
+TEST_PARTS = $(patsubst tests/%.c,$(OUT)/tests/%.o,$(wildcard tests/make_*.c) tests/damage_case.c tests/draw_page.c tests/deep_page.c)
 SANITIZERS = -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
 all: $(OUT)/libtitellus.a $(OUT)/titellus.pc $(OUT)/libtitellus-convert.a $(OUT)/titellus-convert.pc

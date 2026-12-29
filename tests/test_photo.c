@@ -98,7 +98,8 @@ static void check_reading(const tit_photo *photo, const tit_pixels *p, uint32_t 
         .groups = photo->groups,
     };
     CHECK(tit_add_frame(&frames, &frame));
-    CHECK(tit_put_file_header(&header, p->width, p->height, p->has_alpha, &frames) && tit_add_bits(&file, &header));
+    const tit_format format = tit_usual_format(p->has_alpha);
+    CHECK(tit_put_file_header(&header, NULL, p->width, p->height, &format, &frames) && tit_add_bits(&file, &header));
     CHECK(tit_add_parts(&file, frames.parts, frames.count));
     tit_pool *pool = tit_pool_open(1U, 1U, NULL);
     size_t size = 0;

@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "deep.h"
 #include "logarithm.h"
 #include "memory.h"
 
@@ -185,6 +186,7 @@ typedef struct layout {
     const tit_inks *inks;
     const tit_colours *colours;
     bool is_swapped; /* blue comes first */
+    const tit_deep *deep; /* what cells stand for, or null */
     part parts[TIT_MAX_CLASSES];
     _Atomic bool failed;
 } layout;
@@ -230,7 +232,8 @@ static void choose_colours(void *context, uint32_t worker, uint32_t index) {
 }
 
 /* Puts the parts one behind the other. */
-static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t channels) {
+static bool join_parts(tit_ink_palette *palette, const layout *l, const tit_frame *frame) {
+    const uint32_t kept = frame->is_grey ? 1U : 3U; /* a further one, alpha, is 0 throughout */
     const uint32_t colours = l->colours->count;
     const uint32_t classes = l->inks->classes;
     const size_t all = (size_t)colours * classes;
@@ -239,7 +242,7 @@ static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t chann
         palette->count += l->parts[c].count;
     }
     palette->places = tit_new(all * sizeof *palette->places);
-    palette->values = tit_new_zeroed((size_t)palette->count * channels, sizeof *palette->values);
+    palette->values = tit_new_zeroed((size_t)palette->count * tit_frame_channels(frame), sizeof *palette->values);
     if (palette->places == NULL || palette->values == NULL) {
         return false;
     }
@@ -249,8 +252,13 @@ static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t chann
         for (uint32_t i = 0; i < p->count; ++i) {
             const uint32_t place = palette->starts[c] + p->rank[i];
             const uint32_t cell = l->is_swapped ? tit_swap_cell(p->values[i]) : p->values[i];
-            for (uint32_t channel = 0; channel < 3U; ++channel) { /* the fourth one, alpha, is 0 throughout */
-                palette->values[(size_t)channel * palette->count + place] = (int16_t)tit_cell_channel(cell, channel);
+            int32_t samples[TIT_DEEP_CHANNELS] = {tit_cell_channel(cell, 0U), tit_cell_channel(cell, 1U),
+                                                  tit_cell_channel(cell, 2U)};
+            if (l->deep != NULL) {
+                tit_deep_cell_samples(l->deep, cell, samples);
+            }
+            for (uint32_t channel = 0; channel < kept; ++channel) {
+                palette->values[(size_t)channel * palette->count + place] = samples[channel];
             }
             palette->places[(size_t)c * colours + p->numbers[i]] = place;
         }
@@ -265,10 +273,11 @@ static bool join_parts(tit_ink_palette *palette, const layout *l, uint32_t chann
 }
 
 bool tit_lay_out_inks(tit_ink_palette *palette, tit_pool *pool, const tit_inks *inks, const tit_pieces *pieces,
-                      uint32_t channels) {
-    layout l = {.inks = inks, .colours = &pieces->colours, .is_swapped = pieces->words->view->is_swapped};
+                      const tit_frame *frame) {
+    const tit_view *view = pieces->words->view;
+    layout l = {.inks = inks, .colours = &pieces->colours, .is_swapped = view->is_swapped, .deep = view->deep};
     tit_pool_run(pool, inks->classes, choose_colours, &l);
-    const bool ok = !atomic_load(&l.failed) && join_parts(palette, &l, channels);
+    const bool ok = !atomic_load(&l.failed) && join_parts(palette, &l, frame);
     for (uint32_t c = 0; c < TIT_MAX_CLASSES; ++c) {
         tit_drop(l.parts[c].numbers);
     }

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "cpu.h"
+#include "deep.h"
 #include "memory.h"
 
 enum {
@@ -270,11 +271,29 @@ static bool settle_words(search *s, tit_pool *pool) {
     return found->cells != NULL && found->columns != NULL;
 }
 
+/* The same where cells are names. */
+static void fill_deep_stretch(const search *s, uint32_t base, uint32_t y, uint32_t x, uint32_t end, uint32_t *to) {
+    uint32_t last = base; /* neighbours are often alike */
+    uint32_t cell = 0U;
+    for (uint32_t i = 0; i < end - x; ++i) {
+        const uint32_t pixel = tit_view_pixel(s->view, x + i, y);
+        if (pixel != last) {
+            last = pixel;
+            cell = tit_deep_cell(s->view->deep, pixel, base);
+        }
+        to[i] = cell;
+    }
+}
+
 /* Fills the cells of a stretch of a row. */
 static void fill_stretch(const search *s, const tit_mark *mark, const tit_word *w, uint32_t y, uint32_t x,
                          uint32_t end) {
     const uint32_t base = tit_spread_pixel(mark->base);
     uint32_t *to = s->found->cells + w->cells + (size_t)(y - w->y) * w->width + (x - w->x);
+    if (s->view->deep != NULL) {
+        fill_deep_stretch(s, mark->base, y, x, end, to);
+        return;
+    }
     const uint8_t *from = s->view->pixels + y * s->view->stride + (size_t)x * s->view->bytes;
     const bool is_last = y + 1U == s->view->height && end == s->view->width; /* no byte lies behind the last pixel */
     const uint32_t whole = (s->view->bytes == 3U && is_last) ? end - x - 1U : end - x;

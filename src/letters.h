@@ -10,7 +10,7 @@
 typedef struct tit_letters {
     tit_frame frame;
     const uint16_t *places; /* of all pixels, row by row */
-    const int16_t *palette; /* first channel first */
+    const int32_t *palette; /* first channel first */
     uint32_t colours;
     const uint32_t *starts; /* the place of the ground's colour for each class */
     const tit_stretch *stretches;

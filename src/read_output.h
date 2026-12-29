@@ -12,8 +12,9 @@ typedef struct tit_output {
     titellus_layout layout;
     tit_area area; /* of the coded picture */
     uint32_t colours;
-    int32_t colour_scale; /* brings samples to 8 bits */
-    int32_t alpha_scale;
+    int32_t colour_scale; /* brings samples to 8 bits, or 0 where that takes rounding */
+    int32_t alpha_scale; /* to those of the colours */
+    int32_t most; /* the largest sample of a picture of more than 8 bits, or 255 */
     int32_t alpha; /* the plane that holds it, or TIT_NO_ALPHA */
 } tit_output;
 

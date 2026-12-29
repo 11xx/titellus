@@ -3,6 +3,7 @@
 #include <stdatomic.h>
 
 #include "colours.h"
+#include "deep.h"
 #include "memory.h"
 #include "steps.h"
 
@@ -80,10 +81,12 @@ static void merge_band(void *context, uint32_t worker, uint32_t index) {
 }
 
 /* Makes one palette of the bands' colours. */
-static int16_t *settle_colours(layer *l, uint32_t channels, uint32_t *count) {
+static int32_t *settle_colours(layer *l, const tit_frame *frame, uint32_t *count) {
     tit_colours all = {0};
     uint32_t *rank = NULL;
-    int16_t *palette = NULL;
+    int32_t *palette = NULL;
+    const uint32_t channels = tit_frame_channels(frame);
+    const uint32_t kept = frame->is_grey ? 1U : 3U;
     bool ok = tit_colours_open(&all);
     for (uint32_t b = 0; ok && b < l->band_count; ++b) {
         const tit_colours *own = &l->lines[b].colours;
@@ -107,12 +110,19 @@ static int16_t *settle_colours(layer *l, uint32_t channels, uint32_t *count) {
             }
         }
         for (uint32_t i = 0; i < all.count; ++i) {
-            for (uint32_t c = 0; c < 3U; ++c) {
-                const uint32_t from = l->view->is_swapped ? 2U - c : c;
-                palette[(size_t)c * all.count + rank[i]] = (int16_t)(all.values[i] >> (8U * from) & 255U);
+            int32_t samples[TIT_DEEP_CHANNELS];
+            if (l->view->deep != NULL) {
+                tit_deep_colour_samples(l->view->deep, all.values[i], samples);
             }
-            if (channels > 3U) { /* alpha comes from the frame below */
-                palette[(size_t)3U * all.count + rank[i]] = 0;
+            for (uint32_t c = 0; l->view->deep == NULL && c < 3U; ++c) {
+                const uint32_t from = l->view->is_swapped ? 2U - c : c;
+                samples[c] = (int32_t)(all.values[i] >> (8U * from) & 255U);
+            }
+            for (uint32_t c = 0; c < kept; ++c) {
+                palette[(size_t)c * all.count + rank[i]] = samples[c];
+            }
+            if (channels > kept) { /* alpha comes from the frame below */
+                palette[(size_t)kept * all.count + rank[i]] = 0;
             }
         }
         *count = all.count;
@@ -152,21 +162,22 @@ bool tit_code_layer(tit_indexed_code *code, tit_pool *pool, const tit_view *view
                   .width = view->width,
                   .height = view->height,
                   .group_dim = TIT_STEPS_GROUP,
-                  .has_alpha = has_alpha},
+                  .has_alpha = has_alpha,
+                  .is_grey = view->format->is_grey},
         .band_rows = bands[0].rows,
-        .channels = has_alpha ? 4U : 3U,
     };
+    s.channels = tit_frame_channels(&s.frame);
     *code = (tit_indexed_code){0};
     l.lines = tit_new_zeroed(band_count, sizeof *l.lines);
     tit_step_rows *rows = tit_new(band_count * sizeof *rows);
-    int16_t *palette = NULL;
+    int32_t *palette = NULL;
     bool ok = l.lines != NULL && rows != NULL;
     if (ok) {
         tit_pool_run(pool, band_count, merge_band, &l);
         ok = !atomic_load(&l.failed);
     }
     if (ok) {
-        palette = settle_colours(&l, s.channels, &s.colours);
+        palette = settle_colours(&l, &s.frame, &s.colours);
         ok = palette != NULL;
     }
     if (ok && s.colours <= TIT_MAX_PALETTE) {

@@ -14,6 +14,7 @@ enum {
     TIT_NO_ALPHA = -1,
     TIT_QUANT_TABLES = 17,
     TIT_LOW_GROUPS = 8, /* groups along the side of a group of the lowest frequencies */
+    TIT_MOST_DEPTH = 16,
 };
 
 typedef struct tit_picture_header {
@@ -33,6 +34,9 @@ typedef struct tit_picture_header {
     uint32_t preview_height;
     bool has_profile; /* which stands behind the header */
     bool is_srgb; /* so the header says; else the samples are exact all the same */
+    uint8_t primaries; /* numbers of H.273, or TIT_UNKNOWN_COLOUR */
+    uint8_t transfer;
+    bool is_multiplied; /* the colours by the alpha */
     bool supported; /* as far as this header tells */
 } tit_picture_header;
 

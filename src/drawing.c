@@ -7,6 +7,7 @@
 #include "colours.h"
 #include "copies.h"
 #include "cpu.h"
+#include "deep.h"
 #include "logarithm.h"
 #include "memory.h"
 #include "neighbours.h"
@@ -519,17 +520,40 @@ static void number_pixels(const coder *c, const group *g, uint32_t *numbers, uin
     }
 }
 
-static bool push_keys(tit_symbols *s, const uint64_t *keys, uint32_t count, uint32_t channels) {
-    int16_t *palette = tit_new((size_t)count * channels * sizeof *palette);
+/* The samples that the colours of a stand-in stand for. The channels of keys are bytes then. */
+static void look_up_keys(const coder *c, const tit_deep *deep, const uint64_t *keys, uint32_t count, int32_t *palette) {
+    const uint32_t kept = c->drawing->frame.is_grey ? 1U : 3U;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t colour = 0;
+        for (uint32_t channel = 0; channel < 4U; ++channel) {
+            colour |= (uint32_t)tit_key_channel(keys[i], key_place(channel)) << (8U * channel);
+        }
+        int32_t samples[TIT_DEEP_CHANNELS];
+        tit_deep_colour_samples(deep, colour, samples);
+        for (uint32_t channel = 0; channel < c->channels; ++channel) {
+            const bool is_alpha = channel == kept;
+            const int32_t alpha = (c->drawing->cells != NULL) ? 0 : samples[3];
+            palette[(size_t)channel * count + i] = is_alpha ? alpha : samples[channel];
+        }
+    }
+}
+
+static bool push_keys(const coder *c, tit_symbols *s, const uint64_t *keys, uint32_t count) {
+    const tit_drawing *d = c->drawing;
+    const tit_deep *deep = (d->cells != NULL) ? d->deep : d->view->deep;
+    int32_t *palette = tit_new((size_t)count * c->channels * sizeof *palette);
     if (palette == NULL) {
         return false;
     }
-    for (uint32_t channel = 0; channel < channels; ++channel) {
+    if (deep != NULL) {
+        look_up_keys(c, deep, keys, count, palette);
+    }
+    for (uint32_t channel = 0; deep == NULL && channel < c->channels; ++channel) {
         for (uint32_t i = 0; i < count; ++i) {
             palette[(size_t)channel * count + i] = tit_key_channel(keys[i], key_place(channel));
         }
     }
-    const bool ok = tit_push_palette(s, palette, count, channels);
+    const bool ok = tit_push_palette(s, palette, count, c->channels);
     tit_drop(palette);
     return ok;
 }
@@ -537,7 +561,7 @@ static bool push_keys(tit_symbols *s, const uint64_t *keys, uint32_t count, uint
 /* Writes the palette of a group, as colours or as places in the shared one. */
 static bool push_colours(const coder *c, group *g) {
     if (c->shared.count == 0U) {
-        return push_keys(&g->symbols, g->keys, g->colours, c->channels);
+        return push_keys(c, &g->symbols, g->keys, g->colours);
     }
     uint32_t *places = tit_new(g->colours * sizeof *places);
     if (places == NULL) {
@@ -691,7 +715,7 @@ static bool put_shared(coder *c, tit_bits *out) {
     uint32_t leaves = 0;
     tit_symbols palette = {.counts = c->symbol_counts};
     bool ok = scratch != NULL && map != NULL && tit_bits_reserve(out, 64U) &&
-              push_keys(&palette, c->shared.keys, c->shared.count, c->channels) &&
+              push_keys(c, &palette, c->shared.keys, c->shared.count) &&
               tit_group_contexts(&c->codes, c->symbol_counts, contexts, true);
     if (ok) {
         tit_put(out, 1U | 1U << 1U, 2U); /* default scales, a tree for all */
@@ -840,7 +864,7 @@ bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing,
     }
     c->drawing = drawing;
     c->pool = pool;
-    c->channels = f->has_alpha ? 4U : 3U;
+    c->channels = tit_frame_channels(f);
     c->count = tit_frame_group_count(f);
     c->columns = (f->width + f->group_dim - 1U) / f->group_dim;
     c->step = 1U + (uint32_t)((uint64_t)f->width * f->height / COUNTED);
