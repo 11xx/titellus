@@ -15,6 +15,7 @@ enum {
     MADE = 40,
     MOST_SIDE = 900,
     DEEP_SIDE = 400,
+    PHOTOGRAPH_SIDE = 560,
     MEMORY_STEPS = 40,
 };
 
@@ -137,7 +138,8 @@ int main(int count, char **arguments) {
         free((void *)(uintptr_t)page.pixels);
     }
     for (uint32_t i = first; i < first + pages; ++i) {
-        const titellus_picture page = draw_page(i, DEEP_SIDE);
+        const bool is_photograph = i % 8U == 1U;
+        const titellus_picture page = is_photograph ? draw_photograph(i, PHOTOGRAPH_SIDE) : draw_page(i, DEEP_SIDE);
         const titellus_picture deep = deepen_page(&page, TITELLUS_RGB16, 8U + i % 9U, (deep_curve)(i % DEEP_CURVES));
         sample s = {.width = page.width, .height = page.height, .layout = TITELLUS_RGBA16, .threads = 1U + i % 4U};
         uint8_t *file = NULL;

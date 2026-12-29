@@ -12,9 +12,12 @@ enum {
     LARGE_PAGES = 5,
     LARGE_SIDE = 1500,
     PHOTOGRAPHS = 3,
+    SMALL_PHOTOGRAPHS = 28, /* of a few groups */
+    SMALL_SIDE = 640,
+    STOPPED_PHOTOGRAPHS = 3,
     STOPPED_PAGES = 7,
     STOPPED_SIDE = 500,
-    ROW_PAGES = 21,
+    ROW_PAGES = 28, /* the last ones are photographs */
 };
 
 static const titellus_layout layouts[] = {
@@ -97,6 +100,21 @@ static void check_photographs(void) {
     }
 }
 
+/* Photographs of a few groups, some of which are narrow or low. */
+static void check_small_photographs(void) {
+    for (uint32_t i = 0; i < SMALL_PHOTOGRAPHS; ++i) {
+        const titellus_picture page = draw_photograph(i, SMALL_SIDE);
+        const titellus_layout layout = layouts[i % LAYOUTS];
+        const uint32_t bits = deep_is_wide(layout) ? 16U - i / LAYOUTS * 2U - i % 2U : 8U;
+        titellus_picture deep = deepen_page(&page, layout, bits, (deep_curve)((i + i / LAYOUTS) % DEEP_CURVES));
+        const uint32_t narrow = 512U + 1U + i / 3U;
+        deep.width = (i % 3U == 0U && narrow < deep.width) ? narrow : deep.width;
+        check_picture(&deep, bits, 2U + i % 5U);
+        free((void *)(uintptr_t)deep.pixels);
+        free((void *)(uintptr_t)page.pixels);
+    }
+}
+
 typedef struct stopper {
     _Atomic uint32_t left; /* times that it still says to go on */
 } stopper;
@@ -110,8 +128,8 @@ static bool ask_stopper(void *context) {
 }
 
 /* Writing ends in good order wherever it is stopped. */
-static void check_stops(uint32_t seed) {
-    const titellus_picture page = draw_page(seed, STOPPED_SIDE);
+static void check_stops(uint32_t seed, bool is_photograph) {
+    const titellus_picture page = is_photograph ? draw_photograph(seed, SMALL_SIDE) : draw_page(seed, STOPPED_SIDE);
     const titellus_layout layout = layouts[seed % LAYOUTS];
     const uint32_t bits = deep_is_wide(layout) ? 9U + seed : 8U;
     const titellus_picture deep = deepen_page(&page, layout, bits, (deep_curve)(seed % DEEP_CURVES));
@@ -156,8 +174,8 @@ static bool compare_piece(void *context, const uint8_t *data, size_t size) {
 }
 
 /* Rows give the same file as a picture, and a rectangle the same pixels as the whole. */
-static void check_parts(uint32_t seed) {
-    const titellus_picture page = draw_page(seed, MOST_SIDE);
+static void check_parts(uint32_t seed, bool is_photograph) {
+    const titellus_picture page = is_photograph ? draw_photograph(seed, SMALL_SIDE) : draw_page(seed, MOST_SIDE);
     const titellus_layout layout = layouts[seed % LAYOUTS];
     const uint32_t bits = deep_is_wide(layout) ? 10U + seed % 7U : 8U;
     const titellus_colour colour = {.primaries = 9U, .transfer = 16U};
@@ -212,11 +230,15 @@ int main(void) {
     check_pages(0U, PAGES, MOST_SIDE);
     check_pages(PAGES, LARGE_PAGES, LARGE_SIDE);
     check_photographs();
+    check_small_photographs();
     for (uint32_t seed = 0; seed < STOPPED_PAGES; ++seed) {
-        check_stops(seed);
+        check_stops(seed, false);
+    }
+    for (uint32_t seed = 0; seed < STOPPED_PHOTOGRAPHS; ++seed) {
+        check_stops(seed, true);
     }
     for (uint32_t seed = 0; seed < ROW_PAGES; ++seed) {
-        check_parts(seed);
+        check_parts(seed, seed >= ROW_PAGES - LAYOUTS);
     }
     return 0;
 }

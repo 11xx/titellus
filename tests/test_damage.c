@@ -21,6 +21,8 @@ enum {
     PHOTOGRAPH_SIDE = 700,
     DEEP_PAGES = 21,
     DEEP_SIDE = 200,
+    DEEP_PHOTOGRAPHS = 4,
+    DEEP_PHOTOGRAPH_SIDE = 540,
     OTHERS = 8, /* sound files that pieces are taken from */
     STATUSES = TITELLUS_UNSUPPORTED + 1,
     MOST_MILLISECONDS = 20000,
@@ -165,6 +167,18 @@ static void try_deep_page(uint64_t seed, const made_file *others, tally *t) {
     free((void *)(uintptr_t)page.pixels);
 }
 
+/* Those are read in a way of their own as well. */
+static void try_deep_photograph(uint64_t seed, const made_file *others, tally *t) {
+    const uint32_t number = (uint32_t)seed;
+    const titellus_picture photograph = draw_photograph(number, DEEP_PHOTOGRAPH_SIDE);
+    const titellus_layout layout = (titellus_layout)(TITELLUS_GREY + number * 5U % 7U);
+    const uint32_t bits = deep_is_wide(layout) ? 16U - number / 2U % 8U : 8U;
+    const titellus_picture deep = deepen_page(&photograph, layout, bits, (deep_curve)(number % DEEP_CURVES));
+    try_picture(seed, &deep, others, t);
+    free((void *)(uintptr_t)deep.pixels);
+    free((void *)(uintptr_t)photograph.pixels);
+}
+
 int main(int count, char **values) {
     const uint64_t first = (count > 1) ? strtoull(values[1], NULL, 10) : 0U;
     const uint64_t files = (count > 2) ? strtoull(values[2], NULL, 10) : (uint64_t)FILES;
@@ -181,6 +195,9 @@ int main(int count, char **values) {
     }
     for (uint64_t seed = first; seed < first + DEEP_PAGES * ((files + FILES - 1U) / FILES); ++seed) {
         try_deep_page(seed, others, &t);
+    }
+    for (uint64_t seed = first; seed < first + DEEP_PHOTOGRAPHS * ((files + FILES - 1U) / FILES); ++seed) {
+        try_deep_photograph(seed, others, &t);
     }
     for (uint32_t i = 0; i < OTHERS; ++i) {
         made_file_close(&others[i]);
