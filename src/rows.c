@@ -23,6 +23,7 @@ typedef struct row_reader {
     uint32_t steps;
     uint32_t marks;
     const tit_regions *regions;
+    const tit_grid *grid;
     region_span *spans; /* where this row crosses regions, from left to right */
     uint32_t span_count;
     uint32_t span; /* the first that does not end before the marks still to come */
@@ -177,7 +178,11 @@ static void read_row(row_reader *r) {
                 add_marks(r, mark_start, x);
                 mark_start = UINT32_MAX;
             }
-            add_step(r, x, tit_view_pixel(r->view, x, r->y));
+            uint32_t colour = 0;
+            if (!tit_grid_begins(r->grid, x, r->y, &colour)) {
+                colour = tit_view_pixel(r->view, x, r->y);
+            }
+            add_step(r, x, colour);
         }
     }
     if (mark_start != UINT32_MAX) {
@@ -221,11 +226,12 @@ static bool reserve_row(tit_band *band, size_t steps, size_t marks, size_t width
     return true;
 }
 
-bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, const tit_regions *regions) {
+bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, const tit_regions *regions,
+                   const tit_grid *grid) {
     band->step_ends = tit_new(band->rows * sizeof *band->step_ends);
     band->mark_ends = tit_new(band->rows * sizeof *band->mark_ends);
     region_span *spans = tit_new((regions->count + 1U) * sizeof *spans);
-    row_reader r = {.band = band, .view = view, .regions = regions, .spans = spans, .words = maps->words};
+    row_reader r = {.band = band, .view = view, .regions = regions, .grid = grid, .spans = spans, .words = maps->words};
     bool ok = band->step_ends != NULL && band->mark_ends != NULL && spans != NULL;
     ok = ok && reserve_row(band, 0U, (size_t)band->rows * USUAL_MARKS, view->width);
     for (uint32_t row = 0; ok && row < band->rows; ++row) {

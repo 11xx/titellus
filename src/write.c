@@ -9,6 +9,7 @@
 #include "layer.h"
 #include "memory.h"
 #include "sheet.h"
+#include "strips.h"
 #include "titellus.h"
 #include "whole.h"
 
@@ -36,6 +37,7 @@ typedef struct writer {
     tit_pool *pool;
     tit_view view;
     tit_maps maps;
+    tit_grid grid;
     tit_regions regions;
     tit_band *bands;
     uint32_t band_count;
@@ -73,12 +75,12 @@ static void ground_band(void *context, uint32_t worker, uint32_t index) {
 static void read_band(void *context, uint32_t worker, uint32_t index) {
     writer *w = context;
     (void)worker;
-    if (!tit_read_band(&w->bands[index], &w->view, &w->maps, &w->regions)) {
+    if (!tit_read_band(&w->bands[index], &w->view, &w->maps, &w->regions, &w->grid)) {
         atomic_store(&w->failed, true);
     }
 }
 
-static bool prepare(writer *w) {
+static bool prepare(writer *w, bool may_have_grid) {
     const uint32_t height = w->view.height;
     w->maps = (tit_maps){.words = tit_row_words(w->view.width), .height = height};
     const size_t size = w->maps.words * height * sizeof(uint64_t);
@@ -100,7 +102,11 @@ static bool prepare(writer *w) {
         memset(w->maps.ground, UINT8_MAX, size);
         return true;
     }
+    if (may_have_grid && !tit_find_grid(&w->grid, w->pool, &w->maps, &w->view)) {
+        return false;
+    }
     tit_pool_run(w->pool, w->band_count, ground_band, w);
+    tit_lay_grid(&w->grid, &w->maps);
     const bool ok = !atomic_load(&w->failed) && tit_find_regions(&w->regions, w->pool, &w->maps, w->view.width) &&
                     tit_sort_regions(&w->regions, w->pool, &w->view);
     if (w->regions.count > 0U) {
@@ -177,7 +183,7 @@ static void do_job(void *context, uint32_t worker, uint32_t index) {
     (void)worker;
     bool ok = true;
     if (index == PATCHES_JOB) {
-        tit_matcher *m = tit_find_pieces(&w->matches, w->pool, &w->words, &w->regions);
+        tit_matcher *m = tit_find_pieces(&w->matches, w->pool, &w->words, &w->regions, &w->grid);
         ok = m != NULL;
         if (ok && w->matches.piece_count > 0U) {
             ok = tit_add_sheets(&p->sheets, &p->patches, w->pool, &w->words, &w->matches, m, p->has_alpha);
@@ -271,6 +277,28 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     return ok;
 }
 
+static void forget_page(writer *w) {
+    tit_free_words(&w->words);
+    free_bands(w);
+    tit_drop(w->bands);
+    tit_drop(w->maps.like_left);
+    tit_drop(w->maps.like_up);
+    tit_drop(w->maps.ground);
+    tit_drop(w->regions.items);
+    w->regions = (tit_regions){0};
+    tit_free_grid(&w->grid);
+}
+
+/* Finds what is on a page. Where a grid is in the way of a region, all begins anew without it. */
+static bool read_page(writer *w, bool may_have_grid) {
+    bool ok = prepare(w, may_have_grid) && (is_filled(w) || find_words(w));
+    if (ok && tit_grid_is_covered(&w->grid, &w->regions)) {
+        forget_page(w);
+        ok = prepare(w, false) && (is_filled(w) || find_words(w));
+    }
+    return ok && tit_add_strips(&w->grid, &w->words);
+}
+
 static uint32_t bytes_of(titellus_layout layout) {
     return (layout == TITELLUS_RGB) ? 3U : 4U;
 }
@@ -305,7 +333,7 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
         tit_pool_widen(w->pool);
         return put_whole(w, file, &all, translucent);
     }
-    if (!prepare(w) || (!is_filled(w) && !find_words(w))) {
+    if (!read_page(w, !translucent)) {
         return false;
     }
     return is_filled(w) ? put_whole(w, file, w->regions.items, translucent) : put_picture(w, file, translucent);

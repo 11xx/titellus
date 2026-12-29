@@ -83,7 +83,8 @@ check:
 	$(MAKE) --no-print-directory OUT=$(OUT)/strict WERROR=-Werror test
 	$(MAKE) --no-print-directory OUT=$(OUT)/sanitized WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)' test
 	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DTIT_PLAIN' test
-	$(MAKE) --no-print-directory OUT=$(OUT)/weak WERROR=-Werror CFLAGS='-O2 -DTIT_WEAK_HASHES' $(OUT)/weak/tests/test_write.run
+	$(MAKE) --no-print-directory OUT=$(OUT)/weak WERROR=-Werror CFLAGS='-O2 -DTIT_WEAK_HASHES' $(OUT)/weak/tests/test_write.run \
+	    $(OUT)/weak/tests/test_grid.run
 
 # Reads broken files with the sanitizers on, 24 from each made file. Other numbers in DAMAGE_FIRST give other files.
 DAMAGE_FIRST ?= 1000

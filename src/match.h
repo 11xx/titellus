@@ -59,7 +59,8 @@ typedef struct tit_matches {
 typedef struct tit_matcher tit_matcher;
 
 /* Finds all pieces, but no cuts or places yet. Null when memory runs out. */
-tit_matcher *tit_find_pieces(tit_matches *found, tit_pool *pool, const tit_words *words, const tit_regions *regions);
+tit_matcher *tit_find_pieces(tit_matches *found, tit_pool *pool, const tit_words *words, const tit_regions *regions,
+                             const tit_grid *grid);
 
 /*
  * Puts the words together. Meanwhile others may read the pieces, and change their sheets and classes. False when memory

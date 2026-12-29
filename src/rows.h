@@ -1,7 +1,7 @@
 #ifndef TIT_ROWS_H
 #define TIT_ROWS_H
 
-#include "regions.h"
+#include "grid.h"
 
 /*
  * What the maps of a picture say, row by row. The ground of a row is a list of steps, places where its colour changes.
@@ -42,7 +42,8 @@ typedef struct tit_band {
 } tit_band;
 
 /* Reads the rows of a band, whose first and rows are set. False when memory runs out. */
-bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, const tit_regions *regions);
+bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, const tit_regions *regions,
+                   const tit_grid *grid);
 void tit_free_band(tit_band *band);
 
 static inline uint32_t tit_band_steps(const tit_band *band, uint32_t row) {

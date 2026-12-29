@@ -6,6 +6,7 @@
 #include "dictionary.h"
 #include "memory.h"
 #include "slots.h"
+#include "strips.h"
 
 struct tit_matcher {
     tit_dictionary d;
@@ -23,6 +24,8 @@ struct tit_matcher {
     tit_segment *atoms; /* of the word at hand; their sources are columns of pieces */
     size_t atom_capacity;
     uint32_t atom_count;
+    const tit_grid *grid;
+    uint32_t strip_pieces; /* the first of the pieces that are strips of the grid, behind those that are glyphs */
     uint32_t region_pieces; /* the first of the pieces that are regions, behind all others */
     _Atomic bool failed;
 };
@@ -254,7 +257,7 @@ static bool place_segments(tit_matcher *m, const tit_batch *b) {
 static bool link_sheet(tit_matcher *m) {
     const tit_matches *found = m->found;
     size_t count = 0;
-    for (uint32_t i = 0; i < m->region_pieces; ++i) {
+    for (uint32_t i = 0; i < m->strip_pieces; ++i) {
         count += found->pieces[i].width;
     }
     m->sheet_shift = tit_slot_shift(count);
@@ -265,7 +268,7 @@ static bool link_sheet(tit_matcher *m) {
         return false;
     }
     uint32_t at = 0;
-    for (uint32_t i = 0; i < m->region_pieces; ++i) {
+    for (uint32_t i = 0; i < m->strip_pieces; ++i) {
         const tit_piece *p = &found->pieces[i];
         const uint32_t first = m->d.words->words[p->word].columns + p->x;
         const tit_column *columns = m->d.words->columns + first;
@@ -394,6 +397,17 @@ static bool place_batch(tit_matcher *m, const tit_batch *b) {
     return ok;
 }
 
+static bool add_strip_pieces(tit_matcher *m) {
+    m->strip_pieces = m->found->piece_count;
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < m->grid->strip_count; ++i) {
+        const uint32_t word = m->grid->first_word + i;
+        const tit_word *w = &m->d.words->words[word];
+        ok = add_piece(m, (tit_piece){.word = word, .width = w->width, .height = w->height, .sheet = TIT_LETTERS});
+    }
+    return ok;
+}
+
 /* A region is one piece that is used once. */
 static bool add_region_pieces(tit_matcher *m, const tit_regions *regions) {
     const tit_words *words = m->d.words;
@@ -445,15 +459,17 @@ static bool find_glyph_pieces(tit_matcher *m, tit_pool *pool) {
     return ok;
 }
 
-tit_matcher *tit_find_pieces(tit_matches *found, tit_pool *pool, const tit_words *words, const tit_regions *regions) {
+tit_matcher *tit_find_pieces(tit_matches *found, tit_pool *pool, const tit_words *words, const tit_regions *regions,
+                             const tit_grid *grid) {
     tit_matcher *m = tit_new_zeroed(1, sizeof *m);
     if (m == NULL) {
         return NULL;
     }
     m->d.words = words;
     m->found = found;
+    m->grid = grid;
     const bool ok = words->glyph_count < TIT_NONE && (words->glyph_count == 0U || find_glyph_pieces(m, pool)) &&
-                    add_region_pieces(m, regions);
+                    add_strip_pieces(m) && add_region_pieces(m, regions);
     if (!ok) {
         tit_free_matcher(m);
         return NULL;
@@ -470,7 +486,7 @@ bool tit_place_words(tit_matcher *m, tit_pool *pool) {
     for (uint32_t i = 0; ok && i < m->d.batch_count; ++i) {
         ok = place_batch(m, &m->d.batches[i]);
     }
-    return ok && place_regions(m);
+    return ok && tit_place_strips(m->grid, m->strip_pieces, m->found) && place_regions(m);
 }
 
 void tit_free_matcher(tit_matcher *m) {
