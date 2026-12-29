@@ -16,7 +16,10 @@ enum {
 /* Cells side by side, between two edges that go down through most of a page. */
 typedef struct tit_pane {
     uint32_t x;
-    uint32_t columns;
+    uint32_t end; /* of the pixels, up to the next edge */
+    uint32_t columns; /* whole cells, however they stand in the pane */
+    uint32_t blankest; /* column of a cell that began at x */
+    uint32_t ink[TIT_MOST_CELL_WIDTH]; /* in how many of the cells seen a column holds some */
 } tit_pane;
 
 typedef struct tit_rhythm {

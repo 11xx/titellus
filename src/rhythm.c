@@ -17,7 +17,8 @@ enum {
     LANES = 8, /* a divisor of the most a cell may measure */
     LEAST_BEAT = 100, /* of a thousand parts of what tells rows apart, that the place within a line explains */
     MOST_INK = 930, /* in the blankest column of cells, in thousandths of what other columns have */
-    BLANK_ROWS = 3, /* above and below the blankest one, where a line may begin */
+    BLANK_SHARE = 3, /* rows this much of the way from the blankest one to the average are blank too */
+    TURNED_ROWS = 4096,
     SAME_BEAT = 100, /* thousandths between a cell and two of them that say nothing */
 };
 
@@ -81,38 +82,53 @@ ALWAYS beat measure(const uint8_t *counts, uint32_t count, uint64_t squares, uin
     };
 }
 
+/* How many words of a row are even and turned their colour from the row above. Narrower ones may be underscores. */
+ALWAYS uint32_t count_turned(const tit_maps *maps, uint32_t y) {
+    const size_t words = maps->words;
+    const uint64_t *like_left = maps->like_left + y * words;
+    const uint64_t *like_up = maps->like_up + y * words;
+    uint64_t turned = 0;
+    for (size_t i = 0; i < words; ++i) {
+        turned += (uint64_t)((~like_left[i] | like_up[i]) == 0U);
+    }
+    return (uint32_t)turned;
+}
+
 /*
- * Lines are often parted by some blank rows. Where a line has another ground than the one above it, whole stretches
- * change their colour from one row to the next, and that is where lines begin. Returns the row within the counted ones.
+ * Lines are often parted by some blank rows. One that stands on another ground than those around it, as a status line
+ * or a selection does, shows which of them is the first of a line: most often the colour turns there. A bar of a window
+ * turns more pixels, but once. The rows that were counted begin with the first one.
  */
 ALWAYS uint32_t begin_of_line(const tit_maps *maps, uint32_t first, uint32_t rows, const uint8_t *counts,
                               const beat *lines) {
     uint32_t sums[TIT_MOST_CELL_HEIGHT] = {0};
     uint32_t turns[TIT_MOST_CELL_HEIGHT] = {0};
+    uint32_t turned[TIT_MOST_CELL_HEIGHT] = {0};
     const uint32_t size = lines->size;
+    uint32_t all = 0;
     fold(counts, rows, size, sums);
-    const uint32_t blank = sums[lines->phase] + rows / size / 4U;
-    const size_t words = maps->words;
-    for (uint32_t y = 0; y < rows; ++y) {
-        if (sums[y % size] > blank) {
-            continue;
+    for (uint32_t i = 0; i < size; ++i) {
+        all += sums[i];
+    }
+    const uint32_t least = sums[lines->phase];
+    const uint32_t blank = least + (all / size - least) / BLANK_SHARE;
+    const uint32_t seen = (maps->height < TURNED_ROWS) ? maps->height : TURNED_ROWS;
+    const uint32_t from = (maps->height - seen) / 2U;
+    const uint32_t shift = size - first % size;
+    for (uint32_t y = (from > 0U) ? from : 1U; y < from + seen; ++y) {
+        const uint32_t phase = (y + shift) % size;
+        if (sums[phase] <= blank) {
+            const uint32_t words = count_turned(maps, y);
+            turns[phase] += (words > 0U) ? 1U : 0U;
+            turned[phase] += words;
         }
-        const uint64_t *like_left = maps->like_left + (first + y) * words;
-        const uint64_t *like_up = maps->like_up + (first + y) * words;
-        uint64_t turned = 0;
-        for (size_t i = 0; i < words; ++i) {
-            const uint64_t kept = ~like_left[i] | like_up[i]; /* a byte is 0 where eight pixels turned */
-            turned += (uint64_t)(((kept - UINT64_C(0x0101010101010101)) & ~kept & UINT64_C(0x8080808080808080)) != 0U);
-        }
-        turns[y % size] += (uint32_t)turned;
     }
     uint32_t best = lines->phase;
-    for (uint32_t i = size - BLANK_ROWS; i <= size + BLANK_ROWS; ++i) {
-        const uint32_t at = (lines->phase + i) % size;
-        const bool is_higher = (first + at) % size < (first + best) % size; /* which leaves less above the first line */
-        if (sums[at] <= blank && (turns[at] > turns[best] || (turns[at] == turns[best] && is_higher))) {
-            best = at;
-        }
+    for (uint32_t i = 0; i < size; ++i) {
+        const bool is_higher = (first + i) % size < (first + best) % size; /* which leaves less above the first line */
+        const bool is_even = turns[i] == turns[best] && turned[i] == turned[best];
+        const bool is_better = turns[i] > turns[best] || (turns[i] == turns[best] && turned[i] > turned[best]);
+        best = (sums[i] <= blank && (is_better || (is_even && is_higher))) ? i : best;
     }
     return best;
 }
@@ -215,7 +231,7 @@ ALWAYS void find_panes(tit_rhythm *r, const uint8_t *edges, uint32_t seen, uint3
             continue;
         }
         if (x - start >= LEAST_PANE && r->pane_count < TIT_MOST_PANES) {
-            r->panes[r->pane_count++] = (tit_pane){.x = start, .columns = x - start};
+            r->panes[r->pane_count++] = (tit_pane){.x = start, .end = x};
         }
         start = x;
     }
@@ -227,7 +243,7 @@ ALWAYS uint32_t weigh_width(const tit_rhythm *r, const uint8_t *ink, uint32_t si
     uint64_t average = 0;
     for (uint32_t i = 0; i < r->pane_count; ++i) {
         uint32_t sums[TIT_MOST_CELL_WIDTH];
-        fold(ink + r->panes[i].x, r->panes[i].columns, size, sums);
+        fold(ink + r->panes[i].x, r->panes[i].end - r->panes[i].x, size, sums);
         uint64_t all = 0;
         for (uint32_t k = 0; k < size; ++k) {
             all += sums[k];
@@ -236,17 +252,6 @@ ALWAYS uint32_t weigh_width(const tit_rhythm *r, const uint8_t *ink, uint32_t si
         average += all / size;
     }
     return (average > 0U) ? (uint32_t)(least * THOUSAND / average) : THOUSAND;
-}
-
-/*
- * Ink in the blankest column hangs together with the letter on one side of it. That is where the next column has more,
- * and the border between two cells is on the other side.
- */
-ALWAYS uint32_t begin_of_cell(const uint32_t *sums, uint32_t size) {
-    const uint32_t blank = lowest(sums, size);
-    const uint32_t before = sums[(blank + size - 1U) % size];
-    const uint32_t behind = sums[(blank + 1U) % size];
-    return (behind < before) ? (blank + 1U) % size : blank;
 }
 
 ALWAYS bool find_columns(tit_rhythm *r, const uint8_t *ink) {
@@ -266,10 +271,10 @@ ALWAYS bool find_columns(tit_rhythm *r, const uint8_t *ink) {
     for (uint32_t i = 0; i < r->pane_count; ++i) {
         uint32_t sums[TIT_MOST_CELL_WIDTH];
         tit_pane *pane = &r->panes[i];
-        fold(ink + pane->x, pane->columns, r->cell_width, sums);
-        const uint32_t phase = begin_of_cell(sums, r->cell_width);
-        pane->x += phase;
-        pane->columns = (pane->columns - phase) / r->cell_width;
+        fold(ink + pane->x, pane->end - pane->x, r->cell_width, sums);
+        memcpy(pane->ink, sums, r->cell_width * sizeof *sums);
+        pane->blankest = lowest(sums, r->cell_width);
+        pane->columns = (pane->end - pane->x) / r->cell_width - 1U;
     }
     return true;
 }

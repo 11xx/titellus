@@ -13,11 +13,11 @@
 enum {
     TRIED_LINES = 16,
     LEAST_CELLS = 64, /* that are not blank, in half of those lines */
-    MOST_NEW = 6, /* one cell in so many may be new there */
+    MOST_NEW = 4, /* one cell in so many may be new there */
     MOST_INK = 2, /* one pixel in so many of the cells of a line that are not blank may be ink */
     MOST_FULL = 5, /* cells in lines that are mostly ink, for so many that are not blank */
     MOST_LEFT_OUT = 3, /* cells, for so many in lines that are taken */
-    MOST_ALONE = 10, /* and one in so many the ink of cells that come nowhere else */
+    MOST_ALONE = 2, /* one pixel in so many of the ink of a line may lie in cells that come nowhere else */
     LINES_AT_ONCE = 4,
     CROSSED_LINES = 8,
     CROSSED_ROWS = 4, /* of each, where letters have most of their ink */
@@ -65,32 +65,89 @@ static bool is_crossed(const tit_grid *g, uint32_t x, uint32_t y, uint32_t top) 
            tit_view_pixel(g->view, x - 1U, y) != tit_view_pixel(g->view, x - 1U, top);
 }
 
-/*
- * Whether letters end where cells do. In some rows this counts how often ink goes on from one cell into the next, and
- * how often in the middle of a cell. A line that is nearly all ink there is a picture or a bar and says nothing.
- */
-static bool ends_at_cells(const tit_grid *g) {
+/* Letters that go on, in some rows of some lines: from one cell into the next, and in the middle of a cell. */
+typedef struct crossings {
+    uint32_t before; /* where cells begin with their blankest column */
+    uint32_t behind; /* where they begin with the next one */
+    uint32_t middles;
+} crossings;
+
+/* A line that is nearly all ink in the middle is a picture or a bar and says nothing. */
+static crossings count_crossings(const tit_grid *g, const tit_pane *pane, uint32_t rows) {
     const tit_rhythm *r = &g->rhythm;
     const uint32_t seen = (r->lines < CROSSED_LINES) ? r->lines : CROSSED_LINES;
-    uint32_t borders = 0;
-    uint32_t middles = 0;
-    for (uint32_t i = 0; i < seen * r->pane_count; ++i) {
-        const tit_pane *pane = &r->panes[i % r->pane_count];
-        const uint32_t top = r->y + line_of(i / r->pane_count, seen, r->lines) * r->cell_height;
-        uint32_t own_borders = 0;
-        uint32_t own_middles = 0;
-        for (uint32_t row = 0; row < CROSSED_ROWS; ++row) {
-            const uint32_t y = top + (2U * row + 3U) * r->cell_height / (2U * CROSSED_ROWS + 4U);
+    crossings all = {0};
+    for (uint32_t i = 0; i < seen; ++i) {
+        const uint32_t top = r->y + line_of(i, seen, r->lines) * r->cell_height;
+        crossings own = {0};
+        for (uint32_t row = 0; row < rows; ++row) {
+            const uint32_t y = top + (2U * row + 3U) * r->cell_height / (2U * rows + 4U);
             for (uint32_t c = 1; c < pane->columns; ++c) {
-                const uint32_t x = pane->x + c * r->cell_width;
-                own_borders += is_crossed(g, x, y, top) ? 1U : 0U;
-                own_middles += is_crossed(g, x + r->cell_width / 2U, y, top) ? 1U : 0U;
+                const uint32_t x = pane->x + pane->blankest + c * r->cell_width;
+                own.before += is_crossed(g, x, y, top) ? 1U : 0U;
+                own.behind += is_crossed(g, x + 1U, y, top) ? 1U : 0U;
+                own.middles += is_crossed(g, x + r->cell_width / 2U, y, top) ? 1U : 0U;
             }
         }
-        if (own_middles * 4U <= pane->columns * CROSSED_ROWS * 3U) {
-            borders += own_borders;
-            middles += own_middles;
+        if (own.middles * 4U <= pane->columns * rows * 3U) {
+            all.before += own.before;
+            all.behind += own.behind;
+            all.middles += own.middles;
         }
+    }
+    return all;
+}
+
+/* How unlike the ink in the cells of two panes is, when those of the second begin with this column. */
+static uint64_t compare_panes(const tit_pane *a, uint32_t a_first, const tit_pane *b, uint32_t b_first,
+                              uint32_t width) {
+    uint64_t a_sum = 0;
+    uint64_t b_sum = 0;
+    for (uint32_t k = 0; k < width; ++k) {
+        a_sum += a->ink[k];
+        b_sum += b->ink[k];
+    }
+    uint64_t unlike = 0;
+    for (uint32_t k = 0; k < width; ++k) {
+        const uint64_t a_share = a->ink[(a_first + k) % width] * b_sum;
+        const uint64_t b_share = b->ink[(b_first + k) % width] * a_sum;
+        unlike += (a_share > b_share) ? a_share - b_share : b_share - a_share;
+    }
+    return unlike;
+}
+
+/*
+ * Finds on which side of their blankest column cells begin. False if letters do not end where cells do. Where both
+ * sides are as good, letters should stand in their cells as they do in another pane, so that they are the same ones.
+ */
+static bool settle_panes(tit_grid *g) {
+    tit_pane *panes = g->rhythm.panes;
+    const uint32_t width = g->rhythm.cell_width;
+    crossings found[TIT_MOST_PANES];
+    uint32_t sure = 0; /* a pane that shows its side, if there is one */
+    for (uint32_t i = g->rhythm.pane_count; i-- > 0U;) {
+        found[i] = count_crossings(g, &panes[i], CROSSED_ROWS);
+        if (found[i].behind == found[i].before) { /* the few pixels that are there may be in other rows */
+            found[i] = count_crossings(g, &panes[i], g->rhythm.cell_height - 2U);
+        }
+        sure = (found[i].behind != found[i].before) ? i : sure;
+    }
+    const uint32_t first = panes[sure].blankest + ((found[sure].behind <= found[sure].before) ? 1U : 0U);
+    uint32_t borders = 0;
+    uint32_t middles = 0;
+    for (uint32_t i = 0; i < g->rhythm.pane_count; ++i) {
+        tit_pane *pane = &panes[i];
+        const uint32_t before = pane->blankest;
+        bool is_behind = found[i].behind < found[i].before;
+        if (found[i].behind == found[i].before) {
+            is_behind = compare_panes(&panes[sure], first, pane, before + 1U, width) <=
+                        compare_panes(&panes[sure], first, pane, before, width);
+        }
+        borders += is_behind ? found[i].behind : found[i].before;
+        middles += found[i].middles;
+        pane->x += (is_behind ? before + 1U : before) % width;
+        pane->columns = (pane->end - pane->x) / width;
+        g->columns += pane->columns;
     }
     return borders * MOST_CROSSED <= middles;
 }
@@ -366,7 +423,8 @@ static bool try_lines(grid_work *w, uint64_t *even) {
         if (i == half) {
             known = g->cell_count;
             first_inked = inked;
-            if (known > inked / 2U) {
+            const uint64_t expected = (uint64_t)inked * lines / half;
+            if (known > inked / 2U || count_full_cells(g) > expected / MOST_FULL) {
                 return false;
             }
         }
@@ -376,9 +434,7 @@ static bool try_lines(grid_work *w, uint64_t *even) {
         }
     }
     const uint32_t late_inked = inked - first_inked;
-    const uint64_t expected = (uint64_t)inked * lines / tried;
-    return late_inked >= LEAST_CELLS && g->cell_count - known <= late_inked / MOST_NEW &&
-           count_full_cells(g) <= expected / MOST_FULL;
+    return late_inked >= LEAST_CELLS && g->cell_count - known <= late_inked / MOST_NEW;
 }
 
 static void read_lines(void *context, uint32_t worker, uint32_t index) {
@@ -409,15 +465,17 @@ static bool choose_lines(tit_grid *g) {
         const uint32_t columns = r->panes[i % r->pane_count].columns;
         uint32_t inked = 0;
         uint64_t alone = 0;
+        uint64_t letters = 0;
         uint64_t ink = 0;
         for (uint32_t c = 0; c < columns; ++c) {
             const tit_grid_cell *cell = &g->cells[numbers[c]];
             inked += (numbers[c] != 0U) ? 1U : 0U;
             alone += (cell->uses == 1U) ? cell->ink : 0U;
+            letters += (c == 0U || numbers[c] != numbers[c - 1U]) ? cell->ink : 0U; /* not the edge of a bar */
             ink += cell->ink;
         }
         const uint64_t pixels = (uint64_t)inked * r->cell_width * r->cell_height;
-        g->is_line_taken[i] = inked > 0U && ink * MOST_INK <= pixels && alone * MOST_ALONE <= pixels;
+        g->is_line_taken[i] = inked > 0U && ink * MOST_INK <= pixels && alone * MOST_ALONE <= letters;
         taken += (g->is_line_taken[i] != 0U) ? inked : 0U;
         left_out += (g->is_line_taken[i] == 0U) ? inked : 0U;
         numbers += columns;
@@ -477,13 +535,10 @@ bool tit_find_grid(tit_grid *g, tit_pool *pool, const tit_maps *maps, const tit_
         return true;
     }
     const uint32_t lines = g->rhythm.lines;
-    for (uint32_t i = 0; i < g->rhythm.pane_count; ++i) {
-        g->columns += g->rhythm.panes[i].columns;
-    }
 #if TIT_X86
     g->has_long_vectors = tit_cpu_has_avx2() && g->rhythm.cell_width * view->bytes >= HALF;
 #endif
-    if ((uint64_t)g->columns * lines > MOST_CELLS || !ends_at_cells(g)) {
+    if (!settle_panes(g) || (uint64_t)g->columns * lines > MOST_CELLS) {
         return true;
     }
     grid_work w = {.g = g, .maps = maps, .is_read = tit_new_zeroed(lines, 1U)};
