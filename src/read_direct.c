@@ -2,6 +2,7 @@
 
 #include "cpu.h"
 #include "read_sheet.h"
+#include "read_slopes.h"
 
 #if TIT_X86
 #include <immintrin.h>
@@ -74,7 +75,9 @@ titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame
     const tit_plane_kinds *k = &context->kinds;
     order_planes(k, output, d.planes);
     d.has_avx2 = tit_cpu_has_avx2();
-    if (is_plain(output) && d.frame->lanes != NULL && d.frame->patches.count == 0U && !is_added) {
+    if (d.frame->slopes != NULL && d.frame->patches.count == 0U && !is_added) {
+        d.usable = true;
+    } else if (is_plain(output) && d.frame->lanes != NULL && d.frame->patches.count == 0U && !is_added) {
         d.usable = true;
     } else if (is_plain(output) && tit_frame_is_indexed(context, d.frame) &&
                are_patches_simple(k, d.frame, output->alpha)) {
@@ -344,24 +347,60 @@ static uint8_t *output_at(const tit_direct *d, tit_area part) {
            ((int64_t)part.top + f->top - o->area.top) * o->step_y;
 }
 
-/* What the lanes could not read comes out of the general way. */
-static titellus_status draw_generally(const tit_direct *d, uint32_t group, tit_area part) {
+/* Writes a part of a group whose samples are finished, in any layout. */
+static void write_samples(const tit_direct *d, const tit_modular *samples, uint32_t group, tit_area part) {
     const tit_frame_header *f = &d->frame->header;
     const tit_area whole = tit_area_of_group(f, group);
+    tit_area to = part;
+    to.left = (uint32_t)((int64_t)part.left + f->left);
+    to.top = (uint32_t)((int64_t)part.top + f->top);
+    tit_output_write(d->output, samples->planes, part.left - whole.left, part.top - whole.top, to);
+}
+
+/* What the lanes could not read comes out of the general way. */
+static titellus_status draw_generally(const tit_direct *d, uint32_t group, tit_area part) {
     tit_modular samples;
     const titellus_status status = tit_frame_read_group(d->context, d->frame, group, &samples);
     if (status == TITELLUS_OK) {
-        tit_area to = part;
-        to.left = (uint32_t)((int64_t)part.left + f->left);
-        to.top = (uint32_t)((int64_t)part.top + f->top);
-        tit_output_write(d->output, samples.planes, part.left - whole.left, part.top - whole.top, to);
+        write_samples(d, &samples, group, part);
     }
     tit_modular_close(d->context->guard, &samples);
     return status;
 }
 
+/* Asks for the memory of what is drawn, which has to come before the first pixel. */
+static void touch_parts(const tit_direct *d, const tit_area *parts, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t top = (uint32_t)((int64_t)parts[i].top + d->frame->header.top - d->output->area.top);
+        tit_touch_rows(d->touch, top, top + parts[i].height);
+    }
+}
+
+static titellus_status draw_by_slopes(const tit_direct *d, const uint32_t *groups, const tit_area *parts,
+                                      uint32_t count) {
+    tit_modular samples[TIT_SLOPE_GROUPS];
+    bool done[TIT_SLOPE_GROUPS];
+    titellus_status status = tit_slope_lanes_read(d->context, d->frame, groups, count, samples, done);
+    if (status == TITELLUS_OK) {
+        touch_parts(d, parts, count);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (status == TITELLUS_OK && done[i]) {
+            write_samples(d, &samples[i], groups[i], parts[i]);
+        }
+        tit_modular_close(d->context->guard, &samples[i]);
+        if (status == TITELLUS_OK && !done[i]) {
+            status = draw_generally(d, groups[i], parts[i]);
+        }
+    }
+    return status;
+}
+
 titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,
                                       uint32_t count) {
+    if (direct->frame->slopes != NULL) {
+        return draw_by_slopes(direct, groups, parts, count);
+    }
     tit_lane_batch b = {.count = count};
     tit_lane_target targets[TIT_MOST_LANES];
     memcpy(b.groups, groups, count * sizeof *groups);
@@ -378,11 +417,8 @@ titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *
         targets[i].part.top -= whole.top;
         memcpy(targets[i].planes, direct->planes, sizeof targets[i].planes);
     }
-    for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
-        const uint32_t top = (uint32_t)((int64_t)parts[i].top + direct->frame->header.top - direct->output->area.top);
-        tit_touch_rows(direct->touch, top, top + parts[i].height);
-    }
     if (status == TITELLUS_OK) {
+        touch_parts(direct, parts, count);
         tit_lanes_store(&b, tit_plane_count(&direct->context->kinds), targets);
     }
     tit_lanes_close(direct->context->guard, &b);

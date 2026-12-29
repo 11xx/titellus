@@ -2,6 +2,12 @@
 
 #include <string.h>
 
+#include "cpu.h"
+
+#if TIT_X86
+#include <immintrin.h>
+#endif
+
 /* How the coded picture is turned to be shown: first mirrored along its diagonal, then in the shown directions. */
 typedef struct turn {
     bool swap;
@@ -90,6 +96,78 @@ static void write_samples(const tit_output *o, const int32_t *from, int32_t scal
     }
 }
 
+#if TIT_X86
+enum { LANES = 8 };
+
+/* Eight samples of a channel as the layout has them. from is null for a missing alpha. */
+TIT_AVX2 static inline __attribute__((always_inline)) __m256i load_shown(const int32_t *from, int32_t scale,
+                                                                         int32_t most) {
+    if (from == NULL) {
+        return _mm256_set1_epi32(most);
+    }
+    const __m256i samples = _mm256_loadu_si256((const __m256i *)(const void *)from);
+    const __m256i kept = _mm256_min_epi32(_mm256_max_epi32(samples, _mm256_setzero_si256()), _mm256_set1_epi32(most));
+    return (scale == 1) ? kept : _mm256_mullo_epi32(kept, _mm256_set1_epi32(scale));
+}
+
+/* Whether whole vectors serve: for grey of 8 bits, and samples of 16 bits, in pixels that lie from left to right. */
+static bool takes_vectors(const tit_output *o) {
+    const bool is_byte = o->layout == TITELLUS_GREY && o->most == UINT8_MAX;
+    return (is_byte || tit_layout_is_wide(o->layout)) && o->step_x == (ptrdiff_t)tit_layout_bytes(o->layout) &&
+           tit_cpu_has_avx2();
+}
+
+/* Writes the first pixels of a row in whole vectors, never beyond the row, and returns how many. */
+TIT_AVX2 static uint32_t write_fast(const tit_output *o, const int32_t *const channels[4], uint8_t *to,
+                                    uint32_t width) {
+    const int32_t scale = (o->colour_scale > 0) ? o->colour_scale : 1;
+    const uint32_t bytes = tit_layout_bytes(o->layout);
+    const uint32_t more = (bytes == 6U) ? 1U : 0U; /* pixels that are written before their time */
+    const __m256i closed = _mm256_setr_epi8(0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, 8,
+                                            9, 10, 11, 12, 13, -1, -1, -1, -1);
+    uint32_t x = 0;
+    for (; x + LANES + more <= width; x += LANES) {
+        uint8_t *at = to + (size_t)x * bytes;
+        const __m256i first = load_shown(channels[0] + x, scale, o->most / scale);
+        if (bytes <= 2U) {
+            const __m256i halves = _mm256_permute4x64_epi64(_mm256_packus_epi32(first, first), 0xD8);
+            const __m128i eight = _mm256_castsi256_si128(halves);
+            if (bytes == 1U) {
+                _mm_storel_epi64((__m128i *)(void *)at, _mm_packus_epi16(eight, eight));
+            } else {
+                _mm_storeu_si128((__m128i *)(void *)at, eight);
+            }
+            continue;
+        }
+        const int32_t *alpha = (channels[3] != NULL) ? channels[3] + x : NULL;
+        const int32_t alpha_scale = (alpha != NULL) ? o->alpha_scale : 1;
+        const __m256i last = _mm256_slli_epi32(load_shown(alpha, alpha_scale, o->most / alpha_scale), 16);
+        if (bytes == 4U) {
+            _mm256_storeu_si256((__m256i *)(void *)at, _mm256_or_si256(first, last));
+            continue;
+        }
+        const __m256i second = _mm256_slli_epi32(load_shown(channels[1] + x, scale, o->most / scale), 16);
+        const __m256i third = load_shown(channels[2] + x, scale, o->most / scale);
+        const __m256i front = _mm256_or_si256(first, second);
+        const __m256i back = _mm256_or_si256(third, last);
+        __m256i low = _mm256_unpacklo_epi32(front, back); /* pixels 0, 1, 4 and 5 */
+        __m256i high = _mm256_unpackhi_epi32(front, back);
+        if (bytes == 8U) {
+            _mm256_storeu_si256((__m256i *)(void *)at, _mm256_permute2x128_si256(low, high, 0x20));
+            _mm256_storeu_si256((__m256i *)(void *)(at + 32U), _mm256_permute2x128_si256(low, high, 0x31));
+            continue;
+        }
+        low = _mm256_shuffle_epi8(low, closed);
+        high = _mm256_shuffle_epi8(high, closed);
+        _mm_storeu_si128((__m128i *)(void *)at, _mm256_castsi256_si128(low));
+        _mm_storeu_si128((__m128i *)(void *)(at + 12U), _mm256_castsi256_si128(high));
+        _mm_storeu_si128((__m128i *)(void *)(at + 24U), _mm256_extracti128_si256(low, 1));
+        _mm_storeu_si128((__m128i *)(void *)(at + 36U), _mm256_extracti128_si256(high, 1));
+    }
+    return x;
+}
+#endif
+
 /* A row of any layout, of any depth. */
 static void write_any_row(const tit_output *o, const sample_row *row, uint8_t *to, uint32_t width) {
     const uint32_t bytes = tit_layout_is_wide(o->layout) ? 2U : 1U;
@@ -97,10 +175,19 @@ static void write_any_row(const tit_output *o, const sample_row *row, uint8_t *t
     const int32_t scale = (o->colour_scale > 0) ? o->colour_scale : 1;
     const bool is_bgr = tit_layout_is_swapped(o->layout);
     const bool is_grey = tit_layout_is_grey(o->layout);
-    const int32_t *const colours[3] = {is_bgr ? row->blue : row->red, row->green, is_bgr ? row->red : row->blue};
-    for (uint32_t i = 0; i < samples; ++i) {
+    const int32_t *const channels[4] = {is_bgr ? row->blue : row->red, row->green, is_bgr ? row->red : row->blue,
+                                        row->alpha};
+    uint32_t done = 0;
+#if TIT_X86
+    if (takes_vectors(o)) {
+        done = write_fast(o, channels, to, width);
+    }
+#endif
+    for (uint32_t i = 0; i < samples && done < width; ++i) {
         const bool is_alpha = i == (is_grey ? 1U : 3U);
-        write_samples(o, is_alpha ? row->alpha : colours[i], is_alpha ? o->alpha_scale : scale, to + i * bytes, width);
+        const int32_t *from = channels[is_alpha ? 3U : i];
+        write_samples(o, (from != NULL) ? from + done : NULL, is_alpha ? o->alpha_scale : scale,
+                      to + (ptrdiff_t)done * o->step_x + i * bytes, width - done);
     }
 }
 

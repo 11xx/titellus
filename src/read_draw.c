@@ -5,6 +5,7 @@
 #include "read_direct.h"
 #include "read_page.h"
 #include "read_sheet.h"
+#include "read_slopes.h"
 
 enum {
     PIXELS_PER_THREAD = 1 << 15, /* on the general way */
@@ -13,6 +14,7 @@ enum {
 /* What the kinds of groups cost, in nanoseconds for a hundred samples or bytes, and what a thread has to save. */
 enum {
     COST_LANES = 5600, /* for a sample of all lanes */
+    COST_SLOPE_LANES = 2000, /* the same, of any depth */
     COST_MOST_LANES = 7300, /* of twice as many */
     COST_LEVEL_LANES = 2200,
     COST_PAIR_LANES = 7000,
@@ -674,6 +676,11 @@ static uint64_t cost_of_ground(const tit_read_frame *frame, uint32_t group) {
     return (area * COST_GROUND_PIXELS + bytes_of_group(frame, group) * COST_GROUND_BYTES) / 100U;
 }
 
+/* Whether groups are read in the lanes for slopes. Those of sheets are not. */
+static bool takes_slopes(const tit_read_frame *frame) {
+    return frame->slopes != NULL && !frame->header.keeps_itself;
+}
+
 static uint64_t cost_of_batch(const direct_job *job, const batch *b) {
     const tit_read_frame *frame = &job->drawing->frames[b->frame];
     const tit_frame_header *f = &frame->header;
@@ -691,6 +698,9 @@ static uint64_t cost_of_batch(const direct_job *job, const batch *b) {
                               : (b->count > TIT_LANES)                                ? planes * COST_MOST_LANES
                                                                                       : planes * COST_LANES;
         return area * cost / 100U;
+    }
+    if (takes_slopes(frame)) {
+        return area * planes * COST_SLOPE_LANES / 100U;
     }
     if (!f->keeps_itself) {
         return (area * COST_PIXELS + bytes_of_group(frame, b->groups[0]) * COST_BYTES) / 100U;
@@ -727,7 +737,7 @@ static load add_loads(load a, load b) {
 /* The load of a frame whose batches hold up to so many groups, before anything is painted. */
 static load load_of_frame(const direct_job *job, uint32_t index, uint32_t most) {
     const tit_read_frame *frame = &job->drawing->frames[index];
-    const bool is_ground = frame->lanes == NULL && !frame->header.keeps_itself;
+    const bool is_ground = frame->lanes == NULL && frame->slopes == NULL && !frame->header.keeps_itself;
     const need *n = &job->needs[index];
     load sum = {0};
     for (uint32_t i = 0; i < n->count; i += most) {
@@ -747,6 +757,9 @@ static uint64_t time_of_load(load l, uint64_t threads) {
 
 static uint32_t groups_at_once(const direct_job *job, uint32_t index) {
     const tit_read_frame *frame = &job->drawing->frames[index];
+    if (takes_slopes(frame)) {
+        return TIT_SLOPE_GROUPS;
+    }
     return (frame->lanes != NULL) ? tit_lane_plan_groups(frame->lanes, job->needs[index].count, job->drawing->threads)
                                   : 1U;
 }
@@ -982,7 +995,7 @@ static titellus_status draw_batches(direct_job *job) {
     }
     const uint32_t sheets = job->count;
     list_batches(job, last);
-    if (d->frames[last].lanes != NULL) {
+    if (d->frames[last].lanes != NULL || d->frames[last].slopes != NULL) {
         status = share_batches(job, job->count, job->count);
         job->direct->touch = d->touch;
         if (status == TITELLUS_OK && d->pool != NULL && d->context.guard->is_brief) {
@@ -1062,7 +1075,8 @@ static titellus_status draw_shortly(tit_drawing *d, const need *needs, const tit
     titellus_status status = tit_direct_open(&d->context, d->frames, d->count - 1U, output, false, &direct);
     if (status == TITELLUS_OK && base != TIT_NO_FRAME) {
         status = tit_direct_open(&d->context, d->frames, (uint32_t)base, output, true, &below);
-        below.usable = below.usable && d->frames[d->count - 1U].lanes == NULL;
+        below.usable =
+            below.usable && d->frames[d->count - 1U].lanes == NULL && d->frames[d->count - 1U].slopes == NULL;
     }
     if (status == TITELLUS_OK && direct.usable && below.usable) {
         direct_job job = {

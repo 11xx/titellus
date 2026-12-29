@@ -121,18 +121,33 @@ TIT_LANE_INLINE __m256i tit_load_bits(const tit_lane_source *s, __m256i places) 
     return _mm256_srlv_epi32(words, _mm256_and_si256(places, _mm256_set1_epi32(7)));
 }
 
-/* The next number of each lane, from the fields of the slot that it is in. Raw bits stand above low_bits others. */
-TIT_LANE_INLINE __m256i tit_take_numbers(const tit_lane_source *s, tit_lane_state *at, const __m256i slot[4],
-                                         uint32_t low_bits) {
+/* The fields of the slot that each lane is in, in the code whose slots start at codes. */
+TIT_LANE_INLINE void tit_find_slots(const tit_lane_source *s, const tit_lane_state *at, __m256i codes,
+                                    __m256i slot[4]) {
+    uint32_t places[TIT_LANES] __attribute__((aligned(32)));
+    const uint8_t *from[TIT_LANES];
+    tit_spread(places, _mm256_slli_epi32(_mm256_add_epi32(codes, tit_slot_numbers(s, at->states)), 4));
+    for (uint32_t i = 0; i < TIT_LANES; ++i) {
+        from[i] = (const uint8_t *)s->slots + places[i];
+    }
+    tit_load_slots(from, slot);
+}
+
+/*
+ * The parts of the next number of each lane, from the fields of the slot that it is in: gives what stands in a slot
+ * above the number of raw bits, for which it has raw_field bits, and through the pointers that number and the raw bits.
+ */
+TIT_LANE_INLINE __m256i tit_take_parts(const tit_lane_source *s, tit_lane_state *at, const __m256i slot[4],
+                                       uint32_t raw_field, __m256i *raw_bits, __m256i *rest) {
     const __m256i within = _mm256_and_si256(at->states, _mm256_set1_epi32((TIT_ANS_SCALE >> s->log_alphabet) - 1));
     const __m256i is_own = _mm256_cmpgt_epi32(slot[2], within);
     const __m256i offset = _mm256_add_epi32(within, _mm256_andnot_si256(is_own, slot[3]));
     const __m256i packed = _mm256_blendv_epi8(slot[1], slot[0], is_own);
     const __m256i freq = _mm256_add_epi32(_mm256_and_si256(packed, _mm256_set1_epi32((1 << TIT_LANE_FREQ_BITS) - 1)),
                                           _mm256_set1_epi32(1));
-    const __m256i raw = _mm256_and_si256(_mm256_srli_epi32(packed, TIT_LANE_FREQ_BITS),
-                                         _mm256_set1_epi32((1 << TIT_LANE_RAW_BITS) - 1));
-    const __m256i value = _mm256_srli_epi32(packed, TIT_LANE_FREQ_BITS + TIT_LANE_RAW_BITS);
+    const __m256i raw =
+        _mm256_and_si256(_mm256_srli_epi32(packed, TIT_LANE_FREQ_BITS), _mm256_set1_epi32((1 << raw_field) - 1));
+    const __m256i value = _mm256_srli_epi32(packed, (int)(TIT_LANE_FREQ_BITS + raw_field));
 
     const __m256i states =
         _mm256_add_epi32(_mm256_mullo_epi32(freq, _mm256_srli_epi32(at->states, TIT_ANS_LOG_SCALE)), offset);
@@ -148,21 +163,25 @@ TIT_LANE_INLINE __m256i tit_take_numbers(const tit_lane_source *s, tit_lane_stat
     }
     at->places = _mm256_add_epi32(at->places, used);
     const __m256i ones = _mm256_set1_epi32(-1);
-    const __m256i rest = _mm256_andnot_si256(_mm256_sllv_epi32(ones, raw), bits);
+    *raw_bits = raw;
+    *rest = _mm256_andnot_si256(_mm256_sllv_epi32(ones, raw), bits);
+    return value;
+}
+
+/* The next number of each lane, from the fields of its slot. Raw bits stand above low_bits others. */
+TIT_LANE_INLINE __m256i tit_take_numbers(const tit_lane_source *s, tit_lane_state *at, const __m256i slot[4],
+                                         uint32_t low_bits) {
+    __m256i raw;
+    __m256i rest;
+    const __m256i value = tit_take_parts(s, at, slot, TIT_LANE_RAW_BITS, &raw, &rest);
     return _mm256_add_epi32(value, _mm256_slli_epi32(rest, (int)low_bits));
 }
 
 /* The same in the code whose slots start at codes. */
 TIT_LANE_INLINE __m256i tit_next_numbers(const tit_lane_source *s, tit_lane_state *at, __m256i codes,
                                          uint32_t low_bits) {
-    uint32_t places[TIT_LANES] __attribute__((aligned(32)));
-    const uint8_t *from[TIT_LANES];
     __m256i slot[4];
-    tit_spread(places, _mm256_slli_epi32(_mm256_add_epi32(codes, tit_slot_numbers(s, at->states)), 4));
-    for (uint32_t i = 0; i < TIT_LANES; ++i) {
-        from[i] = (const uint8_t *)s->slots + places[i];
-    }
-    tit_load_slots(from, slot);
+    tit_find_slots(s, at, codes, slot);
     return tit_take_numbers(s, at, slot, low_bits);
 }
 

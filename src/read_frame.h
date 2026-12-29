@@ -23,6 +23,7 @@ typedef struct tit_area {
 
 /* What groups that are read side by side need, or null; see read_lanes.h. */
 struct tit_lane_plan;
+struct tit_slope_lanes;
 
 /*
  * Whether the samples of a group stand ready for patches: not yet, or already, or never, because they need too many
@@ -44,6 +45,7 @@ typedef struct tit_read_frame {
     uint32_t here; /* how many of them do */
     bool local; /* groups can be finished one by one */
     struct tit_lane_plan *lanes; /* or null */
+    struct tit_slope_lanes *slopes; /* or null, as with lanes */
     bool complete; /* shared holds the finished planes of the whole frame */
     uint8_t *has; /* for each group of a frame that keeps itself: its samples are in kept */
     tit_plane *kept; /* the finished planes of a part of the frame, or of the picture after it */
@@ -108,6 +110,9 @@ typedef struct tit_group_stream {
 /* Closing the part is up to the caller, also when this fails. */
 titellus_status tit_frame_open_group(const tit_frame_context *c, const tit_read_frame *frame, uint32_t group,
                                      tit_group_stream *stream);
+
+/* Undoes the transforms of a part whose planes have been read, and those of the frame, which finishes its samples. */
+titellus_status tit_frame_finish_group(const tit_frame_context *c, const tit_read_frame *frame, tit_modular *part);
 
 /* Whether the samples of a frame are the numbers of the colours of one palette, which is its first plane. */
 bool tit_frame_is_indexed(const tit_frame_context *c, const tit_read_frame *frame);

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "read_lanes.h"
+#include "read_slopes.h"
 #include "read_transform.h"
 
 enum {
@@ -153,7 +154,10 @@ titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_heade
     }
     frame->opened = true;
     status = open_shared(c, &in, frame);
-    return (status == TITELLUS_OK) ? tit_lane_plan_open(c, frame, &frame->lanes) : status;
+    if (status == TITELLUS_OK) {
+        status = tit_lane_plan_open(c, frame, &frame->lanes);
+    }
+    return (status == TITELLUS_OK && frame->lanes == NULL) ? tit_slope_lanes_open(c, frame, &frame->slopes) : status;
 }
 
 void tit_frame_forget(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {
@@ -173,6 +177,7 @@ void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {
     tit_guard_free(guard, frame->mixes);
     tit_guard_free(guard, frame->tints);
     tit_lane_plan_close(guard, frame->lanes);
+    tit_slope_lanes_close(guard, frame->slopes);
     tit_modular_close(guard, &frame->shared);
     tit_patches_close(guard, &frame->patches);
     if (frame->coding != NULL) {
@@ -345,17 +350,9 @@ static uint32_t full_pass(const tit_frame_header *f) {
     return pass;
 }
 
-titellus_status tit_frame_read_group(const tit_frame_context *c, const tit_read_frame *frame, uint32_t group,
-                                     tit_modular *samples) {
-    const tit_frame_header *f = &frame->header;
-    const tit_area area = tit_area_of_group(f, group);
-    if (frame->complete) {
-        return view_group(c, frame, area, samples);
-    }
-    const uint32_t pass = full_pass(f);
-    const uint32_t section = 2U + tit_frame_low_groups(f) + tit_frame_groups(f) * pass + group;
-    titellus_status status =
-        read_part(c, frame, section, group_stream(f, pass, group), area, range_of_pass(f, pass), samples);
+/* Undoes the transforms of the frame for a group whose own ones are undone. */
+static titellus_status undo_shared(const tit_frame_context *c, const tit_read_frame *frame, tit_modular *samples) {
+    titellus_status status = TITELLUS_OK;
     for (uint32_t i = 0; i < frame->shared.meta && status == TITELLUS_OK; ++i) {
         tit_plane palette = frame->shared.planes[i];
         palette.borrowed = true;
@@ -366,6 +363,25 @@ titellus_status tit_frame_read_group(const tit_frame_context *c, const tit_read_
         status = tit_transform_undo(c->guard, samples, &frame->shared.transforms[i]);
     }
     return status;
+}
+
+titellus_status tit_frame_finish_group(const tit_frame_context *c, const tit_read_frame *frame, tit_modular *part) {
+    const titellus_status status = tit_modular_undo(c->guard, part);
+    return (status == TITELLUS_OK) ? undo_shared(c, frame, part) : status;
+}
+
+titellus_status tit_frame_read_group(const tit_frame_context *c, const tit_read_frame *frame, uint32_t group,
+                                     tit_modular *samples) {
+    const tit_frame_header *f = &frame->header;
+    const tit_area area = tit_area_of_group(f, group);
+    if (frame->complete) {
+        return view_group(c, frame, area, samples);
+    }
+    const uint32_t pass = full_pass(f);
+    const uint32_t section = 2U + tit_frame_low_groups(f) + tit_frame_groups(f) * pass + group;
+    const titellus_status status =
+        read_part(c, frame, section, group_stream(f, pass, group), area, range_of_pass(f, pass), samples);
+    return (status == TITELLUS_OK) ? undo_shared(c, frame, samples) : status;
 }
 
 uint32_t tit_frame_group_stream(const tit_frame_header *f, uint32_t group) {
