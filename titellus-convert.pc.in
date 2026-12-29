@@ -1,0 +1,11 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: titellus-convert
+Description: Gives JPEG XL pictures as PNG to programs that do not know the format
+Version: @VERSION@
+Requires: titellus = @VERSION@
+Libs: -L${libdir} -ltitellus-convert
+Cflags: -I${includedir}

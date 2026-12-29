@@ -50,6 +50,17 @@ Reading asks for the size first and then fills memory of the caller:
 
 [`include/titellus.h`](include/titellus.h) has the rest: rows from a function, output to a function, a number of threads, a way to stop, and a reader that takes any rectangle inside a page of any length for about the cost of that rectangle.
 
+## Give a picture to other programs
+
+Not every program opens JPEG XL yet. `libtitellus-convert`, a small library beside this one, gives a file to them as PNG, for example when it is dragged, copied or uploaded:
+
+    #include <titellus-convert.h>
+
+    titellus_sink sink = {.write = send, .context = &pipe};
+    titellus_convert(file, size, "image/png", NULL, &sink);
+
+`titellus_convert_types` lists what a file can be given as: `image/jxl`, which passes the file as it is, and `image/png`. The PNG has the same pixels and is made for speed: a screen takes a few milliseconds. `titellus_write_png` writes one from rows of any source, with little memory however long the page is. Programs find the library with `pkg-config --static --cflags --libs titellus-convert`. It is installed along with titellus.
+
 ## How it compares
 
 On 50 pictures that the tuning never saw (screens, documents, long pages, maps and photographs), everything in memory, geometric means as multiples of titellus on one thread:
