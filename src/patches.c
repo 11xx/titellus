@@ -1,5 +1,7 @@
 #include "patches.h"
 
+#include <math.h>
+
 #include "memory.h"
 #include "symbols.h"
 
@@ -18,13 +20,28 @@ enum {
     MODE_ADD = 2,
 };
 
-static const tit_uint_config number_config = {.split = 4, .msb = 2, .lsb = 0};
+/* The first way has room for all numbers. The second tells more apart, which pays in long lists of places. */
+enum { WAYS = 2 };
+static const tit_uint_config ways[WAYS] = {{.split = 4, .msb = 2, .lsb = 0}, {.split = 7, .msb = 1, .lsb = 1}};
 
-static void push(tit_symbols *s, uint32_t context, uint32_t value) {
-    tit_push(s, context, number_config, value);
+/* A list of patches as it is written in one of these ways. */
+typedef struct patch_list {
+    tit_symbols symbols;
+    tit_uint_config config;
+    uint32_t extra_bits;
+    bool fits;
+} patch_list;
+
+static void push(patch_list *s, uint32_t context, uint32_t value) {
+    const tit_token t = tit_tokenize(s->config, value);
+    s->fits = s->fits && t.token < TIT_TOKENS;
+    if (s->fits) {
+        tit_push_token(&s->symbols, context, t);
+        s->extra_bits += t.extra_bits;
+    }
 }
 
-static void push_patch(tit_symbols *s, const tit_patch *p, const tit_spot *spots, bool has_alpha) {
+static void push_patch(patch_list *s, const tit_patch *p, const tit_spot *spots, bool has_alpha) {
     push(s, SLOT, p->slot);
     push(s, PLACE_IN_SHEET, p->x);
     push(s, PLACE_IN_SHEET, p->y);
@@ -47,32 +64,58 @@ static void push_patch(tit_symbols *s, const tit_patch *p, const tit_spot *spots
     }
 }
 
+/* Lists the patches in one of the ways, and says how many bits that takes: infinitely many if it does not fit. */
+static float list_patches(patch_list *s, uint32_t way, const tit_patch *patches, uint32_t count, const tit_spot *spots,
+                          bool has_alpha) {
+    s->config = ways[way];
+    s->fits = true;
+    push(s, PATCH_COUNT, count);
+    for (uint32_t i = 0; i < count; ++i) {
+        push_patch(s, &patches[i], spots, has_alpha);
+    }
+    float bits = (float)s->extra_bits;
+    for (uint32_t c = 0; c < CONTEXTS; ++c) {
+        bits += tit_counts_cost(s->symbols.counts->of[c], TIT_TOKENS);
+    }
+    return s->fits ? bits : INFINITY;
+}
+
+static bool put_list(tit_bits *out, tit_pool *pool, const patch_list *s) {
+    tit_code_scratch *scratch = tit_new(sizeof *scratch);
+    tit_codes codes = {0};
+    bool ok = scratch != NULL && tit_group_contexts(&codes, s->symbols.counts, CONTEXTS, false);
+    if (ok) {
+        const tit_stream_kind kind = {.map = codes.map, .contexts = CONTEXTS, .config = s->config};
+        ok = tit_put_codes(out, pool, &codes, s->symbols.counts, CONTEXTS, &kind, scratch) &&
+             tit_put_symbols(out, &codes, &s->symbols);
+    }
+    tit_free_codes(&codes);
+    tit_drop(scratch);
+    return ok;
+}
+
 bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, uint32_t count, const tit_spot *spots,
                      bool has_alpha) {
-    tit_counts *counts = tit_new_zeroed(1, sizeof *counts);
-    tit_code_scratch *scratch = tit_new(sizeof *scratch);
-    tit_symbols symbols = {.counts = counts};
-    tit_codes codes = {0};
-    size_t spot_count = 0;
+    patch_list lists[WAYS] = {{.fits = false}};
+    tit_counts *counts = tit_new_zeroed(WAYS, sizeof *counts);
+    size_t room = 1U + count * 6U;
     for (uint32_t i = 0; i < count; ++i) {
-        spot_count += patches[i].count;
+        room += patches[i].count * 4U;
     }
-    bool ok = counts != NULL && scratch != NULL && tit_symbols_reserve(&symbols, 1U + count * 6U + spot_count * 4U);
-    if (ok) {
-        push(&symbols, PATCH_COUNT, count);
-        for (uint32_t i = 0; i < count; ++i) {
-            push_patch(&symbols, &patches[i], spots, has_alpha);
-        }
-        ok = tit_group_contexts(&codes, counts, CONTEXTS, false);
+    uint32_t best = 0;
+    float least = INFINITY;
+    bool ok = counts != NULL;
+    for (uint32_t w = 0; w < WAYS && ok; ++w) {
+        lists[w].symbols.counts = &counts[w];
+        ok = tit_symbols_reserve(&lists[w].symbols, room);
+        const float bits = ok ? list_patches(&lists[w], w, patches, count, spots, has_alpha) : INFINITY;
+        best = (bits < least) ? w : best;
+        least = (bits < least) ? bits : least;
     }
-    if (ok) {
-        const tit_stream_kind kind = {.map = codes.map, .contexts = CONTEXTS, .config = number_config};
-        ok = tit_put_codes(out, pool, &codes, counts, CONTEXTS, &kind, scratch) &&
-             tit_put_symbols(out, &codes, &symbols);
+    ok = ok && put_list(out, pool, &lists[best]);
+    for (uint32_t w = 0; w < WAYS; ++w) {
+        tit_drop(lists[w].symbols.items);
     }
-    tit_drop(symbols.items);
     tit_drop(counts);
-    tit_drop(scratch);
-    tit_free_codes(&codes);
     return ok;
 }
