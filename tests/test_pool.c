@@ -3,10 +3,13 @@
 #include <stdatomic.h>
 
 #include "check.h"
+#include "memory.h"
 
 enum {
     PIECES = 1000,
     ROUNDS = 200,
+    BLOCKS = 24, /* with more memory than is readied at once */
+    LARGE = 5 << 20,
 };
 
 typedef struct tally {
@@ -62,7 +65,50 @@ static void check_runs_behind(uint32_t threads, uint32_t at_first) {
     tit_pool_close(pool);
 }
 
+/* Takes a block of zeros and marks it, while other threads take theirs and ready memory for later. */
+static void take_block(void *context, uint32_t worker, uint32_t index) {
+    uint8_t **blocks = context;
+    (void)worker;
+    const size_t size = (index % 3U == 0U) ? LARGE : (size_t)LARGE / 7U * (index % 3U);
+    uint8_t *block = tit_new_zeroed(size, 1U);
+    CHECK(block != NULL);
+    for (size_t at = 0; at < size; at += 512U) {
+        CHECK(block[at] == 0U);
+        block[at] = (uint8_t)(index + 1U);
+    }
+    blocks[index] = block;
+}
+
+/* Memory that is readied ahead of its use is that of nobody else, also where it has been used before. */
+static void check_memory(uint32_t threads) {
+    tit_pool *pool = tit_pool_open(threads, threads, NULL);
+    CHECK(pool != NULL);
+    for (uint32_t round = 0; round < 4U; ++round) {
+        uint8_t *blocks[BLOCKS];
+        tit_pool_run(pool, BLOCKS, take_block, blocks);
+        for (uint32_t i = 0; i < BLOCKS; ++i) {
+            const size_t size = (i % 3U == 0U) ? LARGE : (size_t)LARGE / 7U * (i % 3U);
+            for (size_t at = 0; at < size; at += 512U) {
+                CHECK(blocks[i][at] == i + 1U);
+            }
+        }
+        if (round % 2U == 1U) {
+            tit_pool_reset(pool);
+        }
+    }
+    static tally t;
+    t.threads = tit_pool_threads(pool);
+    clear(&t);
+    tit_pool_run_last(pool, 1U, count_piece, &t);
+    check_seen(&t, 1U);
+    CHECK(tit_pool_is_over(pool) == (t.threads > 1U));
+    tit_pool_close(pool);
+}
+
 int main(void) {
+    for (uint32_t threads = 1; threads <= 8U; ++threads) {
+        check_memory(threads);
+    }
     for (uint32_t round = 0; round < ROUNDS; ++round) {
         check_runs_behind(1U + round % 8U, 2U + round % 3U);
     }

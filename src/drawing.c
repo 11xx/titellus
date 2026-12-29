@@ -74,6 +74,7 @@ typedef struct coder {
     uint32_t channels;
     uint32_t step; /* one in this many rows is counted */
     uint32_t count;
+    uint32_t at_once; /* groups, that one thread writes */
     uint32_t columns;
     group *groups;
     uint32_t sums; /* so many of all that is counted, which end up in the first */
@@ -703,8 +704,8 @@ static void number_group(void *context, uint32_t worker, uint32_t index) {
 static void put_groups(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
     (void)worker;
-    const uint32_t first = index * TIT_STREAMS_AT_ONCE;
-    const uint32_t count = (c->count - first < TIT_STREAMS_AT_ONCE) ? c->count - first : TIT_STREAMS_AT_ONCE;
+    const uint32_t first = index * c->at_once;
+    const uint32_t count = (c->count - first < c->at_once) ? c->count - first : c->at_once;
     tit_bits *out[TIT_STREAMS_AT_ONCE] = {NULL};
     const tit_symbols *symbols[TIT_STREAMS_AT_ONCE] = {NULL};
     bool ok = true;
@@ -802,7 +803,8 @@ static bool add_frame(coder *c, tit_file *file) {
     tit_section *sections = tit_new(c->count * sizeof *sections);
     bool ok = sections != NULL && put_shared(c, &shared);
     if (ok) {
-        tit_pool_run(c->pool, (c->count + TIT_STREAMS_AT_ONCE - 1U) / TIT_STREAMS_AT_ONCE, put_groups, c);
+        c->at_once = tit_streams_at_once(c->count, tit_pool_threads(c->pool));
+        tit_pool_run(c->pool, (c->count + c->at_once - 1U) / c->at_once, put_groups, c);
         ok = !atomic_load(&c->failed);
     }
     if (ok && c->count == 1U) {

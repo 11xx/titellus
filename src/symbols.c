@@ -421,6 +421,11 @@ bool tit_put_streams(tit_bits *const *out, const tit_codes *codes, const tit_sym
     return true;
 }
 
+uint32_t tit_streams_at_once(uint32_t count, uint32_t threads) {
+    const uint32_t share = (count + threads - 1U) / threads;
+    return (share < 1U) ? 1U : (share < TIT_STREAMS_AT_ONCE) ? share : (uint32_t)TIT_STREAMS_AT_ONCE;
+}
+
 bool tit_put_symbols(tit_bits *out, const tit_codes *codes, const tit_symbols *symbols) {
     return tit_put_streams(&out, codes, &symbols, 1U);
 }

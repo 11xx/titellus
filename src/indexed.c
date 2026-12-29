@@ -50,6 +50,7 @@ typedef struct section_work {
     const tit_codes *codes;
     tit_bits *sections;
     uint32_t count;
+    uint32_t at_once;
     _Atomic bool failed;
 } section_work;
 
@@ -377,8 +378,8 @@ static bool put_shared(tit_indexed_code *code, tit_pool *pool, const tit_indexed
 static void put_groups(void *context, uint32_t worker, uint32_t index) {
     section_work *w = context;
     (void)worker;
-    const uint32_t first = index * TIT_STREAMS_AT_ONCE;
-    const uint32_t count = (w->count - first < TIT_STREAMS_AT_ONCE) ? w->count - first : TIT_STREAMS_AT_ONCE;
+    const uint32_t first = index * w->at_once;
+    const uint32_t count = (w->count - first < w->at_once) ? w->count - first : w->at_once;
     tit_bits *out[TIT_STREAMS_AT_ONCE] = {NULL};
     const tit_symbols *symbols[TIT_STREAMS_AT_ONCE] = {NULL};
     for (uint32_t i = 0; i < count; ++i) {
@@ -415,7 +416,8 @@ bool tit_code_indexed(tit_indexed_code *code, tit_pool *pool, const tit_indexed 
         work.sections != NULL && (!code->fits || (tit_push_palette(&palette, x->palette, x->colours, x->channels) &&
                                                   put_shared(code, pool, x, &codes, &palette)));
     if (ok && code->fits && count > 1U) {
-        tit_pool_run(pool, (count + TIT_STREAMS_AT_ONCE - 1U) / TIT_STREAMS_AT_ONCE, put_groups, &work);
+        work.at_once = tit_streams_at_once(count, tit_pool_threads(pool));
+        tit_pool_run(pool, (count + work.at_once - 1U) / work.at_once, put_groups, &work);
         ok = !atomic_load(&work.failed);
     }
     if (!code->fits) {

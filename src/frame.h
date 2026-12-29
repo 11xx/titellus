@@ -120,7 +120,7 @@ bool tit_add_bits(tit_file *file, const tit_bits *bits);
 /* The bytes of all parts. */
 size_t tit_file_size(const tit_file *file);
 
-/* Copies all parts into one piece of memory, which belongs to malloc. Null when memory runs out. */
+/* Copies all parts into one piece of memory, which belongs to malloc. Null when memory runs out. The pool's last run. */
 uint8_t *tit_join_file(tit_pool *pool, const tit_file *file, size_t *size);
 
 #endif

@@ -289,7 +289,7 @@ uint8_t *tit_join_file(tit_pool *pool, const tit_file *file, size_t *size) {
     join_work w = {.file = file, .size = tit_file_size(file)};
     w.joined = malloc(w.size);
     if (w.joined != NULL) {
-        tit_pool_run(pool, (uint32_t)((w.size + JOIN_BYTES - 1U) / JOIN_BYTES), copy_stretch, &w);
+        tit_pool_run_last(pool, (uint32_t)((w.size + JOIN_BYTES - 1U) / JOIN_BYTES), copy_stretch, &w);
         *size = w.size;
     }
     return w.joined;

@@ -185,14 +185,19 @@ void tit_pool_widen(tit_pool *pool) {
     tit_pool_want(pool, pool->threads);
 }
 
-void tit_pool_close(tit_pool *pool) {
-    if (pool == NULL) {
-        return;
-    }
+/* Lets helpers end that find nothing to do. */
+static void dismiss(tit_pool *pool) {
     pthread_mutex_lock(&pool->lock);
     pool->is_last = true;
     pthread_cond_broadcast(&pool->wake);
     pthread_mutex_unlock(&pool->lock);
+}
+
+void tit_pool_close(tit_pool *pool) {
+    if (pool == NULL) {
+        return;
+    }
+    dismiss(pool);
     /* A helper is joined before those that it may have started later, so all of these are known by then. */
     for (uint32_t joined = 1; joined < pool->threads; ++joined) {
         if (pool->helpers[joined].runs) {
@@ -267,6 +272,9 @@ void tit_pool_end(tit_pool *pool, tit_run *run) {
 
 static void run_all(tit_pool *pool, uint32_t count, tit_task task, void *context, bool is_last) {
     if (count <= 1U || pool->threads == 1U) {
+        if (is_last && pool->threads > 1U) {
+            dismiss(pool);
+        }
         for (uint32_t i = 0; i < count; ++i) {
             look_for_cancel(pool);
             task(context, worker_in(pool), i);
