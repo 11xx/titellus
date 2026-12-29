@@ -217,7 +217,11 @@ static void clear_ground(tit_maps *maps, const tit_region *r) {
 }
 
 bool tit_add_region(tit_regions *found, tit_maps *maps, tit_region box) {
+    const uint32_t before = found->count;
     merge(found, &box);
+    if (found->count < before) {
+        box.map_cost = 0.0F;
+    }
     tit_region *grown = tit_grow(found->items, &found->capacity, found->count + 1U, sizeof *grown);
     if (grown == NULL) {
         return false;
@@ -341,7 +345,8 @@ typedef struct sorter {
 static void sort_one(void *context, uint32_t worker, uint32_t index) {
     sorter *s = context;
     (void)worker;
-    if (!tit_sort_region(&s->regions->items[index], s->view)) {
+    tit_region *r = &s->regions->items[index];
+    if (r->map_cost == 0.0F && !tit_sort_region(r, s->view)) {
         atomic_store(&s->failed, true);
     }
 }

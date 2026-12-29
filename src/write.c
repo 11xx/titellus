@@ -11,6 +11,8 @@
 #include "titellus.h"
 #include "whole.h"
 
+static const float clearly_map = 0.5F; /* the cost of a region that is one beyond doubt */
+
 enum {
     BAND_ROWS = 128,
     MAX_DIM = 1 << 30,
@@ -105,7 +107,13 @@ static void free_bands(writer *w) {
     }
 }
 
-/* Reads the rows and finds the words in them, once more where drawings turn up. */
+/* Whether a single region covers the picture. */
+static bool is_filled(const writer *w) {
+    const tit_region *r = w->regions.items;
+    return w->regions.count == 1U && r->width == w->view.width && r->height == w->view.height;
+}
+
+/* Reads the rows and finds the words in them, once more where drawings turn up, unless one of these is all there is. */
 static bool find_words(writer *w) {
     tit_regions drawings = {0};
     tit_pool_run(w->pool, w->band_count, read_band, w);
@@ -120,17 +128,18 @@ static bool find_words(writer *w) {
         !atomic_load(&w->failed) && tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &drawings);
     if (ok && drawings.count > 0U) {
         for (uint32_t i = 0; ok && i < drawings.count; ++i) {
-            tit_region *r = &drawings.items[i];
-            ok = tit_sort_region(r, &w->view) && (!r->is_map || tit_add_region(&w->regions, &w->maps, *r));
+            ok = tit_add_region(&w->regions, &w->maps, drawings.items[i]);
         }
         tit_free_words(&w->words);
         free_bands(w);
-        ok = ok && tit_sort_regions(&w->regions, w->pool, &w->view); /* some have grown */
-        if (ok) {
+        ok = ok && tit_sort_regions(&w->regions, w->pool, &w->view);
+        if (ok && is_filled(w)) {
+            w->regions.items[0].map_cost = clearly_map; /* what stands on a ground is no photograph */
+        } else if (ok) {
             tit_pool_run(w->pool, w->band_count, read_band, w);
+            ok =
+                !atomic_load(&w->failed) && tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, NULL);
         }
-        ok = ok && !atomic_load(&w->failed) &&
-             tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, NULL);
     }
     tit_drop(drawings.items);
     return ok;
@@ -229,8 +238,8 @@ static bool is_like_icon(const writer *w, uint64_t size) {
 
 static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     picture_work p = {.w = w, .has_alpha = has_alpha};
-    bool ok = find_words(w);
-    if (ok && !w->words.is_tangled) {
+    bool ok = true;
+    if (!w->words.is_tangled) {
         tit_pool_run(w->pool, JOBS, do_job, &p);
         ok = !atomic_load(&w->failed);
     }
@@ -285,14 +294,10 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
         tit_pool_widen(w->pool);
         return put_whole(w, file, &all, translucent);
     }
-    if (!prepare(w)) {
+    if (!prepare(w) || (!is_filled(w) && !find_words(w))) {
         return false;
     }
-    const tit_region *r = w->regions.items;
-    if (w->regions.count == 1U && r->width == v->width && r->height == v->height) {
-        return put_whole(w, file, r, translucent);
-    }
-    return put_picture(w, file, translucent);
+    return is_filled(w) ? put_whole(w, file, w->regions.items, translucent) : put_picture(w, file, translucent);
 }
 
 titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,

@@ -127,12 +127,19 @@ static bool list_drawings(const tit_words *found, tit_regions *drawings) {
         if (w->region != 0U || area < DRAWING_PIXELS || (uint64_t)w->ink * DRAWING_SHARE < area) {
             continue;
         }
+        tit_region box = {.x = w->x, .y = w->y, .width = w->width, .height = w->height};
+        if (!tit_sort_region(&box, found->view)) {
+            return false;
+        }
+        if (!box.is_map) {
+            continue;
+        }
         tit_region *grown = tit_grow(drawings->items, &drawings->capacity, drawings->count + 1U, sizeof *grown);
         if (grown == NULL) {
             return false;
         }
         drawings->items = grown;
-        grown[drawings->count++] = (tit_region){.x = w->x, .y = w->y, .width = w->width, .height = w->height};
+        grown[drawings->count++] = box;
     }
     return true;
 }
