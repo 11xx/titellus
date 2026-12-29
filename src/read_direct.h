@@ -4,6 +4,7 @@
 #include "read_frame.h"
 #include "read_lanes.h"
 #include "read_output.h"
+#include "read_touch.h"
 
 /*
  * A short way for the frames that this library writes last: one palette for all planes with patches that are added or
@@ -16,6 +17,7 @@ typedef struct tit_direct {
     tit_read_frame *frames;
     tit_read_frame *frame;
     const tit_output *output;
+    tit_touch *touch; /* the memory of a photograph's pixels by the rows of output, or null */
     bool usable;
     uint32_t *colours; /* pixels as they stand in memory, and one more that numbers outside of the palette lead to */
     uint32_t count;

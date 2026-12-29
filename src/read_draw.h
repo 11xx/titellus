@@ -4,6 +4,7 @@
 #include "pool.h"
 #include "read_frame.h"
 #include "read_output.h"
+#include "read_touch.h"
 
 /* The frames of a file, of which the last one shows the picture, on top of those that it is made from. */
 typedef struct tit_drawing {
@@ -15,6 +16,9 @@ typedef struct tit_drawing {
     tit_heap *heap; /* or null while malloc has been good enough */
     size_t heap_size; /* that it may have at most */
     tit_pool *pool; /* or null while one thread has been enough */
+    tit_touch *touch; /* the memory that the output goes to, by its rows, while several threads draw */
+    tit_run touching; /* touches that memory ahead of the threads that fill it */
+    bool is_touching; /* this run has begun and not ended */
     uint32_t threads; /* that may be started, by which the work is cut */
     bool is_alone; /* one thread does all of it after all */
     bool is_tight; /* memory may run out, so what depends on the order of the work is done in a fixed one */

@@ -77,7 +77,10 @@ void tit_lane_plan_close(tit_guard *guard, tit_lane_plan *plan);
 /* Whether so many groups are read faster side by side than one after the other. */
 bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups);
 
-/* How many groups a batch should have at most when so many of them are shared among threads. */
+/*
+ * How many groups a batch should have at most when so many of them are shared among threads. Groups of palette numbers
+ * can be read one by one too: that costs three times as much, but each is done in a third of the time.
+ */
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads);
 
 /* Reads the groups that are listed in batch. Frees nothing: samples belong to the batch until it is closed. */

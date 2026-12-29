@@ -24,6 +24,9 @@ static inline uint8_t *tit_ink_at(const tit_read_frame *sheet, uint32_t left, ui
     return sheet->ink + (size_t)2U * top * tit_ink_stride(sheet) + (size_t)left * sheet->ink_bytes;
 }
 
+/* Memory that tit_sheet_reserve needs for a sheet that has none, for so many samples a pixel. Null without memory. */
+uint8_t *tit_sheet_room(const tit_frame_context *context, const tit_frame_header *header, uint32_t bytes);
+
 /*
  * Makes room for the samples of a frame without patches, or keeps what is there when it is of the same kind. planes
  * says what stands in each of the first bytes of a pixel.

@@ -35,26 +35,29 @@ static bool fill_tints(tit_read_frame *sheet) {
     return true;
 }
 
+uint8_t *tit_sheet_room(const tit_frame_context *context, const tit_frame_header *header, uint32_t bytes) {
+    const size_t pixels = (size_t)header->width * header->height;
+    return tit_guard_alloc_untouched(context->guard, pixels + TIT_INK_SPARE, (size_t)2U * bytes);
+}
+
 titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_t *planes, uint32_t bytes,
                                   tit_read_frame *sheet) {
     tit_guard *guard = context->guard;
     const tit_frame_header *f = &sheet->header;
-    if (sheet->ink != NULL && sheet->ink_bytes == bytes &&
+    if (sheet->mixes != NULL && sheet->ink_bytes == bytes &&
         memcmp(sheet->ink_planes, planes, sizeof sheet->ink_planes) == 0) {
         return TITELLUS_OK;
     }
     if (sheet->ink_bytes != bytes) {
         tit_guard_free(guard, sheet->ink);
-        tit_guard_free(guard, sheet->mixes);
-        sheet->mixes = NULL;
-        sheet->ink = tit_guard_alloc(guard, (size_t)f->width * f->height + TIT_INK_SPARE, (size_t)2U * bytes);
+        sheet->ink = tit_sheet_room(context, f, bytes);
         sheet->ink_bytes = (sheet->ink != NULL) ? bytes : 0U;
-        sheet->mixes = tit_guard_alloc(guard, tit_frame_groups(f), 1U);
-        if (sheet->ink == NULL || sheet->mixes == NULL) {
-            return tit_guard_status(guard);
-        }
-        memset(tit_ink_at(sheet, 0U, f->height), 0, TIT_INK_SPARE);
     }
+    sheet->mixes = (sheet->mixes != NULL) ? sheet->mixes : tit_guard_alloc(guard, tit_frame_groups(f), 1U);
+    if (sheet->ink == NULL || sheet->mixes == NULL) {
+        return tit_guard_status(guard);
+    }
+    memset(tit_ink_at(sheet, 0U, f->height), 0, TIT_INK_SPARE);
     memset(sheet->mixes, TIT_MIX_NONE, tit_frame_groups(f));
     memcpy(sheet->ink_planes, planes, sizeof sheet->ink_planes);
     tit_guard_free(guard, sheet->tints);
@@ -337,7 +340,7 @@ titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame 
 
 bool tit_sheet_has(const tit_read_frame *sheet, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {
     const uint32_t log_dim = (uint32_t)__builtin_ctz(sheet->header.group_dim);
-    if (sheet->ink == NULL) {
+    if (sheet->mixes == NULL) {
         return false;
     }
     for (uint32_t y = top >> log_dim; y <= (top + height - 1U) >> log_dim; ++y) {

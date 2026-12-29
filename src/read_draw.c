@@ -8,7 +8,6 @@
 
 enum {
     PIXELS_PER_THREAD = 1 << 15, /* on the general way */
-    LARGE_FRONT = 1000, /* bytes in front of a frame's groups, from which another thread may as well open it */
 };
 
 /* What the kinds of groups cost, in nanoseconds for a hundred samples or bytes, and what a thread has to save. */
@@ -18,10 +17,13 @@ enum {
     COST_LEVEL_LANES = 2200,
     COST_PAIR_LANES = 7000,
     COST_NUMBER_LANES = 5000,
-    COST_NUMBERS = 1500,
+    COST_MOST_NUMBER_LANES = 7800,
+    COST_NUMBERS = 1900,
     COST_SAMPLES = 4000,
-    COST_PIXELS = 70, /* of the last frame */
+    COST_PIXELS = 70, /* of the last frame, with what lies on it */
     COST_BYTES = 5000,
+    COST_GROUND_PIXELS = 2, /* of its ground alone */
+    COST_GROUND_BYTES = 25000,
     COST_THREAD = 700000,
 };
 
@@ -327,6 +329,8 @@ static titellus_status deliver(const frame_job *job, uint32_t group, tit_area pa
     const uint32_t from_top = part.top - whole.top;
     static const tit_blend replace[TIT_PLANES] = {{0}};
     if (job->output != NULL) {
+        const uint32_t top = area_on_picture(f, part).top - job->output->area.top;
+        tit_touch_rows(job->drawing->touch, top, top + part.height);
         tit_output_write(job->output, samples->planes, from_left, from_top, area_on_picture(f, part));
         return TITELLUS_OK;
     }
@@ -390,15 +394,37 @@ void tit_drawing_open_heap(tit_drawing *d) {
     }
 }
 
-/* Lets up to this many threads work from here on. */
-static titellus_status start_threads(tit_drawing *d, uint32_t threads) {
-    if (d->is_alone || threads <= 1U || (d->pool != NULL && tit_pool_threads(d->pool) >= threads)) {
-        return TITELLUS_OK;
+static void stop_touching(tit_drawing *d) {
+    if (d->is_touching) {
+        tit_touch_stop(d->touch);
+        tit_pool_end(d->pool, &d->touching);
+        d->is_touching = false;
     }
-    tit_pool_close(d->pool);
-    tit_drawing_open_heap(d);
-    d->pool = (d->heap != NULL) ? tit_pool_open(threads, threads, d->heap) : NULL;
-    return (d->pool == NULL) ? TITELLUS_NO_MEMORY : TITELLUS_OK;
+}
+
+/* Lets up to this many threads work from here on. */
+static titellus_status start_threads(tit_drawing *d, const tit_output *output, uint32_t threads) {
+    if (d->pool != NULL && tit_pool_is_over(d->pool)) {
+        stop_touching(d);
+        tit_pool_close(d->pool);
+        d->pool = NULL;
+    }
+    if (d->pool != NULL) {
+        tit_pool_want(d->pool, threads);
+    } else if (!d->is_alone && threads > 1U) {
+        tit_drawing_open_heap(d);
+        d->pool = (d->heap != NULL) ? tit_pool_open(d->threads, threads, d->heap) : NULL;
+        if (d->pool == NULL) {
+            return TITELLUS_NO_MEMORY;
+        }
+    }
+    if (d->pool != NULL && d->touch == NULL) {
+        d->touch = tit_touch_open(d->context.guard, output->origin, output->step_y, output->area.height);
+        if (d->touch == NULL) {
+            return tit_guard_status(d->context.guard);
+        }
+    }
+    return TITELLUS_OK;
 }
 
 void tit_drawing_stop_threads(tit_drawing *d) {
@@ -421,52 +447,109 @@ static titellus_status run(const tit_drawing *d, uint32_t count, tit_task task, 
 /* Frames that are opened side by side: the last one, and those that its patches may come from. */
 typedef struct early_job {
     const tit_drawing *drawing;
-    uint32_t frames[TIT_SLOTS + 1];
+    uint32_t frames[TIT_SLOTS + 1]; /* the one with the longest front first */
+    uint8_t *rooms[TIT_SLOTS + 1]; /* for the ink of each, or null */
+    uint32_t bytes; /* of a pixel of the output, or 0 when there is no short way to it */
     uint32_t count;
 } early_job;
 
-static void add_early(early_job *job, int32_t frame) {
-    const tit_read_frame *f = (frame == TIT_NO_FRAME) ? NULL : &job->drawing->frames[frame];
-    bool wanted = f != NULL && !f->opened && f->header.sections[0].size >= LARGE_FRONT;
-    for (uint32_t i = 0; i < job->count; ++i) {
-        wanted = wanted && job->frames[i] != (uint32_t)frame;
-    }
-    if (wanted) {
-        job->frames[job->count++] = (uint32_t)frame;
-    }
+static uint32_t front_of(const early_job *job, uint32_t frame) {
+    return job->drawing->frames[frame].header.sections[0].size;
 }
 
-/* A frame that fails is left closed: if it is needed, opening it again gives the reason. */
+static void add_early(early_job *job, int32_t frame) {
+    if (frame == TIT_NO_FRAME || job->drawing->frames[frame].opened) {
+        return;
+    }
+    for (uint32_t i = 0; i < job->count; ++i) {
+        if (job->frames[i] == (uint32_t)frame) {
+            return;
+        }
+    }
+    uint32_t at = job->count++;
+    for (; at > 0U && front_of(job, job->frames[at - 1U]) < front_of(job, (uint32_t)frame); --at) {
+        job->frames[at] = job->frames[at - 1U];
+    }
+    job->frames[at] = (uint32_t)frame;
+}
+
+/*
+ * Opens a frame, or for the second half of the numbers makes room for its samples. A frame that fails is left closed: if
+ * it is needed, opening it again gives the reason.
+ */
 static void open_early(void *context, uint32_t worker, uint32_t index) {
-    const early_job *job = context;
+    early_job *job = context;
     const tit_drawing *d = job->drawing;
-    tit_read_frame *frame = &d->frames[job->frames[index]];
+    tit_read_frame *frame = &d->frames[job->frames[index % job->count]];
     (void)worker;
+    if (index >= job->count) {
+        const bool is_sheet = job->bytes > 0U && frame->header.keeps_itself;
+        job->rooms[index - job->count] = is_sheet ? tit_sheet_room(&d->context, &frame->header, job->bytes) : NULL;
+        return;
+    }
     if (open_frame(d, frame) != TITELLUS_OK) {
         tit_frame_reset(d->context.guard, frame, tit_plane_count(&d->context.kinds));
     }
 }
 
-/* When all of a picture is drawn, its sheets are most likely needed, and several threads can open them side by side. */
-static titellus_status open_frames(tit_drawing *d, tit_area area) {
+/* How many threads are worth it for the whole picture, as far as its headers tell. */
+static uint32_t guess_threads(const tit_drawing *d, const tit_frame_header *f) {
+    const uint64_t area = (uint64_t)f->width * f->height;
+    uint64_t cost = area * COST_PIXELS + (uint64_t)d->context.size * COST_BYTES;
+    uint64_t most = d->threads;
+    if (!f->has_patches) { /* most likely a photograph, of which each thread takes many groups at once */
+        const uint64_t samples = area * tit_plane_count(&d->context.kinds) * (COST_LANES / TIT_LANES);
+        const uint64_t batches = tit_divide_up(tit_frame_groups(f), TIT_LANES);
+        cost = (samples < cost) ? samples : cost;
+        most = (batches < most) ? batches : most;
+    }
+    const uint64_t threads = 1U + cost / 100U / COST_THREAD;
+    return (uint32_t)((threads < most) ? threads : most);
+}
+
+static void touch_pages(void *context, uint32_t worker, uint32_t index) {
+    const tit_drawing *d = context;
+    (void)worker;
+    (void)index;
+    while (tit_guard_status(d->context.guard) == TITELLUS_OK && tit_touch_next(d->touch)) {
+    }
+}
+
+/*
+ * When all of a picture is drawn, its sheets are most likely needed, and several threads can open them side by side.
+ * Meanwhile one touches the memory of the output.
+ */
+static titellus_status open_frames(tit_drawing *d, const tit_output *output) {
     const tit_read_frame *last = &d->frames[d->count - 1U];
     const tit_frame_header *f = &last->header;
-    early_job job = {.drawing = d};
-    if (d->is_tight || d->threads <= 1U || !f->has_patches || !f->covers || area.width < f->width ||
-        area.height < f->height) {
+    const uint32_t threads = guess_threads(d, f);
+    if (d->is_tight || d->is_alone || threads <= 1U || !f->covers || output->area.width < f->width ||
+        output->area.height < f->height) {
         return TITELLUS_OK;
     }
+    const titellus_status status = start_threads(d, output, threads);
+    if (status != TITELLUS_OK) {
+        return status;
+    }
+    d->is_touching = true;
+    tit_pool_begin(d->pool, &d->touching, 1U, touch_pages, d);
+    early_job job = {.drawing = d,
+                     .bytes = tit_layout_is_usual(output->layout) ? tit_layout_bytes(output->layout) : 0U};
     add_early(&job, (int32_t)d->count - 1);
-    for (uint32_t i = 0; i < TIT_SLOTS; ++i) {
+    for (uint32_t i = 0; i < TIT_SLOTS && f->has_patches; ++i) {
         add_early(&job, last->slots[i]);
     }
-    if (job.count < 2U) {
-        return TITELLUS_OK;
+    const titellus_status early = run(d, job.count * 2U, open_early, &job);
+    for (uint32_t i = 0; i < job.count; ++i) {
+        tit_read_frame *frame = &d->frames[job.frames[i]];
+        if (frame->opened && frame->ink == NULL && job.rooms[i] != NULL) {
+            frame->ink = job.rooms[i];
+            frame->ink_bytes = job.bytes;
+        } else {
+            tit_guard_free(d->context.guard, job.rooms[i]);
+        }
     }
-    const uint64_t cost = (uint64_t)area.width * area.height * COST_PIXELS + (uint64_t)d->context.size * COST_BYTES;
-    const uint64_t threads = 1U + cost / 100U / COST_THREAD;
-    const titellus_status status = start_threads(d, (threads > d->threads) ? d->threads : (uint32_t)threads);
-    return (status == TITELLUS_OK) ? run(d, job.count, open_early, &job) : status;
+    return early;
 }
 
 /* Makes room for what is kept of a frame. What a blended frame lies on is put there first. */
@@ -547,6 +630,7 @@ static titellus_status draw_frame(const tit_drawing *d, uint32_t index, const ne
     }
     if (is_last) {
         if (status == TITELLUS_OK) {
+            tit_touch_rows(d->touch, 0U, output->area.height);
             tit_output_write(output, frame->kept, 0U, 0U, n->area);
         }
         tit_frame_forget(d->context.guard, frame, tit_plane_count(&d->context.kinds));
@@ -566,13 +650,29 @@ typedef struct batch {
 typedef struct direct_job {
     tit_drawing *drawing;
     const need *needs;
-    const tit_direct *direct;
+    tit_direct *direct;
     const tit_direct *below; /* what is added to each group, or null */
     int32_t base; /* the frame of that, or TIT_NO_FRAME */
     batch *batches;
+    uint32_t **places; /* for each sheet and group the number of its batch, once they are sorted */
+    tit_touch **sheets; /* for each frame the memory of its ink by rows, where that is new, or null */
     uint32_t count;
+    uint32_t sheet_batches; /* the first ones, which are those of sheets */
     _Atomic bool failed; /* to fit the short way */
 } direct_job;
+
+/* Bytes of a group of the last frame. */
+static uint64_t bytes_of_group(const tit_read_frame *frame, uint32_t group) {
+    const tit_frame_header *f = &frame->header;
+    return frame->local ? f->sections[2U + tit_frame_low_groups(f) + group].size : 0U;
+}
+
+/* What reading the ground of a group costs, without painting anything. */
+static uint64_t cost_of_ground(const tit_read_frame *frame, uint32_t group) {
+    const tit_area a = tit_area_of_group(&frame->header, group);
+    const uint64_t area = (uint64_t)a.width * a.height;
+    return (area * COST_GROUND_PIXELS + bytes_of_group(frame, group) * COST_GROUND_BYTES) / 100U;
+}
 
 static uint64_t cost_of_batch(const direct_job *job, const batch *b) {
     const tit_read_frame *frame = &job->drawing->frames[b->frame];
@@ -584,16 +684,16 @@ static uint64_t cost_of_batch(const direct_job *job, const batch *b) {
         return area * b->count * COST_NUMBERS / 100U;
     }
     if (frame->lanes != NULL) {
-        const uint64_t cost = (frame->lanes->numbers != NULL)  ? COST_NUMBER_LANES
-                              : (frame->lanes->levels != NULL) ? planes * COST_LEVEL_LANES
-                              : (frame->lanes->pairs != NULL)  ? COST_PAIR_LANES
-                              : (b->count > TIT_LANES)         ? planes * COST_MOST_LANES
-                                                               : planes * COST_LANES;
+        const uint64_t cost = (frame->lanes->numbers != NULL && b->count > TIT_LANES) ? COST_MOST_NUMBER_LANES
+                              : (frame->lanes->numbers != NULL)                       ? COST_NUMBER_LANES
+                              : (frame->lanes->levels != NULL)                        ? planes * COST_LEVEL_LANES
+                              : (frame->lanes->pairs != NULL)                         ? COST_PAIR_LANES
+                              : (b->count > TIT_LANES)                                ? planes * COST_MOST_LANES
+                                                                                      : planes * COST_LANES;
         return area * cost / 100U;
     }
     if (!f->keeps_itself) {
-        const uint64_t bytes = frame->local ? f->sections[2U + tit_frame_low_groups(f) + b->groups[0]].size : 0U;
-        return (area * COST_PIXELS + bytes * COST_BYTES) / 100U;
+        return (area * COST_PIXELS + bytes_of_group(frame, b->groups[0]) * COST_BYTES) / 100U;
     }
     return area * ((frame->tints != NULL) ? COST_NUMBERS : planes * COST_SAMPLES) / 100U;
 }
@@ -614,11 +714,89 @@ static bool is_better_apart(const tit_read_frame *frame, const batch *b, uint32_
            frame->lanes->pairs == NULL;
 }
 
+/* What some batches cost, and what the longest one does. */
+typedef struct load {
+    uint64_t total;
+    uint64_t longest;
+} load;
+
+static load add_loads(load a, load b) {
+    return (load){.total = a.total + b.total, .longest = (a.longest > b.longest) ? a.longest : b.longest};
+}
+
+/* The load of a frame whose batches hold up to so many groups, before anything is painted. */
+static load load_of_frame(const direct_job *job, uint32_t index, uint32_t most) {
+    const tit_read_frame *frame = &job->drawing->frames[index];
+    const bool is_ground = frame->lanes == NULL && !frame->header.keeps_itself;
+    const need *n = &job->needs[index];
+    load sum = {0};
+    for (uint32_t i = 0; i < n->count; i += most) {
+        const uint32_t left = n->count - i;
+        const batch b = {.frame = index, .count = (left < most) ? left : most, .groups = {n->list[i]}};
+        const uint64_t cost = is_ground ? cost_of_ground(frame, n->list[i]) : cost_of_batch(job, &b);
+        sum = add_loads(sum, (load){.total = cost, .longest = cost});
+    }
+    return sum;
+}
+
+/* About how long threads take: as long as the longest batch, or their share of all. */
+static uint64_t time_of_load(load l, uint64_t threads) {
+    const uint64_t share = l.total / threads;
+    return (l.longest > share) ? l.longest : share;
+}
+
+static uint32_t groups_at_once(const direct_job *job, uint32_t index) {
+    const tit_read_frame *frame = &job->drawing->frames[index];
+    return (frame->lanes != NULL) ? tit_lane_plan_groups(frame->lanes, job->needs[index].count, job->drawing->threads)
+                                  : 1U;
+}
+
+/* When the last thread is done if the next one to be free always takes the next group of a frame. */
+static uint64_t time_of_groups(const direct_job *job, uint32_t index) {
+    const need *n = &job->needs[index];
+    uint64_t busy[TIT_MAX_THREADS] = {0};
+    uint64_t end = 0;
+    for (uint32_t i = 0; i < n->count; ++i) {
+        const batch b = {.frame = index, .count = 1U, .groups = {n->list[i]}};
+        uint32_t first = 0;
+        for (uint32_t t = 1; t < job->drawing->threads; ++t) {
+            first = (busy[t] < busy[first]) ? t : first;
+        }
+        busy[first] += cost_of_batch(job, &b);
+        end = (busy[first] > end) ? busy[first] : end;
+    }
+    return end;
+}
+
+/*
+ * Whether threads that would wait for a batch of palette numbers should read its groups one by one. What this saves has
+ * to be more than half of each thread's share of what it costs, and is nothing while other work takes as long anyway.
+ */
+static bool are_groups_apart(const direct_job *job, uint32_t index) {
+    const tit_drawing *d = job->drawing;
+    const tit_read_frame *frame = &d->frames[index];
+    const uint64_t threads = d->threads;
+    if (d->is_tight || threads == 1U || frame->lanes == NULL || frame->lanes->numbers == NULL ||
+        job->needs[index].count > threads * TIT_MOST_LANES) { /* there are batches for all of them */
+        return false;
+    }
+    load others = {0};
+    for (uint32_t i = 0; i < d->count; ++i) {
+        if (i != index && job->needs[i].used && (int32_t)i != job->base) {
+            others = add_loads(others, load_of_frame(job, i, groups_at_once(job, i)));
+        }
+    }
+    const load together = load_of_frame(job, index, groups_at_once(job, index));
+    load apart = load_of_frame(job, index, 1U);
+    apart.longest = time_of_groups(job, index);
+    const uint64_t extra = (apart.total > together.total) ? (apart.total - together.total) / threads / 2U : 0U;
+    return time_of_load(add_loads(apart, others), threads) + extra < time_of_load(add_loads(together, others), threads);
+}
+
 static void list_batches(direct_job *job, uint32_t index) {
     const tit_read_frame *frame = &job->drawing->frames[index];
     const need *n = &job->needs[index];
-    const uint32_t most =
-        (frame->lanes != NULL) ? tit_lane_plan_groups(frame->lanes, n->count, job->drawing->threads) : 1U;
+    const uint32_t most = are_groups_apart(job, index) ? 1U : groups_at_once(job, index);
     batch *b = NULL;
     uint32_t left = n->count;
     for (uint32_t kind = 0; kind < 4U; ++kind) {
@@ -655,7 +833,7 @@ static titellus_status share_batches(direct_job *job, uint32_t to_sort, uint32_t
     uint64_t threads = 1U + cost / COST_THREAD;
     threads = (threads > d->threads) ? d->threads : threads;
     threads = (threads > most) ? most : threads;
-    const titellus_status status = start_threads(d, (uint32_t)threads);
+    const titellus_status status = start_threads(d, job->direct->output, (uint32_t)threads);
     if (status == TITELLUS_OK && d->pool != NULL) {
         qsort(job->batches, to_sort, sizeof *job->batches, compare_costs);
     }
@@ -673,6 +851,10 @@ static void draw_batch(void *context, uint32_t worker, uint32_t index) {
     }
     titellus_status status;
     if (frame->header.keeps_itself) {
+        for (uint32_t i = 0; i < b->count; ++i) {
+            const tit_area a = tit_area_of_group(&frame->header, b->groups[i]);
+            tit_touch_rows(job->sheets[b->frame], a.top, a.top + a.height);
+        }
         status = tit_sheet_read(&d->context, frame, b->groups, b->count);
     } else {
         tit_area parts[TIT_MOST_LANES];
@@ -684,6 +866,20 @@ static void draw_batch(void *context, uint32_t worker, uint32_t index) {
     if (status != TITELLUS_OK) {
         tit_guard_fail(d->context.guard, status);
     }
+}
+
+/* Lets threads share out the clearing of a sheet's memory, unless some of its groups have been read already. */
+static titellus_status open_sheet_memory(const direct_job *job, uint32_t index) {
+    const tit_read_frame *frame = &job->drawing->frames[index];
+    const tit_frame_header *f = &frame->header;
+    const size_t row = 2U * tit_ink_stride(frame);
+    for (uint32_t i = 0; i < tit_frame_groups(f); ++i) {
+        if (frame->mixes[i] != TIT_MIX_NONE) {
+            return TITELLUS_OK;
+        }
+    }
+    job->sheets[index] = tit_touch_open(job->drawing->context.guard, frame->ink, (ptrdiff_t)row, f->height);
+    return (job->sheets[index] != NULL) ? TITELLUS_OK : tit_guard_status(job->drawing->context.guard);
 }
 
 /* Makes room for all sheets that the last frame takes patches from. */
@@ -702,11 +898,68 @@ static titellus_status open_sheets(const direct_job *job, size_t *groups) {
         if (status == TITELLUS_OK) {
             status = tit_sheet_reserve(&d->context, job->direct->planes, (uint32_t)job->direct->output->step_x, frame);
         }
+        if (status == TITELLUS_OK && d->threads > 1U && !d->is_alone) {
+            status = open_sheet_memory(job, i);
+        }
         if (status != TITELLUS_OK) {
             return status;
         }
     }
     return TITELLUS_OK;
+}
+
+/* Notes which batch each group of a sheet is in, or none when that is behind all of them. */
+static titellus_status place_groups(const direct_job *job, uint32_t batches) {
+    const tit_drawing *d = job->drawing;
+    for (uint32_t i = 0; i < batches; ++i) {
+        const batch *b = &job->batches[i];
+        const uint32_t groups = tit_frame_groups(&d->frames[b->frame].header);
+        if (job->places[b->frame] == NULL) {
+            job->places[b->frame] = tit_guard_alloc(d->context.guard, groups, sizeof *job->places[0]);
+            if (job->places[b->frame] == NULL) {
+                return tit_guard_status(d->context.guard);
+            }
+            memset(job->places[b->frame], 0xFF, groups * sizeof *job->places[0]);
+        }
+        for (uint32_t k = 0; k < b->count; ++k) {
+            job->places[b->frame][b->groups[k]] = i;
+        }
+    }
+    return TITELLUS_OK;
+}
+
+static uint64_t cost_of_piece(void *context, uint32_t piece) {
+    const direct_job *job = context;
+    return job->batches[piece].cost;
+}
+
+/* The batches that a source of patches is read in. A large one just asks for all. */
+static uint64_t needs_of_source(void *context, const tit_patch_source *s) {
+    enum { MOST_GROUPS = 64 };
+    const direct_job *job = context;
+    const tit_drawing *d = job->drawing;
+    const int32_t index = d->frames[d->count - 1U].slots[s->slot];
+    const tit_frame_header *f = &d->frames[index].header;
+    const uint32_t *places = job->places[index];
+    if (places == NULL) {
+        return 0U; /* all of it has been read before */
+    }
+    const uint32_t left = s->left / f->group_dim;
+    const uint32_t top = s->top / f->group_dim;
+    const uint32_t columns = (s->left + s->width - 1U) / f->group_dim - left + 1U;
+    const uint32_t rows = (s->top + s->height - 1U) / f->group_dim - top + 1U;
+    uint64_t needs = 0;
+    if ((uint64_t)columns * rows > MOST_GROUPS) {
+        for (uint32_t i = 0; i < job->sheet_batches; ++i) {
+            needs |= tit_page_piece(i);
+        }
+        return needs;
+    }
+    for (uint32_t i = 0; i < columns * rows; ++i) {
+        const uint32_t place = places[(top + i / columns) * f->columns + left + i % columns];
+        needs |= (place < job->sheet_batches) ? tit_page_piece(place) : 0U;
+    }
+    return needs;
 }
 
 /* Draws the sheets and the last frame side by side. */
@@ -731,18 +984,32 @@ static titellus_status draw_batches(direct_job *job) {
     list_batches(job, last);
     if (d->frames[last].lanes != NULL) {
         status = share_batches(job, job->count, job->count);
+        job->direct->touch = d->touch;
+        if (status == TITELLUS_OK && d->pool != NULL && d->context.guard->is_brief) {
+            tit_pool_run_last(d->pool, job->count, draw_batch, job);
+            return tit_guard_status(d->context.guard);
+        }
         return (status == TITELLUS_OK) ? run(d, job->count, draw_batch, job) : status;
     }
     /* How much of the ground is there at once depends on the order in which its groups are read. */
     status = share_batches(job, sheets, d->is_tight ? 1U : UINT32_MAX);
+    job->sheet_batches = sheets;
+    if (status == TITELLUS_OK) {
+        status = place_groups(job, sheets);
+    }
     const tit_page page = {
         .direct = job->direct,
         .below = job->below,
         .area = area_on_frame(&d->frames[last].header, job->needs[last].area),
-        .prepare = draw_batch,
-        .prepare_context = job,
-        .prepare_count = sheets,
+        .pieces = {.count = sheets,
+                   .context = job,
+                   .run = draw_batch,
+                   .cost = cost_of_piece,
+                   .cost_of_ground = cost_of_ground,
+                   .needs = needs_of_source},
         .failed = &job->failed,
+        .touch = d->touch,
+        .is_last = d->context.guard->is_brief,
     };
     return (status == TITELLUS_OK) ? tit_page_draw(&page, d->is_tight ? NULL : d->pool) : status;
 }
@@ -804,8 +1071,17 @@ static titellus_status draw_shortly(tit_drawing *d, const need *needs, const tit
             .direct = &direct,
             .base = base,
             .below = (base != TIT_NO_FRAME) ? &below : NULL,
+            .sheets = tit_guard_calloc(d->context.guard, d->count, sizeof *job.sheets),
+            .places = tit_guard_calloc(d->context.guard, d->count, sizeof *job.places),
         };
-        status = draw_batches(&job);
+        const bool has_lists = job.sheets != NULL && job.places != NULL;
+        status = has_lists ? draw_batches(&job) : tit_guard_status(d->context.guard);
+        for (uint32_t i = 0; i < d->count && has_lists; ++i) {
+            tit_touch_close(d->context.guard, job.sheets[i]);
+            tit_guard_free(d->context.guard, job.places[i]);
+        }
+        tit_guard_free(d->context.guard, job.sheets);
+        tit_guard_free(d->context.guard, job.places);
         tit_guard_free(d->context.guard, job.batches);
         *done = !job.failed;
     }
@@ -814,32 +1090,43 @@ static titellus_status draw_shortly(tit_drawing *d, const need *needs, const tit
     return status;
 }
 
-titellus_status tit_draw(tit_drawing *drawing, const tit_output *output) {
-    tit_guard *guard = drawing->context.guard;
-    need *needs = tit_guard_calloc(guard, drawing->count, sizeof *needs);
-    if (needs == NULL) {
-        return tit_guard_status(guard);
-    }
-    titellus_status status = open_frames(drawing, output->area);
-    if (status == TITELLUS_OK) {
-        status = plan(drawing, output->area, needs);
-    }
+/* Draws from frames of which some may be open already. */
+static titellus_status draw(tit_drawing *d, need *needs, const tit_output *output) {
+    titellus_status status = plan(d, output->area, needs);
     bool done = false;
     if (status == TITELLUS_OK) {
-        status = draw_shortly(drawing, needs, output, &done);
+        status = draw_shortly(d, needs, output, &done);
     }
-    if (status == TITELLUS_OK && !done) {
-        const uint64_t threads = 1U + (uint64_t)output->area.width * output->area.height / PIXELS_PER_THREAD;
-        status = start_threads(drawing, (threads > drawing->threads) ? drawing->threads : (uint32_t)threads);
+    if (status != TITELLUS_OK || done) {
+        return status;
     }
-    for (uint32_t i = 0; i < drawing->count && status == TITELLUS_OK && !done; ++i) {
+    const uint64_t threads = 1U + (uint64_t)output->area.width * output->area.height / PIXELS_PER_THREAD;
+    status = start_threads(d, output, (threads > d->threads) ? d->threads : (uint32_t)threads);
+    for (uint32_t i = 0; i < d->count && status == TITELLUS_OK; ++i) {
         if (needs[i].used) {
-            status = draw_frame(drawing, i, needs, output);
+            status = draw_frame(d, i, needs, output);
         }
     }
+    return status;
+}
+
+titellus_status tit_draw(tit_drawing *drawing, const tit_output *output) {
+    tit_guard *guard = drawing->context.guard;
+    titellus_status status = open_frames(drawing, output); /* first, since threads take a while to start */
+    need *needs = (status == TITELLUS_OK) ? tit_guard_calloc(guard, drawing->count, sizeof *needs) : NULL;
+    if (needs != NULL) {
+        status = draw(drawing, needs, output);
+    } else if (status == TITELLUS_OK) {
+        status = tit_guard_status(guard);
+    }
+    stop_touching(drawing);
+    tit_touch_close(guard, drawing->touch);
+    drawing->touch = NULL;
     for (uint32_t i = 0; i < drawing->count; ++i) {
-        tit_guard_free(guard, needs[i].groups);
-        tit_guard_free(guard, needs[i].list);
+        if (needs != NULL) {
+            tit_guard_free(guard, needs[i].groups);
+            tit_guard_free(guard, needs[i].list);
+        }
         if (status != TITELLUS_OK) { /* what was left half done is of no use to the next part */
             tit_frame_reset(guard, &drawing->frames[i], tit_plane_count(&drawing->context.kinds));
         }

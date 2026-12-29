@@ -378,6 +378,10 @@ titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *
         targets[i].part.top -= whole.top;
         memcpy(targets[i].planes, direct->planes, sizeof targets[i].planes);
     }
+    for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
+        const uint32_t top = (uint32_t)((int64_t)parts[i].top + direct->frame->header.top - direct->output->area.top);
+        tit_touch_rows(direct->touch, top, top + parts[i].height);
+    }
     if (status == TITELLUS_OK) {
         tit_lanes_store(&b, tit_plane_count(&direct->context->kinds), targets);
     }
