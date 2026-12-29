@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "memory.h"
+#include "watched.h"
 
 enum {
     ALIGNMENT = 64,
@@ -78,6 +79,7 @@ static void *lend(tit_guard *guard, size_t count, size_t size, loan kind) {
     l.shift += (uint32_t)((ALIGNMENT - ((uintptr_t)raw + l.shift) % ALIGNMENT) % ALIGNMENT);
     unsigned char *memory = raw + l.shift;
     memcpy(memory - sizeof l, &l, sizeof l);
+    tit_forbid(memory + count * size, ALIGNMENT + sizeof l - l.shift);
     return memory;
 }
 

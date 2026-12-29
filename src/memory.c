@@ -14,6 +14,8 @@
 #include <sys/mman.h>
 #endif
 
+#include "watched.h"
+
 enum {
     UNIT = 64, /* what blocks are aligned to, and their smallest size */
     STEPS = 4, /* sizes of blocks between one power of two and the next */
@@ -28,18 +30,6 @@ enum {
 
 /* Large enough that calloc gets it from the system, which hands out zeros without touching them. Limits lower it. */
 static const size_t RESERVATION = (size_t)1 << 27U;
-
-/* Tools that watch each block for reads and writes beside it need blocks that come from malloc one by one. */
-#if defined(__SANITIZE_ADDRESS__)
-#define TIT_WATCHED 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define TIT_WATCHED 1
-#endif
-#endif
-#ifndef TIT_WATCHED
-#define TIT_WATCHED 0
-#endif
 
 /* Lies in the UNIT before the memory of a block. */
 typedef struct block {
