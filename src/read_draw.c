@@ -13,11 +13,11 @@ enum {
 /* What the kinds of groups cost, in nanoseconds for a hundred samples or bytes, and what a thread has to save. */
 enum {
     COST_LANES = 5600, /* for a sample of all lanes */
-    COST_MOST_LANES = 8600, /* of twice as many */
+    COST_MOST_LANES = 7300, /* of twice as many */
     COST_LEVEL_LANES = 2200,
     COST_PAIR_LANES = 7000,
-    COST_NUMBER_LANES = 5000,
-    COST_MOST_NUMBER_LANES = 7800,
+    COST_NUMBER_LANES = 4100,
+    COST_MOST_NUMBER_LANES = 6900,
     COST_NUMBERS = 1900,
     COST_SAMPLES = 4000,
     COST_PIXELS = 70, /* of the last frame, with what lies on it */
