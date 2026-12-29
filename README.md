@@ -134,6 +134,18 @@ These programs took turns on a shared machine, so the ratios count more than the
 
 Text gains the most: for code in editors and terminals, the files of the faster programs, zpng and libpng are 5 to 16 times as large. Photographs gain little: there the files of the same programs are 12 to 65 percent larger. jixel makes photographs, maps and diagrams 15 to 26 percent smaller than titellus does, and libjxl at effort 7 makes photographs and maps about 11 percent smaller.
 
+Recordings of real programs on a display of 1920 by 1080 pixels, five seconds each at 60 frames a second, in kB. The two on the left are exact; the other two lose detail, and keep colours at half the resolution (quality is the option `-crf`):
+
+| On the screen | **titellus** | x264, lossless | x264, quality 23 | SVT-AV1, quality 30 |
+|---|---|---|---|---|
+| a build in a terminal | 122 | 4686 | 933 | 663 |
+| an editor | 75 | 634 | 179 | 332 |
+| a browser that scrolls | 642 | 3308 | 750 | 1262 |
+| windows that move | 348 | 1452 | 278 | 381 |
+| a film, over most of it | 133,473 | 121,829 | 550 | 1050 |
+
+So what programs draw is often smaller without loss than with it, and a frame is written in a few milliseconds. A film is for video codecs: they find motion, which titellus does not look for, and throw most of the picture away.
+
 ## What it does not do
 
 - It writes 8 to 16 bits a channel, RGB or grey, with or without alpha. It is always lossless, and has no levels to choose from.
