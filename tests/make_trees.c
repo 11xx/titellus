@@ -32,6 +32,7 @@ typedef struct idea_tree {
     uint32_t count;
     uint32_t leaves;
     uint32_t photo_question; /* that a photograph's tree asks again and again, or PHOTO_QUESTIONS */
+    bool is_light; /* a photograph's tree without the weighted guess */
 } idea_tree;
 
 /* What stands at a node that waits for its place: an idea, and how much of its question has been asked. */
@@ -67,7 +68,7 @@ static idea pick_level(maker *m) {
                   .limit = (int32_t)make_pick(m, make_chance(m, 40U) ? 60U : 15U)};
 }
 
-static idea pick_question(maker *m, make_tree_style style, uint32_t photo_question) {
+static idea pick_question(maker *m, make_tree_style style, const idea_tree *t) {
     static const int16_t alike[8] = {TIT_LEFT_SLOPE, TIT_UP_SLOPE, TIT_RIGHT_SLOPE, TIT_LEFT,
                                      TIT_LEFT,       TIT_LEFT,     TIT_UP,          TIT_ROW};
     idea q = {.second = TIT_READ_LEAF};
@@ -93,7 +94,7 @@ static idea pick_question(maker *m, make_tree_style style, uint32_t photo_questi
         return q;
     }
     q.limit = (int32_t)make_pick(m, make_chance(m, 2U) ? 6U : 90U);
-    switch ((photo_question < PHOTO_QUESTIONS) ? photo_question : make_pick(m, PHOTO_QUESTIONS)) {
+    switch ((t->photo_question < PHOTO_QUESTIONS) ? t->photo_question : make_pick(m, PHOTO_QUESTIONS)) {
     case 0:
         q.property = TIT_CHANNEL;
         q.is_one_sided = true;
@@ -108,8 +109,8 @@ static idea pick_question(maker *m, make_tree_style style, uint32_t photo_questi
         q.second = TIT_UP_SLOPE;
         break;
     default:
-        q.property = TIT_WEIGHTED_ERROR;
-        q.limit = make_chance(m, 8U) ? 70000 : q.limit * 3;
+        q.property = t->is_light ? TIT_LEFT_LESS_GUESS : TIT_WEIGHTED_ERROR;
+        q.limit = make_chance(m, 8U) ? 70000 : q.limit * (t->is_light ? 1 : 3);
         break;
     }
     return q;
@@ -136,9 +137,12 @@ static uint32_t add_idea(maker *m, idea_tree *t, make_tree_style style, uint8_t 
     const bool asks_one = style == MAKE_TREE_PHOTO && t->photo_question < PHOTO_QUESTIONS;
     if (depth == DEEPEST || t->count + 2U > MOST_IDEAS - depth || make_chance(m, asks_one ? 12U : 4U)) {
         t->items[at] = pick_leaf(m, style, only, t->leaves++);
+        if (t->is_light && !make_chance(m, 60U)) { /* the few others are more than lanes can do */
+            t->items[at].predictor = TIT_PREDICT_GRADIENT;
+        }
         return at;
     }
-    idea q = pick_question(m, style, t->photo_question);
+    idea q = pick_question(m, style, t);
     if (depth == 0U && style == MAKE_TREE_NUMBERS && make_chance(m, 2U)) { /* palettes have leaves of their own */
         q = (idea){.property = TIT_CHANNEL, .second = TIT_READ_LEAF, .is_one_sided = true};
     }
@@ -222,6 +226,7 @@ bool make_writer_tree(maker *m, make_tree_style style, make_tree *t) {
     const bool has_runs = style == MAKE_TREE_RUNS;
     style = has_runs ? MAKE_TREE_NUMBERS : style;
     ideas->photo_question = PHOTO_QUESTIONS;
+    ideas->is_light = style == MAKE_TREE_PHOTO && make_chance(m, 3U);
     if (style == MAKE_TREE_PHOTO && make_chance(m, 3U)) {
         ideas->photo_question = PHOTO_QUESTIONS - 1U - make_pick(m, 2U);
     }

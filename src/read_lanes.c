@@ -40,6 +40,7 @@ typedef enum axis {
 static int32_t axis_of(int16_t property) {
     switch (property) {
     case TIT_WEIGHTED_ERROR:
+    case TIT_LEFT_LESS_GUESS: /* never both in one channel */
         return AXIS_ERROR;
     case TIT_BEFORE + 2:
         return AXIS_BEFORE;
@@ -92,7 +93,7 @@ static bool is_out_of_reach(int32_t value) {
     return size_limit(value) >= LARGEST_ERROR;
 }
 
-/* Lists the limits of a tree in which only the four known properties are asked for. */
+/* Lists the limits of a tree in which only the known properties are asked for. */
 static bool find_limits(const tit_read_tree *tree, limit_list lists[3]) {
     static const uint32_t most[3] = {MOST_ERRORS, MOST_BEFORE, MOST_SLOPES};
     for (uint32_t i = 0; i < tree->count; ++i) {
@@ -115,6 +116,20 @@ static bool find_limits(const tit_read_tree *tree, limit_list lists[3]) {
         }
     }
     return true;
+}
+
+/* Whether a tree does without the weighted guess, or false for known when it asks how far both guesses missed. */
+static bool is_light(const tit_read_tree *tree, bool *known) {
+    bool weighs = false;
+    bool misses = false;
+    for (uint32_t i = 0; i < tree->count; ++i) {
+        const tit_read_node *n = &tree->nodes[i];
+        weighs = weighs || n->property == TIT_WEIGHTED_ERROR ||
+                 (n->property == TIT_READ_LEAF && n->predictor == (uint8_t)TIT_PREDICT_WEIGHTED);
+        misses = misses || n->property == TIT_LEFT_LESS_GUESS;
+    }
+    *known = !weighs || !misses;
+    return !weighs;
 }
 
 static int32_t smallest_size(const box *b, axis a) {
@@ -150,7 +165,9 @@ static bool fill_box(tit_lane_channel *c, const box *b, uint16_t leaf) {
 /* Turns a tree into a table. Nodes stand before those that they lead to, so one pass finds all boxes. */
 static bool fill_channel(tit_lane_channel *c, const tit_read_tree *tree, const tit_codes *codes, box *boxes) {
     limit_list lists[3] = {{{0}, 0}};
-    if (!find_limits(tree, lists)) {
+    bool is_known;
+    c->is_light = is_light(tree, &is_known);
+    if (!is_known || !find_limits(tree, lists)) {
         return false;
     }
     memset(c->leaves, 0xFF, sizeof c->leaves);
@@ -240,7 +257,8 @@ static bool is_shape_known(const tit_frame_context *c, const tit_read_frame *fra
 
 static bool is_weighted(const tit_read_frame *frame) {
     const tit_codes *codes = &frame->coding->codes;
-    const uint32_t odd = 1U << TIT_CHANNEL | 1U << TIT_WEIGHTED_ERROR | 1U << TIT_LEFT_SLOPE | 1U << TIT_UP_SLOPE;
+    const uint32_t odd = 1U << TIT_CHANNEL | 1U << TIT_WEIGHTED_ERROR | 1U << TIT_LEFT_LESS_GUESS |
+                         1U << TIT_LEFT_SLOPE | 1U << TIT_UP_SLOPE;
     return !codes->prefix && !codes->copies && (frame->coding->tree.asked & ~odd) == 0U &&
            frame->coding->tree.earlier <= 1U;
 }
@@ -352,6 +370,7 @@ typedef struct near_lanes {
     __m256i parts_left[GUESSES]; /* in packs */
     __m256i parts_up[GUESSES];
     __m256i parts_before[GUESSES]; /* sums of the last step */
+    __m256i miss; /* the last sample less its gradient, where nothing is weighed */
 } near_lanes;
 
 /* What is known about a row before it is read. */
@@ -361,6 +380,7 @@ typedef struct row_kind {
     uint32_t slopes;
     bool is_top; /* nothing stands above */
     bool has_before;
+    bool is_light; /* as the channel is */
 } row_kind;
 
 /*
@@ -698,6 +718,47 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
     r->largest_error = _mm256_max_epu16(r->largest_error, n->size_left);
 }
 
+/* The same for a channel in which nothing is weighed: all samples are predicted by the gradient. */
+TIT_LANE_INLINE void step_light(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
+                                row_kind kind, bool is_first) {
+    const uint32_t lanes = kind.lanes;
+    n->corner = kind.is_top ? n->left : n->up;
+    n->up = kind.is_top ? n->left : load_row(rows.up + (size_t)x * lanes, lanes);
+    if (is_first) {
+        n->left = n->corner = n->miss = n->up;
+    }
+    const __m256i across = _mm256_sub_epi16(n->left, n->corner);
+    const __m256i slope =
+        _mm256_max_epi16(_mm256_abs_epi16(across), _mm256_abs_epi16(_mm256_sub_epi16(n->corner, n->up)));
+    const __m256i cells = find_cells(c, _mm256_abs_epi16(n->miss), slope, r->before + (size_t)x * lanes, kind);
+    const uint8_t *from[HALVES][LANES];
+    find_slots(r, c, cells, lanes, from);
+    __m256i halves[HALVES] = {_mm256_setzero_si256(), _mm256_setzero_si256()};
+#pragma GCC unroll 2
+    for (uint32_t h = 0; h < lanes / LANES; ++h) {
+        halves[h] = read_half(r, h, from[h]);
+    }
+    const __m256i numbers =
+        _mm256_and_si256(_mm256_packus_epi32(halves[0], halves[1]), _mm256_set1_epi16(GRADIENT - 1));
+    const __m256i sign = _mm256_sub_epi16(_mm256_setzero_si256(), _mm256_and_si256(numbers, _mm256_set1_epi16(1)));
+    const __m256i sloped = _mm256_add_epi16(across, n->up);
+    const __m256i gradient =
+        _mm256_max_epi16(_mm256_min_epi16(sloped, _mm256_max_epi16(n->left, n->up)), _mm256_min_epi16(n->left, n->up));
+    n->left = _mm256_add_epi16(gradient, _mm256_xor_si256(_mm256_srli_epi16(numbers, 1), sign));
+    n->miss = _mm256_sub_epi16(n->left, sloped);
+    store_row(rows.here + (size_t)x * lanes, n->left, lanes);
+    r->largest = _mm256_max_epu16(r->largest, _mm256_abs_epi16(n->left));
+}
+
+TIT_LANE_INLINE void step_either(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
+                                 row_kind kind, bool is_first, bool may_end, __m256i is_last) {
+    if (kind.is_light) {
+        step_light(r, c, n, rows, x, kind, is_first);
+    } else {
+        step(r, c, n, rows, x, kind, is_first, may_end, is_last);
+    }
+}
+
 /* What lanes with their mask set have come to is kept; the others stay. */
 TIT_LANE_INLINE void keep_reached(reader *kept, const reader *now, __m256i mask, uint32_t lanes) {
     kept->largest = _mm256_blendv_epi8(kept->largest, now->largest, mask);
@@ -726,15 +787,15 @@ TIT_LANE_INLINE void read_row(reader *all, const tit_lane_channel *c, step_rows 
         n.parts_up[i] = load_words(r.parts + (size_t)i * TIT_MOST_LANES);
     }
     __m256i is_last = _mm256_cmpeq_epi16(widths, _mm256_set1_epi16(1));
-    step(&r, c, &n, rows, 0U, kind, true, true, is_last);
+    step_either(&r, c, &n, rows, 0U, kind, true, true, is_last);
     keep_reached(all, &r, is_last, lanes);
     uint32_t x = 1;
     for (; x + 1U < narrowest; ++x) {
-        step(&r, c, &n, rows, x, kind, false, false, none);
+        step_either(&r, c, &n, rows, x, kind, false, false, none);
     }
     for (; x < widest; ++x) {
         is_last = _mm256_cmpeq_epi16(widths, _mm256_set1_epi16((int16_t)(x + 1U)));
-        step(&r, c, &n, rows, x, kind, false, true, is_last);
+        step_either(&r, c, &n, rows, x, kind, false, true, is_last);
         keep_reached(all, &r, is_last, lanes);
     }
 }
@@ -791,6 +852,13 @@ TIT_ROW_READING(read_all_behind, .lanes = LANES, TIT_ALL, .has_before = true)
 TIT_ROW_READING(read_wide_few_alone, .lanes = TIT_MOST_LANES, TIT_FEW)
 TIT_ROW_READING(read_wide_few_behind, .lanes = TIT_MOST_LANES, TIT_FEW, .has_before = true)
 TIT_ROW_READING(read_wide_all_behind, .lanes = TIT_MOST_LANES, TIT_ALL, .has_before = true)
+TIT_ROW_READING(read_light_top, .lanes = LANES, TIT_ALL, .is_top = true, .has_before = true, .is_light = true)
+TIT_ROW_READING(read_light_few, .lanes = LANES, TIT_FEW, .has_before = true, .is_light = true)
+TIT_ROW_READING(read_light_all, .lanes = LANES, TIT_ALL, .has_before = true, .is_light = true)
+TIT_ROW_READING(read_wide_light_top, .lanes = TIT_MOST_LANES, TIT_ALL, .is_top = true, .has_before = true,
+                .is_light = true)
+TIT_ROW_READING(read_wide_light_few, .lanes = TIT_MOST_LANES, TIT_FEW, .has_before = true, .is_light = true)
+TIT_ROW_READING(read_wide_light_all, .lanes = TIT_MOST_LANES, TIT_ALL, .has_before = true, .is_light = true)
 
 /* Rows with many limits are read as if there were a channel before: that costs them little. */
 static row_reading find_reading(const tit_lane_channel *c, bool has_before, bool is_top, uint32_t lanes) {
@@ -798,7 +866,14 @@ static row_reading find_reading(const tit_lane_channel *c, bool has_before, bool
         {read_top, read_few_alone, read_few_behind, read_all_behind},
         {read_wide_top, read_wide_few_alone, read_wide_few_behind, read_wide_all_behind},
     };
+    static const row_reading light[2][3] = {
+        {read_light_top, read_light_few, read_light_all},
+        {read_wide_light_top, read_wide_light_few, read_wide_light_all},
+    };
     const bool is_few = c->error_count <= FEW_ERRORS && c->slope_count <= FEW_SLOPES;
+    if (c->is_light) {
+        return light[(lanes == LANES) ? 0 : 1][is_top ? 0 : is_few ? 1 : 2];
+    }
     const uint32_t kind = is_top ? 0U : !is_few ? 3U : has_before ? 2U : 1U;
     return readings[(lanes == LANES) ? 0 : 1][kind];
 }

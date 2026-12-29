@@ -24,6 +24,7 @@ typedef struct tit_lane_channel {
     uint32_t error_count;
     uint32_t slope_count;
     uint32_t before_count;
+    bool is_light; /* no leaf and no question needs the weighted guess; errors are how far the last gradient missed */
     uint16_t leaves[TIT_LANE_CELLS]; /* where the slots of the code start, of those that ask for the predictor */
 } tit_lane_channel;
 
