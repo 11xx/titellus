@@ -87,6 +87,11 @@ static uint32_t find_limit(const limit_list *list, int32_t limit) {
     return at;
 }
 
+/* Whether nothing that lanes hold goes beyond the limit of a question, so that its answer is known. */
+static bool is_out_of_reach(int32_t value) {
+    return size_limit(value) >= LARGEST_ERROR;
+}
+
 /* Lists the limits of a tree in which only the four known properties are asked for. */
 static bool find_limits(const tit_read_tree *tree, limit_list lists[3]) {
     static const uint32_t most[3] = {MOST_ERRORS, MOST_BEFORE, MOST_SLOPES};
@@ -105,8 +110,7 @@ static bool find_limits(const tit_read_tree *tree, limit_list lists[3]) {
             return false;
         }
         const uint32_t list = (a > AXIS_BEFORE) ? 2U : (uint32_t)a;
-        const int32_t limit = size_limit(n->value);
-        if (!add_limit(&lists[list], (limit > INT16_MAX) ? INT16_MAX : limit, most[list])) {
+        if (!is_out_of_reach(n->value) && !add_limit(&lists[list], size_limit(n->value), most[list])) {
             return false;
         }
     }
@@ -170,12 +174,17 @@ static bool fill_channel(tit_lane_channel *c, const tit_read_tree *tree, const t
             continue;
         }
         const int32_t a = axis_of(n->property);
-        const int32_t size = size_limit(n->value);
-        const uint32_t limit = find_limit(&lists[(a > AXIS_BEFORE) ? 2 : a], (size > INT16_MAX) ? INT16_MAX : size);
-        const int32_t level = (n->value >= 0) ? (int32_t)limit : -1 - (int32_t)limit;
         box *above = &boxes[n->next];
         box *below = above + 1;
         *above = *below = here;
+        if (is_out_of_reach(n->value)) {
+            box *never = (n->value >= 0) ? above : below;
+            never->least[a] = 1;
+            never->most[a] = 0;
+            continue;
+        }
+        const uint32_t limit = find_limit(&lists[(a > AXIS_BEFORE) ? 2 : a], size_limit(n->value));
+        const int32_t level = (n->value >= 0) ? (int32_t)limit : -1 - (int32_t)limit;
         above->least[a] = (int8_t)larger(level + 1, here.least[a]);
         below->most[a] = (int8_t)-larger(-level, -here.most[a]);
     }
