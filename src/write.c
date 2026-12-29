@@ -17,6 +17,7 @@
 #include "sheet.h"
 #include "titellus.h"
 #include "whole.h"
+#include "write.h"
 
 enum {
     BAND_ROWS = 128,
@@ -303,8 +304,13 @@ static bool open_deep(writer *w, tit_deep *deep, const titellus_picture *picture
     return true;
 }
 
-titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
-                               size_t *size) {
+uint32_t tit_write_threads(const titellus_options *options, uint32_t width, uint32_t height) {
+    const uint32_t threads = (options != NULL) ? options->threads : 0U;
+    return (threads != 0U) ? threads : ((uint64_t)width * height < SMALL_PIXELS) ? 1U : DEFAULT_THREADS;
+}
+
+titellus_status tit_write_from_heap(const titellus_picture *picture, const titellus_options *options, tit_heap *heap,
+                                    uint8_t **file, size_t *size) {
     const titellus_status status = check_size(picture->width, picture->height, picture->layout);
     tit_format format;
     if (status != TITELLUS_OK) {
@@ -323,14 +329,11 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
                  .is_swapped = tit_layout_is_swapped(picture->layout),
                  .format = &format},
     };
-    uint32_t threads = (options != NULL) ? options->threads : 0U;
-    if (threads == 0U) {
-        threads = ((uint64_t)picture->width * picture->height < SMALL_PIXELS) ? 1U : DEFAULT_THREADS;
-    }
+    const uint32_t threads = tit_write_threads(options, picture->width, picture->height);
     if (tit_layout_is_usual(picture->layout) && tit_is_long(picture->width, picture->height, options)) {
         return write_in_slices(&w.view, tit_layout_has_alpha(picture->layout), options, threads, file, size);
     }
-    w.pool = tit_pool_open(threads, FIRST_THREADS, NULL);
+    w.pool = tit_pool_open(threads, FIRST_THREADS, heap);
     if (w.pool == NULL) {
         return TITELLUS_NO_MEMORY;
     }
@@ -353,6 +356,11 @@ titellus_status titellus_write(const titellus_picture *picture, const titellus_o
     *file = joined;
     *size = joined_size;
     return TITELLUS_OK;
+}
+
+titellus_status titellus_write(const titellus_picture *picture, const titellus_options *options, uint8_t **file,
+                               size_t *size) {
+    return tit_write_from_heap(picture, options, NULL, file, size);
 }
 
 static titellus_status read_rows(const titellus_rows *rows, const titellus_options *options, uint8_t *pixels,

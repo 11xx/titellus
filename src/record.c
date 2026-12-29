@@ -12,6 +12,7 @@
 #include "record_glyphs.h"
 #include "record_moves.h"
 #include "whole.h"
+#include "write.h"
 
 /*
  * Frames are of three kinds. A full one is a still picture, kept as it is coded in SAVED_SLOT. A moved one covers all
@@ -22,6 +23,7 @@ enum {
     SHOWN_SLOT = 2,
     SAVED_SLOT = 3,
     PICTURES = 3,
+    WHOLE_THREADS = 6, /* that are started for a photograph before it is known how much work it is */
     MOST_TICKS_PER_SECOND = 1 << 30,
     DEFAULT_SECONDS = 10, /* between full frames */
     MOVE_AREA = 1 << 14, /* pixels that have changed, from which on it is worth looking for moves */
@@ -44,6 +46,7 @@ struct titellus_recorder {
     tit_move_finder *finder;
     tit_glyph_book *book;
     tit_masked masked;
+    tit_heap *heap; /* of the writer of still pictures, kept so that the system need not find its memory anew */
     tit_moves moves;
     tit_bits out; /* on its way to the sink */
     tit_waiting_frame waiting; /* the frame before */
@@ -88,13 +91,15 @@ titellus_status titellus_recorder_open(const titellus_recording *recording, cons
     ok = ok && r->masked.pixels != NULL;
     r->finder = tit_move_finder_open(width, height);
     r->book = tit_glyph_book_open(width, height);
+    const uint32_t threads = tit_write_threads(options, width, height);
+    r->heap = tit_heap_open((threads < TIT_MAX_THREADS) ? threads : TIT_MAX_THREADS, TIT_HEAP_UNLIMITED);
     const tit_recording_header header = {
         .width = width,
         .height = height,
         .ticks_per_second = recording->ticks_per_second,
         .loops = recording->loops,
     };
-    if (!ok || r->finder == NULL || r->book == NULL || !tit_put_recording_header(&r->out, &header)) {
+    if (!ok || r->heap == NULL || r->finder == NULL || r->book == NULL || !tit_put_recording_header(&r->out, &header)) {
         titellus_recorder_close(r);
         return TITELLUS_NO_MEMORY;
     }
@@ -113,6 +118,7 @@ void titellus_recorder_close(titellus_recorder *r) {
     free(r->masked.pixels);
     tit_move_finder_close(r->finder);
     tit_glyph_book_close(r->book);
+    tit_heap_close(r->heap);
     tit_drop(r->moves.items);
     tit_drop(r->out.data);
     tit_drop(r->waiting.body.data);
@@ -133,8 +139,8 @@ static const float maybe_photo = 1.0F; /* and is tried as a drawing too */
 
 /* A still picture in a single frame. */
 static titellus_status write_whole(const titellus_picture *picture, const titellus_options *options, float map_cost,
-                                   uint8_t **file, size_t *size) {
-    tit_pool *pool = tit_pool_open((options->threads == 0U) ? 1U : options->threads, 1U, NULL);
+                                   tit_heap *heap, uint8_t **file, size_t *size) {
+    tit_pool *pool = tit_pool_open(tit_write_threads(options, picture->width, picture->height), WHOLE_THREADS, heap);
     if (pool == NULL) {
         return TITELLUS_NO_MEMORY;
     }
@@ -168,6 +174,17 @@ static titellus_status write_whole(const titellus_picture *picture, const titell
     return TITELLUS_OK;
 }
 
+/* Writes a still picture with the memory that is kept for that. A map cost of 0 leaves the choice to the writer. */
+static titellus_status write_still(titellus_recorder *r, const titellus_picture *picture,
+                                   const titellus_options *options, float map_cost, uint8_t **file, size_t *size) {
+    tit_heap_worker *former = tit_heap_enter(r->heap, 0U);
+    const titellus_status status = (map_cost == 0.0F) ? tit_write_from_heap(picture, options, r->heap, file, size)
+                                                      : write_whole(picture, options, map_cost, r->heap, file, size);
+    tit_heap_leave(former);
+    tit_heap_reset(r->heap);
+    return status;
+}
+
 /* Codes a part of a picture as a still one and makes that the frame that waits. */
 static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, titellus_rectangle part,
                                   const tit_reframing *how) {
@@ -183,11 +200,11 @@ static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, 
     options.threads = (area < SMALL_PIXELS) ? 1U : options.threads;
     uint8_t *file = NULL;
     size_t size = 0;
-    titellus_status status = titellus_write(&picture, &options, &file, &size);
+    titellus_status status = write_still(r, &picture, &options, 0.0F, &file, &size);
     if (status == TITELLUS_OK && area <= TRIED_PIXELS) {
         uint8_t *other = NULL;
         size_t other_size = 0;
-        status = write_whole(&picture, &options, maybe_photo, &other, &other_size);
+        status = write_still(r, &picture, &options, maybe_photo, &other, &other_size);
         if (status == TITELLUS_OK && other_size < size) {
             titellus_free(file);
             file = other;
@@ -201,7 +218,7 @@ static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, 
     titellus_free(file);
     if (status == TITELLUS_OK && !fits) {
         file = NULL;
-        status = write_whole(&picture, &options, surely_photo, &file, &size);
+        status = write_still(r, &picture, &options, surely_photo, &file, &size);
         status = (status == TITELLUS_OK) ? tit_reframe(file, size, how, &r->out, &r->waiting, &fits) : status;
         titellus_free(file);
     }
