@@ -38,11 +38,14 @@ static void fill_shelves(sheet *s, const uint64_t *keys, uint32_t count, uint32_
     uint32_t y = 0;
     uint32_t shelf = 0;
     uint32_t last = 0;
+    uint32_t height = 0;
     for (uint32_t k = 0; k < count; ++k) {
         const uint32_t i = (uint32_t)keys[k];
         const tit_piece *p = &s->matches->pieces[i];
         const bool new_class = k > 0U && p->pixel_class != last;
-        if (x + p->width > limit || new_class) {
+        const bool new_height = s->kind == TIT_MAPS && k > 0U && p->height != height;
+        height = p->height;
+        if (x + p->width > limit || new_class || new_height) {
             x = 0;
             y += shelf;
             shelf = 0;
@@ -467,6 +470,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
             .frame = frame,
             .cells = cells,
             .deep = w->words->view->deep,
+            .area = w->matches->map_area,
         };
         ok = tit_add_drawing(&w->frames[kind], w->pool, &drawing, &fits);
     }

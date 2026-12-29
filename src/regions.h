@@ -18,6 +18,7 @@ typedef struct tit_region {
     uint32_t width;
     uint32_t height;
     bool is_map; /* few colours for its size */
+    uint32_t spread; /* sixteenths of a pixel that each one stands for, where even parts were left out; or 0 for one */
     float map_cost; /* what it takes as a map, as a share of what it takes as a photograph, about; 0 if not sorted */
 } tit_region;
 

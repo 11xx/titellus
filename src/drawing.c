@@ -492,7 +492,9 @@ static uint16_t grow(coder *c, const branch *b, uint32_t room) {
 
 /* Whether pixels take so many bits that hardly any copies pay, but in groups that repeat themselves. */
 static bool is_dense(const coder *c) {
-    return c->bits > (float)(DENSE_BITS * c->counted);
+    const float own = (float)c->drawing->frame.width * (float)c->drawing->frame.height;
+    const float area = (c->drawing->area > 0U) ? (float)c->drawing->area : own;
+    return c->bits * own > (float)(DENSE_BITS * c->counted) * area;
 }
 
 /* Turns the pixels into symbols behind the palette's, and prices them where copies are looked for. */
@@ -640,12 +642,44 @@ static bool has_repeats(const group *g) {
     return has_known_stretches(g) || has_periods(g);
 }
 
+/*
+ * Whether some of the places where the drawing changes have come before in the group with what stands to their right.
+ * One in ECHO_SHARE of such places is looked at, chosen by its colours, so that all that are alike are, wherever they lie.
+ */
+static bool has_echoes(const group *g) {
+    enum { WIDTH = 8, ECHO_SHARE_BITS = 4, SLOT_BITS = 12, LEAST = 25 };
+    uint32_t seen[1U << SLOT_BITS] = {0};
+    uint32_t looks = 0;
+    uint32_t echoes = 0;
+    for (uint32_t y = 1; y < g->height; ++y) {
+        const uint16_t *row = g->places + (size_t)y * g->width;
+        const uint16_t *above = row - g->width;
+        for (uint32_t x = 1; x + WIDTH <= g->width; ++x) {
+            const uint32_t pair = (uint32_t)row[x] << 16U | row[x - 1U];
+            if (row[x] == row[x - 1U] || (row[x] == above[x] && row[x - 1U] == above[x - 1U]) ||
+                pair * 0x9E3779B1U >> (32U - ECHO_SHARE_BITS) != 0U) {
+                continue;
+            }
+            uint64_t words[2];
+            memcpy(words, row + x, sizeof words);
+            uint64_t hash = (words[0] ^ row[x - 1U]) * UINT64_C(0x9E3779B97F4A7C15);
+            hash = (hash ^ hash >> 32U ^ words[1]) * UINT64_C(0x9E3779B97F4A7C15);
+            uint32_t *slot = &seen[hash >> (64U - SLOT_BITS)];
+            const uint32_t mark = (uint32_t)hash | 1U;
+            echoes += (*slot == mark) ? 1U : 0U;
+            looks += 1U;
+            *slot = mark;
+        }
+    }
+    return echoes * LEAST >= looks;
+}
+
 static void number_group(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
     const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
     group *g = &c->groups[index];
     const uint32_t count = g->width * g->height;
-    const bool may_copy = !is_dense(c) || has_repeats(g);
+    const bool may_copy = is_dense(c) ? has_repeats(g) : has_echoes(g);
     uint32_t *numbers = tit_new((may_copy ? 2U * (size_t)count + 1U : (size_t)count) * sizeof *numbers);
     tit_copies copies = {0};
     g->symbols.counts = &c->symbol_counts[sum];
@@ -831,7 +865,7 @@ static bool is_beyond_limit(const coder *c) {
         PALETTE_BITS = 10, /* at least, of a colour in the palette of a group */
         DENSE_TENTHS = 10, /* of the limit that an estimate must pass, where copies hardly help */
         TENTHS = 14, /* and where they may */
-        PROBES = 8, /* groups that are searched for repeats */
+        SEARCHED = 8, /* groups */
     };
     const tit_frame *f = &c->drawing->frame;
     float bits = c->bits / (float)c->counted * (float)f->width * (float)f->height;
@@ -842,7 +876,7 @@ static bool is_beyond_limit(const coder *c) {
     if (limit == 0.0F || bits <= limit * (float)(is_dense(c) ? DENSE_TENTHS : TENTHS)) {
         return false;
     }
-    const uint32_t probes = (c->count < PROBES) ? c->count : PROBES;
+    const uint32_t probes = (c->count < SEARCHED) ? c->count : SEARCHED;
     for (uint32_t i = 0; i < probes; ++i) {
         if (has_repeats(&c->groups[(uint64_t)i * c->count / probes])) {
             return false; /* copies may take much less */

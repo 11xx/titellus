@@ -6,6 +6,7 @@
 #include "alpha.h"
 #include "deep.h"
 #include "drawing.h"
+#include "folds.h"
 #include "format.h"
 #include "ground.h"
 #include "layer.h"
@@ -48,6 +49,7 @@ typedef struct writer {
     tit_matches matches;
     tit_bits front; /* the header of the file */
     bool is_ruled; /* and all of it ground */
+    bool is_translucent;
     _Atomic bool failed;
 } writer;
 
@@ -142,6 +144,11 @@ static bool name_cells(writer *w) {
     return ok && fits;
 }
 
+/* Cuts regions into strips. On a page with alpha they stay whole, so that all can tell what is around them. */
+static bool fold(writer *w) {
+    return w->grid.is_taken || w->is_translucent || tit_fold_regions(&w->regions, &w->maps);
+}
+
 /* Reads the rows and finds the words in them, once more where drawings turn up, unless one of these is all there is. */
 static bool find_words(writer *w) {
     tit_regions drawings = {0};
@@ -167,7 +174,9 @@ static bool find_words(writer *w) {
         ok = ok && tit_sort_regions(&w->regions, w->pool, &w->view);
         if (ok && is_filled(w)) {
             w->regions.items[0].map_cost = clearly_map; /* what stands on a ground is no photograph */
-        } else if (ok) {
+        }
+        ok = ok && fold(w);
+        if (ok && !is_filled(w)) {
             tit_pool_run(w->pool, w->band_count, read_band, w);
             ok = name_cells(w) && !atomic_load(&w->failed) &&
                  tit_find_words(&w->words, w->pool, w->bands, w->band_count, &w->view, &w->maps, NULL);
@@ -310,10 +319,10 @@ static void forget_page(writer *w) {
 
 /* Finds what is on a page. Where a grid is in the way of a region, all begins anew without it. */
 static bool read_page(writer *w, bool may_have_grid) {
-    bool ok = prepare(w, may_have_grid) && (is_filled(w) || find_words(w));
+    bool ok = prepare(w, may_have_grid) && fold(w) && (is_filled(w) || find_words(w));
     if (ok && tit_grid_is_covered(&w->grid, &w->regions)) {
         forget_page(w);
-        ok = prepare(w, false) && (is_filled(w) || find_words(w));
+        ok = prepare(w, false) && fold(w) && (is_filled(w) || find_words(w));
     }
     return ok && tit_add_strips(&w->grid, &w->words);
 }
@@ -365,6 +374,7 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     if (translucent && (uint64_t)v->width * v->height <= ICON_PIXELS) {
         return put_whole(w, file, NULL, true);
     }
+    w->is_translucent = translucent;
     w->view.ignored = 0xFF000000U; /* alpha is written apart from the page */
     bool is_photo = false;
     if (!tit_is_all_photo(v, &is_photo)) {

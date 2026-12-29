@@ -54,6 +54,7 @@ typedef struct tit_matches {
     tit_place *places;
     size_t place_capacity;
     uint32_t place_count;
+    uint64_t map_area; /* of the regions on that sheet, and of what is even between them */
 } tit_matches;
 
 typedef struct tit_matcher tit_matcher;

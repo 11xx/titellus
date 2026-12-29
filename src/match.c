@@ -428,6 +428,10 @@ static bool add_region_pieces(tit_matcher *m, const tit_regions *regions) {
         if (w->region != 0U && !add_piece(m, piece)) {
             return false;
         }
+        if (w->region != 0U && piece.sheet == TIT_MAPS) {
+            const uint32_t spread = regions->items[w->region - 1U].spread;
+            m->found->map_area += (uint64_t)w->width * w->height * ((spread != 0U) ? spread : 16U) / 16U;
+        }
     }
     return true;
 }
