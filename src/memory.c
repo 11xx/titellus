@@ -24,6 +24,7 @@ enum {
     PART = 1 << 18, /* what a worker takes of a page at a time */
     STEP = 1 << 12, /* sizes of larger blocks are rounded up to */
     TOUCHED_PAGES = 8, /* of a large block, by the thread that asks for it */
+    READY_PAGES = 4, /* at most, that have been touched before anything asks for them */
 };
 
 #define NO_CLASS UINT32_MAX /* of a block that comes from malloc */
@@ -43,6 +44,7 @@ typedef struct reservation {
     struct reservation *next;
     size_t used;
     size_t size;
+    size_t touched; /* where its pages end that have been touched ahead of use, or are being so */
 } reservation;
 
 struct tit_heap_worker {
@@ -57,7 +59,6 @@ struct tit_heap {
     pthread_cond_t prepared;
     uint8_t *at; /* the rest of the page that parts are taken from */
     uint8_t *end;
-    uint8_t *ready; /* a page that has been touched, or null */
     _Atomic bool is_stopped;
     block *watched;
     reservation *reservations; /* the one in use first */
@@ -65,7 +66,7 @@ struct tit_heap {
     bool is_limited;
     uint32_t threads;
     bool is_used; /* its memory may hold what was there before it was reset */
-    uint32_t preparing; /* threads that are touching a page */
+    bool is_preparing; /* a thread touches the last one of the pages that are touched ahead of use */
     tit_heap_worker workers[];
 };
 
@@ -125,17 +126,17 @@ static size_t first_page(const reservation *r) {
 
 void tit_heap_reset(tit_heap *heap) {
     pthread_mutex_lock(&heap->lock);
-    while (heap->preparing > 0U) { /* a page that is not to be written to later */
+    while (heap->is_preparing) { /* a page that is not to be written to later */
         pthread_cond_wait(&heap->prepared, &heap->lock);
     }
     drop_watched(heap);
     drop_reservations(heap, 1U);
     if (heap->reservations != NULL) {
         heap->reservations->used = first_page(heap->reservations);
+        heap->reservations->touched = 0;
     }
     heap->at = NULL;
     heap->end = NULL;
-    heap->ready = NULL;
     heap->is_used = true;
     for (uint32_t i = 0; i < heap->threads; ++i) {
         heap->workers[i] = (tit_heap_worker){.heap = heap};
@@ -182,9 +183,15 @@ static uint32_t class_of(size_t *size) {
     return (whole - 2U) * STEPS + (uint32_t)((units - ((size_t)1 << whole)) / step) + STEPS - 1U;
 }
 
-/* Takes whole pages, all zeros unless the heap has been reset, from the reservation. The lock is held. */
-static uint8_t *reserve(tit_heap *heap, size_t size) {
+/*
+ * Takes whole pages, all zeros unless the heap has been reset, from the reservation, and tells how much at their start
+ * has been touched. The lock is held, but let go of while one of these pages is being touched.
+ */
+static uint8_t *reserve(tit_heap *heap, size_t size, size_t *touched) {
     size = (size + PAGE - 1U) & ~((size_t)PAGE - 1U);
+    while (heap->is_preparing && heap->reservations->used + size >= heap->reservations->touched) {
+        pthread_cond_wait(&heap->prepared, &heap->lock);
+    }
     reservation *r = heap->reservations;
     if (r == NULL || r->size - r->used < size) {
         const size_t least = size + 2U * PAGE; /* with what the header and the start of a page may take */
@@ -205,16 +212,17 @@ static uint8_t *reserve(tit_heap *heap, size_t size) {
         heap->left -= heap->is_limited ? larger : 0U;
     }
     uint8_t *memory = (uint8_t *)r + r->used;
+    *touched = (r->touched > r->used) ? r->touched - r->used : 0U;
     r->used += size;
     return memory;
 }
 
 /*
- * Makes the system clear the first pages of some memory now. It would do so once for each of the threads that touch a
- * page at the same time, and keep one.
+ * Makes the system clear the first pages of some memory now, but for those that it has cleared. It would do so once
+ * for each of the threads that touch a page at the same time, and keep one.
  */
-static void touch(uint8_t *memory, size_t size) {
-    for (size_t at = 0; memory != NULL && at < size && at < (size_t)TOUCHED_PAGES * PAGE; at += PAGE) {
+static void touch(uint8_t *memory, size_t touched, size_t size) {
+    for (size_t at = touched; memory != NULL && at < size && at < (size_t)TOUCHED_PAGES * PAGE; at += PAGE) {
         *(volatile uint8_t *)(memory + at) = 0U;
     }
 }
@@ -222,41 +230,45 @@ static void touch(uint8_t *memory, size_t size) {
 /* Takes a part of a page. If the one in use has no room for it, the one with more room left is used from then on. */
 static uint8_t *take_part(tit_heap *heap, size_t size) {
     pthread_mutex_lock(&heap->lock);
-    uint8_t *memory = heap->at;
-    if ((size_t)(heap->end - heap->at) >= size) {
-        heap->at += size;
-    } else {
-        memory = heap->ready;
-        heap->ready = NULL;
-        if (memory == NULL) {
-            memory = reserve(heap, PAGE);
-            touch(memory, PAGE);
-        }
-        if (memory != NULL && memory == heap->end) { /* right behind the one in use, so nothing of that is lost */
-            memory = heap->at;
-            heap->at += size;
+    if ((size_t)(heap->end - heap->at) < size) {
+        size_t touched = 0;
+        uint8_t *page = reserve(heap, PAGE, &touched);
+        touch(page, touched, PAGE);
+        if (page != NULL && page == heap->end) { /* right behind the one in use, so nothing of that is lost */
             heap->end += PAGE;
-        } else if (memory != NULL && PAGE - size > (size_t)(heap->end - heap->at)) {
-            heap->at = memory + size;
-            heap->end = memory + PAGE;
+        } else if (page != NULL && PAGE - size > (size_t)(heap->end - heap->at)) {
+            heap->at = page;
+            heap->end = page + PAGE;
+        } else {
+            pthread_mutex_unlock(&heap->lock);
+            return page;
         }
     }
+    uint8_t *memory = heap->at;
+    heap->at += size;
     pthread_mutex_unlock(&heap->lock);
     return memory;
 }
 
-void tit_heap_prepare(tit_heap *heap) {
+bool tit_heap_prepare(tit_heap *heap) {
     pthread_mutex_lock(&heap->lock);
-    const bool is_used = heap->at != NULL;
-    uint8_t *page = is_used ? reserve(heap, PAGE) : NULL;
-    heap->preparing += 1U;
+    reservation *r = heap->reservations;
+    size_t at = 0;
+    if (r != NULL && !heap->is_preparing) {
+        at = (r->touched > r->used) ? r->touched : r->used;
+        at = (at - r->used < (size_t)READY_PAGES * PAGE && r->size - at >= PAGE) ? at : 0U;
+    }
+    if (at != 0U) {
+        r->touched = at + PAGE;
+        heap->is_preparing = true;
+        pthread_mutex_unlock(&heap->lock);
+        touch((uint8_t *)r + at, 0U, PAGE);
+        pthread_mutex_lock(&heap->lock);
+        heap->is_preparing = false;
+        pthread_cond_broadcast(&heap->prepared);
+    }
     pthread_mutex_unlock(&heap->lock);
-    touch(page, PAGE);
-    pthread_mutex_lock(&heap->lock);
-    heap->ready = page;
-    heap->preparing -= 1U;
-    pthread_cond_broadcast(&heap->prepared);
-    pthread_mutex_unlock(&heap->lock);
+    return at != 0U;
 }
 
 tit_heap *tit_heap_open(uint32_t threads, size_t most) {
@@ -295,9 +307,10 @@ static void *take(tit_heap_worker *w, size_t size, bool touches, bool *is_new) {
     /* Other threads need not wait while a page that is still untouched is cleared, so it is not one that they share. */
     if (whole > PAGE || (whole > PART && !touches && w->heap->threads > 1U)) {
         pthread_mutex_lock(&w->heap->lock);
-        uint8_t *pages = reserve(w->heap, whole);
+        size_t touched = 0;
+        uint8_t *pages = reserve(w->heap, whole, &touched);
         pthread_mutex_unlock(&w->heap->lock);
-        touch(pages, touches ? whole : UNIT);
+        touch(pages, touched, touches ? whole : UNIT);
         b = (block *)(void *)pages;
     } else if (whole > PART) {
         b = (block *)(void *)take_part(w->heap, (whole + STEP - 1U) & ~((size_t)STEP - 1U));

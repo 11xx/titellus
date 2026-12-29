@@ -30,8 +30,8 @@ void tit_ask_large_pages(void *memory, size_t size);
 /* Takes back all memory that the heap gave, and keeps it for what it gives from then on. Nobody may be using it. */
 void tit_heap_reset(tit_heap *heap);
 
-/* Readies some memory, while the other threads have something better to do. */
-void tit_heap_prepare(tit_heap *heap);
+/* Readies the next page that will be asked for, unless enough are ready. For threads with nothing better to do. */
+bool tit_heap_prepare(tit_heap *heap);
 
 /* From now on this heap gives no more memory, so that whatever its threads do comes to an early end. */
 void tit_heap_stop(tit_heap *heap);

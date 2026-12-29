@@ -93,6 +93,7 @@ static void *help(void *arg) {
     (void)tit_heap_enter(pool->heap, self->worker);
     bool has_started = false;
     bool has_prepared = !prepares_memory(self);
+    bool is_ready = false; /* memory, as far as this thread can tell */
     pthread_mutex_lock(&pool->lock);
     for (;;) {
         tit_run *r = find_run(pool);
@@ -110,7 +111,13 @@ static void *help(void *arg) {
         if (!has_prepared) {
             has_prepared = true;
             pthread_mutex_unlock(&pool->lock);
-            tit_heap_prepare(pool->heap);
+            (void)tit_heap_prepare(pool->heap);
+            pthread_mutex_lock(&pool->lock);
+            continue;
+        }
+        if (r == NULL && !is_ready) {
+            pthread_mutex_unlock(&pool->lock);
+            is_ready = !tit_heap_prepare(pool->heap);
             pthread_mutex_lock(&pool->lock);
             continue;
         }
@@ -118,6 +125,7 @@ static void *help(void *arg) {
             pool->idle += 1U;
             pthread_cond_wait(&pool->wake, &pool->lock);
             pool->idle -= 1U;
+            is_ready = false;
             continue;
         }
         r->helpers += 1U;
@@ -128,6 +136,7 @@ static void *help(void *arg) {
         if (r->helpers == 0U) {
             pthread_cond_broadcast(&pool->done);
         }
+        is_ready = false;
     }
     pthread_mutex_unlock(&pool->lock);
     return NULL;
