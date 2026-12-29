@@ -24,6 +24,22 @@ typedef struct tit_direct {
     bool is_added; /* to pixels that are there */
 } tit_direct;
 
+/* What a patch covers of an area of its frame; it does not reach beyond that frame. */
+static inline tit_area tit_patch_on(const tit_patch *patch, const tit_patch_source *source, tit_area area) {
+    const uint32_t left = (patch->left > area.left) ? patch->left : area.left;
+    const uint32_t top = (patch->top > area.top) ? patch->top : area.top;
+    const uint32_t right = patch->left + source->width;
+    const uint32_t bottom = patch->top + source->height;
+    const uint32_t last_right = (right < area.left + area.width) ? right : area.left + area.width;
+    const uint32_t last_bottom = (bottom < area.top + area.height) ? bottom : area.top + area.height;
+    return (tit_area){
+        .left = left,
+        .top = top,
+        .width = (last_right > left) ? last_right - left : 0U,
+        .height = (last_bottom > top) ? last_bottom - top : 0U,
+    };
+}
+
 /* Whether the frame can go this way is told by usable. */
 titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame *frames, uint32_t index,
                                 const tit_output *output, bool is_added, tit_direct *direct);

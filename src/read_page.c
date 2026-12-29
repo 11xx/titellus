@@ -54,14 +54,16 @@ typedef struct page_job {
     uint32_t rows_read; /* all rows of groups before this one are finished */
 } page_job;
 
-static tit_area area_of_patch(const tit_patches *p, const tit_patch *patch) {
-    const tit_patch_source *s = &p->sources[patch->source];
-    return (tit_area){.left = patch->left, .top = patch->top, .width = s->width, .height = s->height};
-}
-
-/* A set of patches, a bit for each. */
-static bool has_patch(const uint64_t *set, uint32_t patch) {
-    return (set[patch / 64U] >> (patch % 64U) & 1U) != 0U;
+/* The first patch from i on that is in a set, which has a bit for each; null has them all. */
+static inline uint32_t next_patch(const uint64_t *set, uint32_t i, uint32_t count) {
+    while (set != NULL && i < count) {
+        const uint64_t rest = set[i / 64U] >> (i % 64U);
+        if (rest != 0U) {
+            return i + (uint32_t)__builtin_ctzll(rest);
+        }
+        i = (i | 63U) + 1U;
+    }
+    return i;
 }
 
 /* Finds the patches that touch the groups in the area. Null when memory runs out. */
@@ -78,7 +80,26 @@ static uint64_t *find_patches(const page_job *job) {
     return set;
 }
 
-/* Sorts the patches of a set to bands of rows, and counts them first. */
+/* The bands of the area that a patch lies on, up to but without end. */
+typedef struct band_range {
+    uint32_t first;
+    uint32_t end;
+    uint64_t pixels; /* of the patch */
+} band_range;
+
+static inline band_range bands_of_patch(const tit_patches *p, uint32_t patch, tit_area area) {
+    const tit_area a = tit_patch_on(&p->items[patch], &p->sources[p->items[patch].source], area);
+    if (tit_area_is_empty(a)) {
+        return (band_range){0};
+    }
+    return (band_range){
+        .first = (a.top - area.top) / BAND,
+        .end = (a.top + a.height - 1U - area.top) / BAND + 1U,
+        .pixels = (uint64_t)a.width * a.height,
+    };
+}
+
+/* Sorts the patches of a set, or all if it is null, to bands of rows, and counts them first. */
 static titellus_status sort_to_bands(page_job *job, const uint64_t *set) {
     tit_guard *guard = job->guard;
     const tit_patches *p = &job->page->direct->frame->patches;
@@ -89,55 +110,46 @@ static titellus_status sort_to_bands(page_job *job, const uint64_t *set) {
         return tit_guard_status(guard);
     }
     job->first = first;
-    for (uint32_t round = 0; round < 2U; ++round) {
-        uint64_t work = 0;
-        uint64_t total = 0;
-        for (uint32_t i = 0; i < p->count; ++i) {
-            if (set[i / 64U] == 0U) {
-                i |= 63U; /* the last one of these */
-                continue;
-            }
-            if (!has_patch(set, i)) {
-                continue;
-            }
-            const tit_area a = tit_area_meet(area, area_of_patch(p, &p->items[i]));
-            if (tit_area_is_empty(a)) {
-                continue;
-            }
-            work += (uint64_t)a.width * a.height;
-            const uint32_t last = (a.top + a.height - 1U - area.top) / BAND;
-            for (uint32_t b = (a.top - area.top) / BAND; b <= last; ++b) {
-                if (round == 0U) {
-                    first[b + 2U] += 1U;
-                    total += 1U;
-                } else {
-                    job->patches[first[b + 1U]++] = i;
-                }
-            }
+    uint64_t work = 0;
+    uint64_t total = 0;
+    for (uint32_t i = next_patch(set, 0U, p->count); i < p->count; i = next_patch(set, i + 1U, p->count)) {
+        const band_range r = bands_of_patch(p, i, area);
+        work += r.pixels;
+        total += r.end - r.first;
+        for (uint32_t b = r.first; b < r.end; ++b) {
+            first[b + 2U] += 1U;
         }
-        if (round == 1U) {
-            break;
-        }
-        if (total > UINT32_MAX) {
-            return tit_guard_fail(guard, TITELLUS_TOO_LARGE);
-        }
-        if (!tit_guard_spend(guard, work)) {
-            return tit_guard_status(guard);
-        }
-        for (uint32_t b = 1; b < bands; ++b) {
-            first[b + 1U] += first[b];
-        }
-        job->patches = tit_guard_alloc(guard, (size_t)total + 1U, sizeof *job->patches);
-        if (job->patches == NULL) {
-            return tit_guard_status(guard);
+    }
+    if (total > UINT32_MAX) {
+        return tit_guard_fail(guard, TITELLUS_TOO_LARGE);
+    }
+    if (!tit_guard_spend(guard, work)) {
+        return tit_guard_status(guard);
+    }
+    for (uint32_t b = 1; b < bands; ++b) {
+        first[b + 1U] += first[b];
+    }
+    job->patches = tit_guard_alloc(guard, (size_t)total + 1U, sizeof *job->patches);
+    if (job->patches == NULL) {
+        return tit_guard_status(guard);
+    }
+    for (uint32_t i = next_patch(set, 0U, p->count); i < p->count; i = next_patch(set, i + 1U, p->count)) {
+        const band_range r = bands_of_patch(p, i, area);
+        for (uint32_t b = r.first; b < r.end; ++b) {
+            job->patches[first[b + 1U]++] = i;
         }
     }
     return TITELLUS_OK;
 }
 
 static titellus_status sort_patches(page_job *job) {
-    if (job->page->direct->frame->patches.count == 0U) {
+    const tit_read_frame *frame = job->page->direct->frame;
+    const tit_area area = job->page->area;
+    if (frame->patches.count == 0U) {
         return TITELLUS_OK;
+    }
+    if (area.width == frame->header.width && area.height == frame->header.height) {
+        return sort_to_bands(job, NULL);
     }
     uint64_t *set = find_patches(job);
     const titellus_status status = (set != NULL) ? sort_to_bands(job, set) : tit_guard_status(job->guard);
@@ -257,6 +269,7 @@ typedef struct painter {
     const page_job *job;
     uint32_t layer;
     uint32_t *next; /* for each column, the next change */
+    uint32_t due; /* the first row that any of them can be on */
     uint8_t *line; /* the pixels of a row */
 } painter;
 
@@ -266,6 +279,7 @@ static const tit_ground *ground_at(const painter *p, uint32_t row, uint32_t colu
 }
 
 static void start_painter(painter *p, uint32_t y) {
+    p->due = y;
     for (uint32_t c = 0; c < p->job->columns; ++c) {
         p->next[c] = tit_ground_find(ground_at(p, row_of(p->job, y), c), y);
     }
@@ -277,15 +291,22 @@ static void renew_line(painter *p, uint32_t y) {
     const uint32_t row = row_of(job, y);
     if (y % job->page->direct->frame->header.group_dim == 0U) {
         memset(p->next, 0, job->columns * sizeof *p->next);
+        p->due = y;
     }
+    if (y < p->due) {
+        return;
+    }
+    p->due = UINT32_MAX;
     for (uint32_t c = 0; c < job->columns; ++c) {
         const tit_ground *g = ground_at(p, row, c);
-        const tit_ground_change *change = &g->changes[p->next[c]];
-        if (p->next[c] < g->count && change->y == y) {
+        if (p->next[c] < g->count && g->changes[p->next[c]].y == y) {
+            const tit_ground_change *change = &g->changes[p->next[c]++];
             const size_t left =
                 (size_t)(g->part.left - job->page->area.left) * (size_t)job->page->direct->output->step_x;
             memcpy(p->line + left + change->from, change->pixels, change->bytes);
-            p->next[c] += 1U;
+        }
+        if (p->next[c] < g->count && g->changes[p->next[c]].y < p->due) {
+            p->due = g->changes[p->next[c]].y;
         }
     }
 }

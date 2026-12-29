@@ -275,15 +275,10 @@ TIT_AVX2 static bool replace_mix_avx2(const mix *m, uint32_t wanted) {
 }
 #endif
 
-static tit_area area_of_patch(const tit_patches *p, const tit_patch *patch) {
-    const tit_patch_source *s = &p->sources[patch->source];
-    return (tit_area){.left = patch->left, .top = patch->top, .width = s->width, .height = s->height};
-}
-
 bool tit_direct_put_patch(const tit_direct *d, const tit_patch *patch, tit_area area, uint8_t *origin) {
     const tit_patches *p = &d->frame->patches;
     const tit_patch_source *s = &p->sources[patch->source];
-    const tit_area a = tit_area_meet(area, area_of_patch(p, patch));
+    const tit_area a = tit_patch_on(patch, s, area);
     const tit_read_frame *source = &d->frames[d->frame->slots[s->slot]];
     const uint32_t left = a.left - patch->left + s->left;
     const uint32_t top = a.top - patch->top + s->top;

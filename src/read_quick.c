@@ -463,6 +463,41 @@ static ALWAYS_INLINE uint32_t fill_below(int32_t *row, uint32_t x, uint32_t end,
     return x;
 }
 
+/* Reads the first row of such a plane, where the left sample stands for those above. */
+static span begin_row(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
+    number_run r = *run;
+    cursor c = open_cursor(q, 0);
+    for (uint32_t x = 0; x < q->width;) {
+        if (r.left > 0U && r.value == 0U) {
+            const uint32_t end = (r.left < q->width - x) ? x + r.left : q->width;
+            r.left -= end - x;
+            for (; x < end; ++x) {
+                row[x] = c.left;
+            }
+            continue;
+        }
+        if (r.left > 0U) {
+            r.left -= 1U;
+        } else {
+            judge_top(q, cells->up_size, c.left, x);
+            const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
+            uint32_t value;
+            if (!next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
+                start_copy(q->symbols, value, &c.state, &c.in);
+                r.left = q->symbols->copy_left;
+                continue;
+            }
+            r.value = value;
+        }
+        c.left = c.up_left = add(c.left, tit_unpack_signed(r.value));
+        row[x] = c.left;
+        x += 1U;
+    }
+    close_cursor(q, &c);
+    *run = r;
+    return (span){.from = 0U, .to = q->width};
+}
+
 /*
  * Turns a row into the next one where it stands, for planes with nothing but runs whose leaves predict alike. Only what
  * differs is visited, and the tree is asked only where a number is read.
@@ -538,6 +573,10 @@ static span edit_plainly(const quick_plane *q, const row_cells *cells, number_ru
 }
 
 #if TIT_X86
+TIT_AVX2 static span edit_avx2(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
+    return edit_row(q, cells, run, row);
+}
+
 TIT_AVX2 static span read_mixed_avx2(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
     return read_row_mixed(q, cells, row, up);
 }
@@ -546,9 +585,6 @@ TIT_AVX2 static span read_alike_avx2(const quick_plane *q, const row_cells *cell
     return read_row_alike(q, cells, row, up);
 }
 
-TIT_AVX2 static span edit_avx2(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
-    return edit_row(q, cells, run, row);
-}
 #endif
 
 static row_reader find_reader(const quick_plane *q) {
@@ -558,15 +594,6 @@ static row_reader find_reader(const quick_plane *q) {
     }
 #endif
     return q->cells.alike ? read_alike_plainly : read_mixed_plainly;
-}
-
-static row_editor find_editor(void) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
-        return edit_avx2;
-    }
-#endif
-    return edit_plainly;
 }
 
 /* How many rows from here on are copies of zeros all through, and thus equal the one above. */
@@ -675,25 +702,18 @@ static titellus_status read_rows(tit_guard *guard, const quick_plane *q, const t
     return TITELLUS_OK;
 }
 
-/* What the numbers read so far leave to a run. */
-static number_run run_behind(const tit_symbols *s) {
-    number_run r = {.left = s->copy_left};
-    if (s->window != NULL && s->given > 0U) {
-        const uint32_t at = (s->given - 1U) & s->mask;
-        r.value = (s->places[at / TIT_WINDOW_BLOCK] != 0U) ? *tit_symbols_at(s, at) : 0U;
-    }
-    return r;
-}
-
 /* The same for planes with nothing but runs, whose rows are handed on: one row is kept, and edited. */
 static titellus_status edit_rows(tit_guard *guard, const quick_plane *q, const tit_plane *p, const tit_row_sink *sink) {
-    const row_editor edit = find_editor();
+#if TIT_X86
+    const row_editor edit = tit_cpu_has_avx2() ? edit_avx2 : edit_plainly;
+#else
+    const row_editor edit = edit_plainly;
+#endif
     const tit_limit_list *limits = &q->cells.limits[TIT_AXIS_ROW];
     row_cells cells = find_row_cells(q, 0U);
     number_run run = {0};
     uint32_t level = 0;
     for (uint32_t y = 0; y < p->height; ++y) {
-        span changed = {0};
         if (y % CANCEL_ROWS == 0U && !tit_guard_spend(guard, 0U)) {
             return tit_guard_status(guard);
         }
@@ -709,12 +729,7 @@ static titellus_status edit_rows(tit_guard *guard, const quick_plane *q, const t
         if (level != last_level) {
             cells = find_row_cells(q, level);
         }
-        if (y == 0U) {
-            changed = read_top_row(q, &cells, p->data, NULL);
-            run = run_behind(q->symbols);
-        } else {
-            changed = edit(q, &cells, &run, p->data);
-        }
+        const span changed = (y == 0U) ? begin_row(q, &cells, &run, p->data) : edit(q, &cells, &run, p->data);
         if (tit_in_failed(q->in)) {
             return TITELLUS_DAMAGED;
         }

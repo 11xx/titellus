@@ -11,6 +11,8 @@ enum {
     LANE_ROWS = 128, /* of one lane that are stored before they are packed, while they are in the cache */
     SHARED_ROWS = 32, /* the same for all lanes at once, when these have the same colours */
     BATCH_ROWS = 8, /* and when they hold samples */
+    ROWS_AHEAD = 2, /* that are asked for before they are written */
+    CACHE_LINE = 64,
 };
 
 /* The ink of a palette, low bytes first, and a last one for numbers outside of it. False when one needs more bits. */
@@ -195,12 +197,20 @@ typedef struct lane_passage {
 
 static void split_rows(const tit_read_frame *sheet, const tit_lane_target *t, tit_area to) {
     const size_t stride = tit_ink_stride(sheet);
+    const size_t bytes = (size_t)to.width * sheet->ink_bytes;
 #if TIT_X86
     const bool has_avx2 = tit_cpu_has_avx2();
 #endif
     for (uint32_t y = 0; y < to.height; ++y) {
         const int16_t *from = t->mixed + (ptrdiff_t)y * t->mixed_stride;
         uint8_t *low = tit_ink_at(sheet, to.left, to.top + y);
+        /* Rows of a group are too short for the processor to see what comes next. */
+        const bool is_low = to.top + y + ROWS_AHEAD >= sheet->header.height;
+        const uint8_t *later = is_low ? low : tit_ink_at(sheet, to.left, to.top + y + ROWS_AHEAD);
+        for (size_t i = 0; i < bytes; i += CACHE_LINE) {
+            __builtin_prefetch(later + i, 1);
+            __builtin_prefetch(later + stride + i, 1);
+        }
 #if TIT_X86
         if (has_avx2) {
             split_row_avx2(from, to.width, sheet->ink_bytes, low, low + stride);
