@@ -117,7 +117,7 @@ Of the 85 other entries (programs at each of their levels and numbers of threads
 - It writes 8 to 16 bits a channel, RGB or grey, with or without alpha. It is always lossless, and has no levels to choose from.
 - It reads its own files and still lossless pictures of other writers with 1, 2, 4 or 8 to 16 bits a channel. Everything else, such as lossy files and floating-point samples, is refused with a status that says so.
 - It converts no colours. A file says what its colours are, by the numbers that a PNG has in its chunk `cICP` or with an ICC profile, and `titellus_read_info` tells a program what it has to convert.
-- It is made to be fast with colours of 8 bits. Deep and grey pictures take several times as long to write and to read.
+- It is made to be fast with colours of 8 bits, and with grey photographs of 8 bits. Deeper ones take three to five times as long to write and to read. Deep pages take up to seven times as long to write, and longer to read.
 - Recordings are opaque, in sRGB and with 8 bits a channel. The player also plays other lossless animations of 8 bits, as long as their frames replace what they cover and are not blended with it.
 
 ## Tests and measurements
