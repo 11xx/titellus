@@ -5,12 +5,31 @@
 #include "read_lanes.h"
 
 /*
- * Earlier frames that patches are taken from, for the short way: their samples stand mixed, four of 16 bits for each
- * pixel, in the order of the caller's bytes. A place without a sample holds 0.
+ * Earlier frames that patches are taken from, for the short way: their samples stand in the order of the caller's
+ * bytes. Each has 16 bits, and they are split: a row of all low bytes comes first, and one of the high bytes behind it.
+ * So a letter is added by adding bytes, and the high ones only tell whether that was right. A place without a sample
+ * holds 0.
  */
+enum {
+    TIT_INK_SPARE = 32, /* bytes behind the last row that may be read */
+};
 
-/* Makes room for the samples of a frame without patches, or keeps what is there when planes asks for the same. */
-titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_t *planes, tit_read_frame *sheet);
+/* Bytes from the low ones of a row to its high ones, and from there to the next row. */
+static inline size_t tit_ink_stride(const tit_read_frame *sheet) {
+    return (size_t)sheet->header.width * sheet->ink_bytes;
+}
+
+/* The low bytes of a pixel. */
+static inline uint8_t *tit_ink_at(const tit_read_frame *sheet, uint32_t left, uint32_t top) {
+    return sheet->ink + 2U * top * tit_ink_stride(sheet) + (size_t)left * sheet->ink_bytes;
+}
+
+/*
+ * Makes room for the samples of a frame without patches, or keeps what is there when it is of the same kind. planes
+ * says what stands in each of the first bytes of a pixel.
+ */
+titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_t *planes, uint32_t bytes,
+                                  tit_read_frame *sheet);
 
 /*
  * Reads up to TIT_MOST_LANES groups of a frame that was reserved, but more than one only if it has a lane plan. Several
@@ -19,7 +38,7 @@ titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_
 titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
                                uint32_t count);
 
-/* Whether all groups that an area touches could be mixed. */
+/* Whether all groups that an area touches could be made ready. */
 bool tit_sheet_has(const tit_read_frame *sheet, uint32_t left, uint32_t top, uint32_t width, uint32_t height);
 
 #endif

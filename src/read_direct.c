@@ -171,32 +171,34 @@ bool tit_direct_put_colours(const tit_direct *direct, const int32_t *numbers, ui
     return put_colours(direct, numbers, width, to);
 }
 
-/* What a patch does to pixels: with how many, where from, and how. */
+/* What a patch does to bytes: with how many, where from, and how. */
 typedef struct mix {
-    const int16_t *from;
-    size_t from_stride;
+    const uint8_t *low;
+    size_t high; /* bytes from the low ones of a row to its high ones, and from there to the next row */
     uint8_t *to;
     ptrdiff_t to_stride;
-    uint32_t width;
+    uint32_t count; /* bytes of a row */
+    uint32_t room; /* bytes of a row that may be written, if that leaves those behind count as they are */
     uint32_t height;
+    uint32_t pixel_bytes;
     uint8_t mode; /* of the colours */
     uint8_t alpha_mode;
 } mix;
 
 /* These give false when a sum lies outside of what 8 bits show. */
-static bool put_mix(const mix *m, uint32_t from_x, uint32_t bytes) {
+static bool put_mix(const mix *m) {
     uint32_t outside = 0;
     for (uint32_t y = 0; y < m->height; ++y) {
-        const int16_t *from = m->from + y * m->from_stride + (size_t)from_x * LANES;
-        uint8_t *to = m->to + (ptrdiff_t)y * m->to_stride + (size_t)from_x * bytes;
-        for (uint32_t x = from_x; x < m->width; ++x, from += LANES, to += bytes) {
-            for (uint32_t k = 0; k < bytes; ++k) {
-                const uint8_t mode = (k == 3U) ? m->alpha_mode : m->mode;
-                const int32_t v = (mode == TIT_BLEND_ADD)    ? to[k] + from[k]
-                                  : (mode == TIT_BLEND_KEEP) ? to[k]
-                                                             : from[k];
-                outside |= (uint32_t)v & ~(uint32_t)UINT8_MAX;
-                to[k] = (uint8_t)((uint32_t)v & UINT8_MAX);
+        const uint8_t *low = m->low + 2U * y * m->high;
+        const uint8_t *high = low + m->high;
+        uint8_t *to = m->to + (ptrdiff_t)y * m->to_stride;
+        for (uint32_t i = 0; i < m->count; ++i) {
+            const uint8_t mode = (i % m->pixel_bytes == 3U) ? m->alpha_mode : m->mode;
+            if (mode != TIT_BLEND_KEEP) {
+                /* Wrapped around in 16 bits, which holds true where a sum fits into 8. */
+                const uint32_t v = low[i] + ((uint32_t)high[i] << 8U) + ((mode == TIT_BLEND_ADD) ? to[i] : 0U);
+                outside |= v & UINT16_MAX & ~(uint32_t)UINT8_MAX;
+                to[i] = (uint8_t)(v & UINT8_MAX);
             }
         }
     }
@@ -204,40 +206,72 @@ static bool put_mix(const mix *m, uint32_t from_x, uint32_t bytes) {
 }
 
 #if TIT_X86
-/* Adds to pixels of 3 or 4 bytes. Those left over are the last ones of four, of which the others get nothing more. */
-TIT_AVX2 static inline __attribute__((always_inline)) bool add_mix_to(const mix *m, uint32_t bytes) {
-    static const int16_t masks[8] = {0, 0, 0, 0, -1, -1, -1, -1}; /* read from a place on, a quarter for each pixel */
-    const uint32_t rest = m->width % LANES;
-    if (m->width < LANES) {
-        return put_mix(m, 0U, bytes);
+/* Adds to bytes, or replaces them, where wanted has bits. What is outside of 8 bits leaves bits in outside. */
+TIT_AVX2 static inline __m256i mix_bytes(__m256i old, __m256i low, __m256i high, __m256i wanted, bool adds,
+                                         __m256i *outside) {
+    low = _mm256_and_si256(low, wanted);
+    high = _mm256_and_si256(high, wanted);
+    if (!adds) {
+        *outside = _mm256_or_si256(*outside, high);
+        return _mm256_or_si256(_mm256_andnot_si256(wanted, old), low);
     }
-    const __m128i starts = _mm_loadl_epi64((const __m128i *)(const void *)(masks + rest));
-    const __m256i colours = _mm256_set1_epi64x((bytes == 4U) ? -1 : INT64_C(0x0000FFFFFFFFFFFF));
-    const __m256i wanted = _mm256_and_si256(_mm256_cvtepi16_epi64(starts), colours);
+    /* A sum that is less than a part of it was carried over, which the high byte has to take back. */
+    const __m256i sum = _mm256_add_epi8(old, low);
+    const __m256i is_whole = _mm256_cmpeq_epi8(_mm256_max_epu8(sum, old), sum);
+    const __m256i carry = _mm256_xor_si256(is_whole, _mm256_set1_epi8(-1));
+    *outside = _mm256_or_si256(*outside, _mm256_xor_si256(high, carry));
+    return sum;
+}
+
+/* wanted tells which bytes of a pixel of 4 change. */
+TIT_AVX2 static inline __attribute__((always_inline)) bool put_mix_with(const mix *m, uint32_t wanted, bool adds) {
+    enum { STEP = 32 };
+    static const uint8_t ends[2 * STEP] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                           255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                           255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    const uint32_t whole = m->count - m->count % STEP;
+    const __m256i all = _mm256_set1_epi32((int32_t)wanted);
+    const __m256i end =
+        _mm256_and_si256(all, _mm256_loadu_si256((const __m256i *)(const void *)(ends + STEP - m->count % STEP)));
     __m256i outside = _mm256_setzero_si256();
     for (uint32_t y = 0; y < m->height; ++y) {
-        const int16_t *from = m->from + y * m->from_stride;
+        const uint8_t *low = m->low + 2U * y * m->high;
+        const uint8_t *high = low + m->high;
         uint8_t *to = m->to + (ptrdiff_t)y * m->to_stride;
-        for (uint32_t x = 0; x < m->width; x += LANES) {
-            const bool is_rest = x + LANES > m->width;
-            const uint32_t at = is_rest ? m->width - LANES : x;
-            uint8_t *place = to + (size_t)at * bytes;
-            const __m256i old = _mm256_cvtepu8_epi16(load_pixels(place, bytes));
-            const __m256i more = _mm256_loadu_si256((const __m256i *)(const void *)(from + (size_t)at * LANES));
-            const __m256i sum = _mm256_adds_epi16(old, _mm256_and_si256(more, is_rest ? wanted : colours));
-            store_pixels(place, bytes, _mm_packus_epi16(_mm256_castsi256_si128(sum), _mm256_extracti128_si256(sum, 1)));
-            outside = _mm256_or_si256(outside, sum);
+        for (uint32_t i = 0; i < whole; i += STEP) {
+            const __m256i old = _mm256_loadu_si256((const __m256i *)(const void *)(to + i));
+            const __m256i new =
+                mix_bytes(old, _mm256_loadu_si256((const __m256i *)(const void *)(low + i)),
+                          _mm256_loadu_si256((const __m256i *)(const void *)(high + i)), all, adds, &outside);
+            _mm256_storeu_si256((__m256i *)(void *)(to + i), new);
+        }
+        if (whole == m->count) {
+            continue;
+        }
+        uint8_t copy[STEP] = {0};
+        const bool is_near = whole + STEP > m->room; /* to the end of what may be written */
+        uint8_t *place = is_near ? copy : to + whole;
+        if (is_near) {
+            memcpy(copy, to + whole, m->count - whole);
+        }
+        const __m256i old = _mm256_loadu_si256((const __m256i *)(const void *)place);
+        const __m256i new =
+            mix_bytes(old, _mm256_loadu_si256((const __m256i *)(const void *)(low + whole)),
+                      _mm256_loadu_si256((const __m256i *)(const void *)(high + whole)), end, adds, &outside);
+        _mm256_storeu_si256((__m256i *)(void *)place, new);
+        if (is_near) {
+            memcpy(to + whole, copy, m->count - whole);
         }
     }
-    return _mm256_testz_si256(outside, _mm256_set1_epi16((int16_t)~UINT8_MAX)) != 0;
+    return _mm256_testz_si256(outside, outside) != 0;
 }
 
-TIT_AVX2 static bool add_mix_avx2(const mix *m) {
-    return add_mix_to(m, 4U);
+TIT_AVX2 static bool add_mix_avx2(const mix *m, uint32_t wanted) {
+    return put_mix_with(m, wanted, true);
 }
 
-TIT_AVX2 static bool add_mix_closed_avx2(const mix *m) {
-    return add_mix_to(m, 3U);
+TIT_AVX2 static bool replace_mix_avx2(const mix *m, uint32_t wanted) {
+    return put_mix_with(m, wanted, false);
 }
 #endif
 
@@ -263,29 +297,27 @@ bool tit_direct_put_patch(const tit_direct *d, const tit_patch *patch, tit_area 
     const int32_t alpha = d->output->alpha;
     const uint32_t bytes = (uint32_t)d->output->step_x;
     const mix m = {
-        .from = source->mixed + ((size_t)top * source->header.width + left) * LANES,
-        .from_stride = (size_t)source->header.width * LANES,
+        .low = tit_ink_at(source, left, top),
+        .high = tit_ink_stride(source),
         .to = origin + (ptrdiff_t)(a.top - area.top) * d->output->step_y +
               (ptrdiff_t)(a.left - area.left) * d->output->step_x,
         .to_stride = d->output->step_y,
-        .width = a.width,
+        .count = a.width * bytes,
+        .room = (area.left + area.width - a.left) * bytes,
         .height = a.height,
+        .pixel_bytes = bytes,
         .mode = blends[0].mode,
         .alpha_mode = (alpha == TIT_NO_ALPHA) ? (uint8_t)TIT_BLEND_KEEP
                                               : blends[(uint32_t)alpha - d->context->kinds.colours + 1U].mode,
     };
 #if TIT_X86
-    /* Without alpha, the fourth samples of the source are zero. */
-    if (d->has_avx2 && m.mode == TIT_BLEND_ADD) {
-        if (bytes == 3U) {
-            return add_mix_closed_avx2(&m);
-        }
-        if (alpha == TIT_NO_ALPHA || m.alpha_mode == TIT_BLEND_ADD) {
-            return add_mix_avx2(&m);
-        }
+    const bool is_whole = bytes == 3U || m.alpha_mode == m.mode;
+    if (d->has_avx2 && m.mode != TIT_BLEND_KEEP && (is_whole || m.alpha_mode == TIT_BLEND_KEEP)) {
+        const uint32_t wanted = is_whole ? UINT32_MAX : UINT32_MAX >> 8U;
+        return (m.mode == TIT_BLEND_ADD) ? add_mix_avx2(&m, wanted) : replace_mix_avx2(&m, wanted);
     }
 #endif
-    return put_mix(&m, 0U, bytes);
+    return put_mix(&m);
 }
 
 /* Adds the pixels of a row to those that are there. False when a sum lies outside of what 8 bits show. */

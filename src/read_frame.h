@@ -25,7 +25,7 @@ typedef struct tit_area {
 struct tit_lane_plan;
 
 /*
- * Whether the samples of a group stand mixed for patches: not yet, or already, or never, because they need too many
+ * Whether the samples of a group stand ready for patches: not yet, or already, or never, because they need too many
  * bits or have yet to be made from those of the whole frame.
  */
 typedef enum tit_mix_state {
@@ -48,10 +48,11 @@ typedef struct tit_read_frame {
     uint8_t *has; /* for each group of a frame that keeps itself: its samples are in kept */
     tit_plane *kept; /* the finished planes of a part of the frame, or of the picture after it */
     tit_area kept_area;
-    int16_t *mixed; /* or null; the same with four samples for each pixel */
-    int32_t mixed_planes[4]; /* the plane of each of them */
+    uint8_t *ink; /* or null; the same for patches, see read_sheet.h */
+    uint32_t ink_bytes; /* samples of a pixel in it, 3 or 4 */
+    int32_t ink_planes[4]; /* the plane of each of them */
     uint8_t *mixes; /* for each group a tit_mix_state */
-    uint64_t *tints; /* or null; the mixed pixels that the numbers of a palette stand for, and one more */
+    uint64_t *tints; /* or null; the ink that the numbers of a palette stand for, and one more */
 } tit_read_frame;
 
 /* What drawing a frame needs from the picture that it belongs to. */

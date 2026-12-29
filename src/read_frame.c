@@ -169,7 +169,7 @@ void tit_frame_forget(tit_guard *guard, tit_read_frame *frame, uint32_t planes) 
 void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {
     tit_frame_forget(guard, frame, planes);
     tit_guard_free(guard, frame->has);
-    tit_guard_free(guard, frame->mixed);
+    tit_guard_free(guard, frame->ink);
     tit_guard_free(guard, frame->mixes);
     tit_guard_free(guard, frame->tints);
     tit_lane_plan_close(guard, frame->lanes);

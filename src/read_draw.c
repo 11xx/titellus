@@ -700,7 +700,7 @@ static titellus_status open_sheets(const direct_job *job, size_t *groups) {
         }
         titellus_status status = tit_frame_is_indexed(&d->context, frame) ? TITELLUS_OK : complete_frame(d, frame);
         if (status == TITELLUS_OK) {
-            status = tit_sheet_reserve(&d->context, job->direct->planes, frame);
+            status = tit_sheet_reserve(&d->context, job->direct->planes, (uint32_t)job->direct->output->step_x, frame);
         }
         if (status != TITELLUS_OK) {
             return status;
