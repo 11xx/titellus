@@ -7,6 +7,7 @@ enum {
     DEEPEST = 5,
     NO_LEAF = MAKE_NODES,
     FIRST_GROUP_STREAM = 21,
+    PHOTO_QUESTIONS = 4,
 };
 
 /*
@@ -30,6 +31,7 @@ typedef struct idea_tree {
     idea items[MOST_IDEAS];
     uint32_t count;
     uint32_t leaves;
+    uint32_t photo_question; /* that a photograph's tree asks again and again, or PHOTO_QUESTIONS */
 } idea_tree;
 
 /* What stands at a node that waits for its place: an idea, and how much of its question has been asked. */
@@ -47,7 +49,9 @@ static idea pick_leaf(maker *m, make_tree_style style, uint8_t only, uint32_t nu
         leaf.predictor = make_chance(m, 3U) ? TIT_PREDICT_GRADIENT : TIT_PREDICT_WEIGHTED;
     } else {
         leaf.predictor = (only < TIT_PREDICTORS) ? only : predictors[make_pick(m, 4U)];
-        leaf.offset = (only < TIT_PREDICTORS || make_chance(m, 2U)) ? 0 : (int32_t)make_pick(m, 40U);
+        leaf.offset = (only < TIT_PREDICTORS || make_chance(m, 2U))
+                          ? 0
+                          : (int32_t)make_pick(m, make_chance(m, 10U) ? 14000U : 40U);
     }
     return leaf;
 }
@@ -63,7 +67,7 @@ static idea pick_level(maker *m) {
                   .limit = (int32_t)make_pick(m, make_chance(m, 40U) ? 60U : 15U)};
 }
 
-static idea pick_question(maker *m, make_tree_style style) {
+static idea pick_question(maker *m, make_tree_style style, uint32_t photo_question) {
     static const int16_t alike[8] = {TIT_LEFT_SLOPE, TIT_UP_SLOPE, TIT_RIGHT_SLOPE, TIT_LEFT,
                                      TIT_LEFT,       TIT_LEFT,     TIT_UP,          TIT_ROW};
     idea q = {.second = TIT_READ_LEAF};
@@ -89,7 +93,7 @@ static idea pick_question(maker *m, make_tree_style style) {
         return q;
     }
     q.limit = (int32_t)make_pick(m, make_chance(m, 2U) ? 6U : 90U);
-    switch (make_pick(m, 4U)) {
+    switch ((photo_question < PHOTO_QUESTIONS) ? photo_question : make_pick(m, PHOTO_QUESTIONS)) {
     case 0:
         q.property = TIT_CHANNEL;
         q.is_one_sided = true;
@@ -129,11 +133,12 @@ static uint32_t add_columns(maker *m, idea_tree *t, uint32_t depth) {
 
 static uint32_t add_idea(maker *m, idea_tree *t, make_tree_style style, uint8_t only, uint32_t depth) {
     const uint32_t at = t->count++;
-    if (depth == DEEPEST || t->count + 2U > MOST_IDEAS - depth || make_chance(m, 4U)) {
+    const bool asks_one = style == MAKE_TREE_PHOTO && t->photo_question < PHOTO_QUESTIONS;
+    if (depth == DEEPEST || t->count + 2U > MOST_IDEAS - depth || make_chance(m, asks_one ? 12U : 4U)) {
         t->items[at] = pick_leaf(m, style, only, t->leaves++);
         return at;
     }
-    idea q = pick_question(m, style);
+    idea q = pick_question(m, style, t->photo_question);
     if (depth == 0U && style == MAKE_TREE_NUMBERS && make_chance(m, 2U)) { /* palettes have leaves of their own */
         q = (idea){.property = TIT_CHANNEL, .second = TIT_READ_LEAF, .is_one_sided = true};
     }
@@ -216,6 +221,10 @@ bool make_writer_tree(maker *m, make_tree_style style, make_tree *t) {
     uint32_t *first = make_alloc(m, MOST_IDEAS, sizeof *first); /* leaf in the file for each one of the ideas */
     const bool has_runs = style == MAKE_TREE_RUNS;
     style = has_runs ? MAKE_TREE_NUMBERS : style;
+    ideas->photo_question = PHOTO_QUESTIONS;
+    if (style == MAKE_TREE_PHOTO && make_chance(m, 3U)) {
+        ideas->photo_question = PHOTO_QUESTIONS - 1U - make_pick(m, 2U);
+    }
     (void)add_idea(m, ideas, style, only[has_runs ? 1U + make_pick(m, 2U) : make_pick(m, 3U)], 0U);
     for (uint32_t i = 0; i < MOST_IDEAS; ++i) {
         first[i] = NO_LEAF;

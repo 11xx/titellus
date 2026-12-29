@@ -141,6 +141,26 @@ static void calm_plane(make_plane *p, bool is_sheet) {
     }
 }
 
+/* Samples far beyond what the depth of the picture asks for, which count until the picture is shown. */
+static void stretch_plane(make_plane *p, int32_t times) {
+    for (size_t i = 0; i < (size_t)p->width * p->height; ++i) {
+        p->data[i] *= times;
+    }
+}
+
+/*
+ * Samples that jump between two ends, where the weighted guess misses by up to 32 times their size, in eighths. That is
+ * more than lanes allow, or a little less.
+ */
+static void shake_planes(file_maker *f, canvas *c) {
+    const int32_t size = make_chance(&f->m, 2U) ? 340 : 300 + (int32_t)make_pick(&f->m, 211U);
+    for (uint32_t i = 0; i < f->colours; ++i) {
+        for (size_t k = 0; k < (size_t)c->planes[i].width * c->planes[i].height; ++k) {
+            c->planes[i].data[k] = make_chance(&f->m, 2U) ? size : -size;
+        }
+    }
+}
+
 static canvas draw_canvas(file_maker *f, uint32_t width, uint32_t height, bool is_signed) {
     canvas c = canvas_new(f, width, height);
     maker *m = &f->m;
@@ -755,6 +775,12 @@ static void make_frame(file_maker *f, bool is_last) {
     for (uint32_t i = 0; i < plane_count(f) && (f->is_page || p.is_drawing) && !f->is_wild; ++i) {
         calm_plane(&c.planes[i], is_sheet || p.is_drawing);
     }
+    for (uint32_t i = 0; i < f->colours && p.is_photo && !f->is_page && make_chance(m, 2U); ++i) {
+        stretch_plane(&c.planes[i], 1 + (int32_t)make_pick(m, 3U));
+    }
+    if (p.is_photo && !f->is_page && make_chance(m, 6U)) {
+        shake_planes(f, &c);
+    }
     canvas drawn = canvas_new(f, p.width, p.height);
     for (uint32_t i = 0; i < plane_count(f); ++i) {
         memcpy(drawn.planes[i].data, c.planes[i].data, (size_t)p.width * p.height * sizeof(int32_t));
@@ -978,6 +1004,18 @@ static void pick_picture(file_maker *f) {
     }
 }
 
+static void pick_photo(file_maker *f) {
+    maker *m = &f->m;
+    f->is_photo = f->is_simple = true;
+    f->width = 200U + make_pick(m, 400U);
+    f->height = 200U + make_pick(m, 200U);
+    f->colours = make_chance(m, 6U) ? 1U : 3U;
+    f->extras = make_chance(m, 3U) ? 1U : 0U; /* of type 0, which is alpha */
+    f->alpha = (f->extras > 0U) ? 0 : TIT_NO_ALPHA;
+    f->depth = f->depths[0] = 8U;
+    f->orientation = 1U;
+}
+
 static uint8_t to_byte(int32_t v, int32_t full) {
     return (uint8_t)(((v < 0) ? 0 : (v > full) ? full : v) * 255 / full);
 }
@@ -1070,13 +1108,13 @@ static void put_container(maker *m, const tit_bits *stream, tit_bits *w) {
     }
 }
 
-void made_file_open(uint64_t seed, uint32_t rough, made_file *file) {
+static void open_file(uint64_t seed, uint32_t rough, void (*pick)(file_maker *f), made_file *file) {
     file_maker *f = calloc(1U, sizeof *f);
     CHECK(f != NULL);
     maker *m = &f->m;
     maker_open(m, seed, 0U);
     f->is_exact = true;
-    pick_picture(f);
+    pick(f);
     m->rough = rough;
     put_picture_header(f);
     if (f->preview_width > 0U) {
@@ -1105,6 +1143,14 @@ void made_file_open(uint64_t seed, uint32_t rough, made_file *file) {
     tit_drop(f->out.data);
     maker_close(m);
     free(f);
+}
+
+void made_file_open(uint64_t seed, uint32_t rough, made_file *file) {
+    open_file(seed, rough, pick_picture, file);
+}
+
+void made_photo_open(uint64_t seed, made_file *file) {
+    open_file(seed, 0U, pick_photo, file);
 }
 
 void made_file_close(made_file *file) {

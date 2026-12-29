@@ -22,6 +22,8 @@ typedef struct made_file {
 
 /* The same seed makes the same file. In a rough one, about one in so many numbers is wrong; 0 makes a sound file. */
 void made_file_open(uint64_t seed, uint32_t rough, made_file *file);
+/* A sound file with one photograph that is large enough for lanes to read many groups side by side. */
+void made_photo_open(uint64_t seed, made_file *file);
 void made_file_close(made_file *file);
 
 #endif

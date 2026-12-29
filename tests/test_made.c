@@ -6,6 +6,7 @@
 /* Random files of all kinds show what they were made from, as a whole and in parts. */
 enum {
     FILES = 400,
+    PHOTOS = 100,
     RECTANGLES = 6,
 };
 
@@ -82,22 +83,32 @@ static void check_whole(uint64_t seed, const made_file *f, uint32_t threads) {
     free(pixels);
 }
 
+static void check_file(uint64_t seed, made_file *f) {
+    titellus_info info;
+    const titellus_status status = titellus_read_info(f->data, f->size, &info);
+    if (status != TITELLUS_OK) {
+        fail(seed, "information", status);
+    }
+    CHECK(info.width == f->width && info.height == f->height && info.has_alpha == f->has_alpha && info.can_read &&
+          info.has_other_colours == f->has_profile);
+    check_whole(seed, f, 1U + (uint32_t)(seed % 3U));
+    check_rectangles(seed, f);
+    made_file_close(f);
+}
+
 int main(int count, char **values) {
     const uint64_t first = (count > 1) ? strtoull(values[1], NULL, 10) : 0U;
     const uint64_t files = (count > 2) ? strtoull(values[2], NULL, 10) : (uint64_t)FILES;
+    const uint64_t photos = (count > 3) ? strtoull(values[3], NULL, 10) : (uint64_t)PHOTOS;
     for (uint64_t seed = first; seed < first + files; ++seed) {
         made_file f;
         made_file_open(seed, 0U, &f);
-        titellus_info info;
-        const titellus_status status = titellus_read_info(f.data, f.size, &info);
-        if (status != TITELLUS_OK) {
-            fail(seed, "information", status);
-        }
-        CHECK(info.width == f.width && info.height == f.height && info.has_alpha == f.has_alpha && info.can_read &&
-              info.has_other_colours == f.has_profile);
-        check_whole(seed, &f, 1U + (uint32_t)(seed % 3U));
-        check_rectangles(seed, &f);
-        made_file_close(&f);
+        check_file(seed, &f);
+    }
+    for (uint64_t seed = first; seed < first + photos; ++seed) {
+        made_file f;
+        made_photo_open(seed, &f);
+        check_file(seed, &f);
     }
     return 0;
 }
