@@ -71,6 +71,10 @@ struct tit_number_plan {
 static bool pack_cells(tit_number_plan *p, const tit_cells *cells, table *t, uint32_t *to) {
     for (uint32_t i = 0; i < cells->count; ++i) {
         const uint64_t cell = cells->of[i];
+        if (i > 0U && cell == cells->of[i - 1U]) {
+            to[i] = to[i - 1U];
+            continue;
+        }
         const int32_t offset = (int32_t)(uint32_t)(cell >> 32U);
         const uint32_t predictor = (uint32_t)cell & ((1U << TIT_CELL_PREDICTOR_BITS) - 1U);
         const uint32_t slots = (uint32_t)cell >> TIT_CELL_PREDICTOR_BITS;

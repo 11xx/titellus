@@ -1,3 +1,5 @@
+#include <assert.h>
+
 #include "read_cells.h"
 
 enum {
@@ -90,16 +92,20 @@ typedef struct box {
 } box;
 
 static void fill_box(const tit_cells *c, const box *b, uint64_t value) {
+    static_assert(TIT_AXIS_LEFT_SLOPE == 0, "the cells of the first axis lie side by side");
     uint32_t at[TIT_AXES];
     uint32_t cell = 0;
+    const uint32_t run = (uint32_t)b->most[0] - b->least[0] + 1U;
     for (uint32_t a = 0; a < TIT_AXES; ++a) {
         at[a] = b->least[a];
         cell += at[a] * c->sizes[a];
     }
     for (uint32_t a = 0; a < TIT_AXES;) {
-        c->of[cell] = value;
-        /* The next cell of the box: the first axis that is not at its end moves on, those before it start again. */
-        for (a = 0; a < TIT_AXES && at[a] == b->most[a]; ++a) {
+        for (uint32_t i = 0; i < run; ++i) {
+            c->of[cell + i] = value;
+        }
+        /* The next run of the box: the first axis that is not at its end moves on, those before it start again. */
+        for (a = 1; a < TIT_AXES && at[a] == b->most[a]; ++a) {
             cell -= (at[a] - b->least[a]) * c->sizes[a];
             at[a] = b->least[a];
         }

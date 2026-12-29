@@ -139,20 +139,32 @@ static bool fill_cells(level_channel *c, const tit_read_tree *tree) {
     return true;
 }
 
-/* A number or copy with the length of all its bits, for each way in which a stream may go on. */
+/* A number or copy with the length of all its bits, from what a stream goes on with, or 0 when it does not fit. */
+static uint16_t find_answer(const tit_codes *codes, uint32_t code, uint32_t bits) {
+    tit_in in = {.bits = bits, .count = GIVEN};
+    const uint32_t token = tit_prefix_token(codes, code, &in);
+    const bool is_copy = codes->copies && token >= codes->first_length;
+    const tit_uint_config config = is_copy ? codes->length_config : codes->configs[code];
+    const uint32_t v = tit_token_value(config, is_copy ? token - codes->first_length : token, &in);
+    const uint32_t used = GIVEN - in.count;
+    const int32_t number = is_copy ? COPY + (int32_t)(v % COPY + codes->min_length) - 1 : tit_unpack_signed(v);
+    const bool fits = is_copy ? v < COPY && number < 2 * COPY : number > -COPY && number < COPY;
+    return (used <= ANSWER_BITS && fits && !tit_in_failed(&in)) ? (uint16_t)((uint32_t)number << LENGTH_BITS | used)
+                                                                : 0U;
+}
+
+/* The answers for each way in which a stream may go on. Those that need fewer bits come again and again. */
 static void fill_answers(const tit_codes *codes, uint32_t code, uint16_t *answers) {
+    memset(answers, 0, ANSWERS * sizeof *answers);
     for (uint32_t i = 0; i < ANSWERS; ++i) {
-        tit_in in = {.bits = i, .count = GIVEN};
-        const uint32_t token = tit_prefix_token(codes, code, &in);
-        const bool is_copy = codes->copies && token >= codes->first_length;
-        const tit_uint_config config = is_copy ? codes->length_config : codes->configs[code];
-        const uint32_t v = tit_token_value(config, is_copy ? token - codes->first_length : token, &in);
-        const uint32_t used = GIVEN - in.count;
-        const int32_t number = is_copy ? COPY + (int32_t)(v % COPY + codes->min_length) - 1 : tit_unpack_signed(v);
-        const bool fits = is_copy ? v < COPY && number < 2 * COPY : number > -COPY && number < COPY;
-        answers[i] = (used <= ANSWER_BITS && fits && !tit_in_failed(&in))
-                         ? (uint16_t)((uint32_t)number << LENGTH_BITS | used)
-                         : 0U;
+        if (answers[i] != 0U) {
+            continue;
+        }
+        const uint16_t answer = find_answer(codes, code, i);
+        const uint32_t step = 1U << (answer & ((1U << LENGTH_BITS) - 1U));
+        for (uint32_t k = i; answer != 0U && k < ANSWERS; k += step) {
+            answers[k] = answer;
+        }
     }
 }
 

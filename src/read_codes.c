@@ -167,17 +167,16 @@ static void share_slots(const uint32_t *freq, uint32_t log_alphabet, tit_ans_slo
     const uint32_t count = 1U << log_alphabet;
     const uint32_t size = TIT_ANS_SCALE >> log_alphabet;
     uint32_t left[TIT_ANS_ALPHABET];
-    uint16_t roomy[TIT_ANS_ALPHABET];
-    uint16_t crowded[TIT_ANS_ALPHABET];
+    uint16_t roomy[TIT_ANS_ALPHABET + 1]; /* a symbol is noted before it is known where it belongs */
+    uint16_t crowded[TIT_ANS_ALPHABET + 1];
     uint32_t roomy_count = 0;
     uint32_t crowded_count = 0;
     for (uint32_t s = 0; s < count; ++s) {
         left[s] = freq[s];
-        if (freq[s] > size) {
-            crowded[crowded_count++] = (uint16_t)s;
-        } else if (freq[s] < size) {
-            roomy[roomy_count++] = (uint16_t)s;
-        }
+        crowded[crowded_count] = (uint16_t)s;
+        roomy[roomy_count] = (uint16_t)s;
+        crowded_count += (freq[s] > size) ? 1U : 0U;
+        roomy_count += (freq[s] < size) ? 1U : 0U;
         slots[s] = (tit_ans_slot){.own = (uint8_t)size, .own_freq = (uint16_t)freq[s]};
     }
     while (crowded_count > 0U) {
@@ -209,12 +208,11 @@ static titellus_status read_ans_codes(tit_guard *guard, tit_in *in, tit_codes *c
             return TITELLUS_DAMAGED;
         }
         tit_ans_slot *slots = codes->slots + ((size_t)c << codes->log_alphabet);
-        codes->lone[c] = -1;
-        for (uint32_t s = 0; s < alphabet; ++s) {
-            if (freq[s] == TIT_ANS_SCALE) {
-                codes->lone[c] = (int32_t)s;
-            }
+        uint32_t first = 0; /* symbol that comes at all: it has all states, or there are others */
+        while (freq[first] == 0U) {
+            first += 1U;
         }
+        codes->lone[c] = (freq[first] == TIT_ANS_SCALE) ? (int32_t)first : -1;
         if (codes->lone[c] < 0) {
             share_slots(freq, codes->log_alphabet, slots);
             continue;

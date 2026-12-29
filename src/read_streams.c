@@ -39,17 +39,25 @@ static bool pack_symbol(const tit_codes *codes, uint32_t code, uint32_t token, u
 
 bool tit_lane_pack_code(const tit_codes *codes, uint32_t code, bool copies, tit_lane_slot *slots) {
     const uint32_t alphabet = 1U << codes->log_alphabet;
+    uint32_t last = UINT32_MAX; /* the other symbol of a slot, which often stays the same, and its word */
+    uint32_t packed = 0;
     for (uint32_t s = 0; s < alphabet; ++s) {
         const size_t at = ((size_t)code << codes->log_alphabet) + s;
         const tit_ans_slot from = codes->slots[at];
         tit_lane_slot *to = &slots[at];
         to->own_size = from.own;
         to->other_first = from.other_first;
-        if ((from.own > 0U && !pack_symbol(codes, code, s, from.own_freq, copies, &to->own)) ||
-            (from.own < TIT_ANS_SCALE >> codes->log_alphabet &&
-             !pack_symbol(codes, code, from.other, from.other_freq, copies, &to->other))) {
+        if (from.own > 0U && !pack_symbol(codes, code, s, from.own_freq, copies, &to->own)) {
             return false;
         }
+        if (from.own == TIT_ANS_SCALE >> codes->log_alphabet) {
+            continue;
+        }
+        if (from.other != last && !pack_symbol(codes, code, from.other, from.other_freq, copies, &packed)) {
+            return false;
+        }
+        last = from.other;
+        to->other = packed;
     }
     return true;
 }
