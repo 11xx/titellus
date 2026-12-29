@@ -47,15 +47,20 @@ static titellus_status read_whole(const uint8_t *data, size_t size) {
     return status;
 }
 
-/* Checks the file and lets go of it. */
-static void check_status(tit_bits *w, titellus_status want) {
+/* Reads the file and lets go of it. */
+static titellus_status read_and_drop(tit_bits *w) {
     tit_align(w);
     uint8_t *exact = malloc(w->len); /* so that a sanitizer sees where it ends */
     CHECK(exact != NULL);
     memcpy(exact, w->data, w->len);
-    CHECK(read_whole(exact, w->len) == want);
+    const titellus_status status = read_whole(exact, w->len);
     free(exact);
     tit_drop(w->data);
+    return status;
+}
+
+static void check_status(tit_bits *w, titellus_status want) {
+    CHECK(read_and_drop(w) == want);
 }
 
 /* A container. Its parts are given as letters: see put_letter. */
@@ -145,6 +150,34 @@ static void check_containers(void) {
     }
     for (size_t i = 0; i < sizeof cut / sizeof *cut; ++i) {
         check_container(cut[i], TITELLUS_CUT_OFF);
+    }
+}
+
+/*
+ * Every way to line up to four parts with numbers from 0 to 4 of which any may be marked as the last. The part 0 holds
+ * the whole picture, so that only the numbers tell what is missing. All have to be there once, the highest marked.
+ */
+static void check_part_numbers(void) {
+    enum { NUMBERS = 5, KINDS = 2 * NUMBERS, MOST = 4 };
+    uint32_t ways = 1;
+    for (uint32_t count = 1; count <= MOST; ++count) {
+        ways *= KINDS;
+        for (uint32_t way = 0; way < ways; ++way) {
+            tit_bits w = {0};
+            uint32_t seen = 0;
+            uint32_t marks = 0;
+            put_signature(&w);
+            put_letter(&w, 'n');
+            for (uint32_t i = 0, rest = way; i < count; ++i, rest /= KINDS) {
+                const uint32_t number = rest % NUMBERS;
+                const bool is_last = rest % KINDS >= NUMBERS;
+                put_part(&w, number | (is_last ? (uint32_t)LAST : 0U), 0U, (number == 0U) ? sizeof fast_file : 0U);
+                seen |= UINT32_C(1) << number;
+                marks += is_last ? 1U + (number + 1U != count) : 0U;
+            }
+            const bool is_whole = seen == (UINT32_C(1) << count) - 1U && marks == 1U;
+            CHECK((read_and_drop(&w) == TITELLUS_OK) == is_whole);
+        }
     }
 }
 
@@ -499,6 +532,7 @@ static void check_missing_end(const uint8_t *data, size_t size) {
 
 int main(void) {
     check_containers();
+    check_part_numbers();
     check_box_sizes();
     check_many_parts();
     check_colours();

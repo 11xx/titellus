@@ -31,6 +31,7 @@ typedef struct findings {
     part first; /* of those in the file */
     size_t size; /* of all */
     uint32_t count;
+    uint32_t above; /* one more than the highest number so far */
     uint32_t wanted; /* how many there have to be, or 0 while the last one has not come */
     bool any_order; /* the version of the file allows it */
     part *parts; /* where to note as many as were counted before, by number, or null */
@@ -85,6 +86,7 @@ static bool add_part(findings *f, uint32_t number, const uint8_t *data, size_t s
     }
     f->size += size;
     f->count += 1U;
+    f->above = (number < f->above) ? f->above : number + 1U;
     if (f->parts != NULL && number < f->room) {
         if (f->parts[number].data != NULL) {
             return false;
@@ -118,7 +120,7 @@ static bool add_box(findings *f, const box *b) {
         return false;
     }
     if (number != index) {
-        if (f->wanted > 0U) {
+        if (f->wanted > 0U || number < f->above) {
             return false;
         }
         f->wanted = number + 1U;
