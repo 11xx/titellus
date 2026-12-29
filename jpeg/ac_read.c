@@ -166,7 +166,7 @@ static ALWAYS_INLINE bool read_block(tit_symbols *s, tit_in *in, const uint8_t *
     uint32_t before_is_set = (count > TIJ_COEFFICIENTS / 16U) ? 0U : 1U;
     uint32_t wrong = 0;
     for (uint32_t k = 1; count > 0U; ++k) {
-        if (k == TIJ_COEFFICIENTS) {
+        if (count > TIJ_COEFFICIENTS - k) { /* more than there are places, for which no context stands */
             return false;
         }
         const uint32_t value = tit_symbols_next(s, map[tij_value_context(count, k, before_is_set)], in, copies);
