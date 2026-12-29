@@ -35,6 +35,13 @@ static inline uint32_t tit_colours_add(tit_colours *c, uint32_t value, uint32_t 
     return number;
 }
 
+/* The same for a value that is not counted. */
+static inline uint32_t tit_colours_find(tit_colours *c, uint32_t value) {
+    const uint64_t slot = c->slots[tit_colours_slot(c, value)];
+    const bool is_there = (uint32_t)(slot >> 32U) == value && slot != 0U;
+    return __builtin_expect(is_there, 1) ? (uint32_t)slot - 1U : tit_colours_search(c, value, 0U);
+}
+
 /*
  * Where each of count values stands in a palette. The most used come first. Those further back that are used about
  * equally often are sorted by colour, which makes the palette itself smaller. The channels of a value have this many

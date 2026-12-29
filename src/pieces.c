@@ -33,12 +33,6 @@ typedef struct reader {
     _Atomic bool failed;
 } reader;
 
-/* Room for what a chunk notes of each of its colours. */
-typedef struct chunk_notes {
-    uint32_t *span; /* the last one that had it, counted from one */
-    uint32_t *tally; /* and the tally there */
-} chunk_notes;
-
 /* What the pixels of a row but the first one take as changes. */
 static inline __attribute__((always_inline)) uint32_t price_inner(const uint32_t *restrict row,
                                                                   const uint32_t *restrict above, uint32_t width) {
@@ -98,7 +92,8 @@ static void price_places(tit_span *span, const tit_tally *tallies) {
     span->places = (uint64_t)(16.0F * bits);
 }
 
-static bool read_span(reader *r, tit_chunk *chunk, uint32_t index, const chunk_notes *notes) {
+/* uses is a zero for each colour that the chunk may have, and is so again afterwards. */
+static bool read_span(reader *r, tit_chunk *chunk, uint32_t index, uint32_t *uses) {
     tit_pieces *p = r->pieces;
     tit_span *span = &p->spans[index];
     const tit_piece *piece = &p->matches->pieces[span->piece];
@@ -106,8 +101,7 @@ static bool read_span(reader *r, tit_chunk *chunk, uint32_t index, const chunk_n
     tit_tally *tallies = p->tallies + span->tallies;
     uint32_t *to = p->pixels + span->pixels;
     const uint32_t step = ((size_t)piece->width * piece->height > LARGE_PIXELS) ? 2U : 1U; /* some rows say enough */
-    uint32_t last = 0; /* neighbours are often alike */
-    uint32_t last_number = 0;
+    uses[0] = 1; /* so that no difference to the ground gets no tally */
     for (uint32_t y = span->y; y < span->y + span->rows; ++y) {
         const uint32_t *row = tit_piece_cells(p->words, piece, y);
         if (step == 1U || (y - span->y) % 2U == 0U) {
@@ -115,26 +109,19 @@ static bool read_span(reader *r, tit_chunk *chunk, uint32_t index, const chunk_n
             span->changes += rows * price_row(row, (y > 0U) ? row - stride : NULL, piece->width);
         }
         for (uint32_t x = 0; x < piece->width; ++x) {
-            const uint32_t cell = row[x];
-            if (cell == 0U) {
-                *to++ = 0U;
-                continue;
+            const uint32_t number = tit_colours_find(&chunk->colours, row[x]);
+            if (number == UINT32_MAX) {
+                return false;
             }
-            if (cell != last) {
-                last = cell;
-                last_number = tit_colours_add(&chunk->colours, cell, 0U);
-                if (last_number == UINT32_MAX) {
-                    return false;
-                }
-                if (notes->span[last_number] != index + 1U) {
-                    notes->span[last_number] = index + 1U;
-                    notes->tally[last_number] = span->tally_count;
-                    tallies[span->tally_count++] = (tit_tally){.number = last_number};
-                }
+            if (uses[number]++ == 0U) {
+                tallies[span->tally_count++].number = number;
             }
-            tallies[notes->tally[last_number]].uses += 1U;
-            *to++ = last_number;
+            *to++ = number;
         }
+    }
+    for (uint32_t i = 0; i < span->tally_count; ++i) {
+        tallies[i].uses = uses[tallies[i].number];
+        uses[tallies[i].number] = 0;
     }
     price_places(span, tallies);
     return true;
@@ -144,14 +131,13 @@ static void read_chunk(void *context, uint32_t worker, uint32_t index) {
     reader *r = context;
     (void)worker;
     tit_chunk *chunk = &r->pieces->chunks[index];
-    uint32_t *memory = tit_new_zeroed((chunk->pixel_count + 1U) * 2U, sizeof *memory);
-    const chunk_notes notes = {memory, (memory != NULL) ? memory + chunk->pixel_count + 1U : NULL};
+    uint32_t *uses = tit_new_zeroed(chunk->pixel_count + 1U, sizeof *uses);
     bool ok =
-        memory != NULL && tit_colours_open(&chunk->colours) && tit_colours_add(&chunk->colours, 0U, 0U) != UINT32_MAX;
+        uses != NULL && tit_colours_open(&chunk->colours) && tit_colours_add(&chunk->colours, 0U, 0U) != UINT32_MAX;
     for (uint32_t i = chunk->first; ok && i < chunk->end; ++i) {
-        ok = read_span(r, chunk, i, &notes);
+        ok = read_span(r, chunk, i, uses);
     }
-    tit_drop(memory);
+    tit_drop(uses);
     if (!ok) {
         atomic_store(&r->failed, true);
     }

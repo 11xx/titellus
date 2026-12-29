@@ -6,7 +6,7 @@
 #include "sort.h"
 
 enum {
-    FIRST_BITS = 8,
+    FIRST_BITS = 10,
     ALWAYS_BY_USE = 32, /* places at the front that are never sorted by value */
     MOST_BY_VALUE = 1 << 24, /* whose numbers fit beside a colour in a key; no palette is as large */
 };
