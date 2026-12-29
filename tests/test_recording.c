@@ -579,6 +579,82 @@ static void check_many_colours(void) {
     free_movie(&m);
 }
 
+/* A page of noise that moves up by a row with each frame. */
+static uint32_t moving_pixel(uint32_t frame, uint32_t x, uint32_t y) {
+    return ((y + frame) * 7919U + x + 1U) * 2654435761U >> 9U & 0xFFFFFFU;
+}
+
+static void check_moving(titellus_player *p, uint32_t frame, uint32_t width, uint32_t height) {
+    uint8_t *rgb = malloc((size_t)width * height * 3U);
+    CHECK(rgb != NULL);
+    titellus_shown shown;
+    CHECK(titellus_player_seek(p, frame) == TITELLUS_OK);
+    CHECK(titellus_player_next(p, rgb, (size_t)width * 3U, &shown) == TITELLUS_OK);
+    CHECK(!shown.is_end && shown.start == frame && shown.ticks == 1U);
+    for (uint32_t i = 0; i < width * height; ++i) {
+        const uint32_t pixel = moving_pixel(frame, i % width, i / width);
+        CHECK(rgb[i * 3U] == (pixel & 255U) && rgb[i * 3U + 1U] == (pixel >> 8U & 255U) &&
+              rgb[i * 3U + 2U] == pixel >> 16U);
+    }
+    free(rgb);
+}
+
+static bool plays_within(const bytes *file, size_t memory, uint32_t count, uint8_t *rgb, size_t stride) {
+    const titellus_options options = {.threads = 1U, .memory = memory};
+    titellus_player *p = NULL;
+    titellus_shown shown = {.is_end = false};
+    titellus_status status = titellus_player_open(file->data, file->size, &options, TITELLUS_RGB, &p);
+    for (uint32_t i = 0; status == TITELLUS_OK && i < count; ++i) {
+        status = titellus_player_next(p, rgb, stride, &shown);
+    }
+    titellus_player_close(p);
+    CHECK(status == TITELLUS_OK || status == TITELLUS_TOO_LARGE);
+    return status == TITELLUS_OK;
+}
+
+/*
+ * Goes about in a recording of so many frames, all of which cover the picture and cut patches from others, or from
+ * sheets. The least memory that it can be played with has to do.
+ */
+static void check_long(uint32_t full_ticks, uint32_t count) {
+    enum { WIDTH = 72, HEIGHT = 80, STEP = 1 << 12 };
+    static uint32_t pixels[WIDTH * HEIGHT];
+    static uint8_t rgb[WIDTH * HEIGHT * 3];
+    bytes file = {0};
+    const titellus_recording recording = {
+        .width = WIDTH, .height = HEIGHT, .layout = TITELLUS_RGBX, .ticks_per_second = 60U, .full_ticks = full_ticks};
+    const titellus_options one = {.threads = 1U};
+    const titellus_sink sink = {.write = take, .context = &file};
+    titellus_recorder *r = NULL;
+    CHECK(titellus_recorder_open(&recording, &one, &sink, &r) == TITELLUS_OK);
+    for (uint32_t i = 0; i < count; ++i) {
+        for (uint32_t at = 0; at < WIDTH * HEIGHT; ++at) {
+            pixels[at] = moving_pixel(i, at % WIDTH, at / WIDTH);
+        }
+        CHECK(titellus_recorder_add(r, (const uint8_t *)pixels, WIDTH * sizeof *pixels, 1U) == TITELLUS_OK);
+    }
+    CHECK(titellus_recorder_finish(r) == TITELLUS_OK);
+    titellus_recorder_close(r);
+    size_t less = 0;
+    size_t memory = 1U << 24U;
+    CHECK(plays_within(&file, memory, count, rgb, (size_t)WIDTH * 3U));
+    while (memory - less > STEP) {
+        const size_t between = less + (memory - less) / 2U;
+        const bool does = plays_within(&file, between, count, rgb, (size_t)WIDTH * 3U);
+        less = does ? less : between;
+        memory = does ? between : memory;
+    }
+    const titellus_options tight = {.threads = 1U, .memory = memory};
+    titellus_player *p = NULL;
+    CHECK(titellus_player_open(file.data, file.size, &tight, TITELLUS_RGB, &p) == TITELLUS_OK);
+    check_moving(p, count - 1U, WIDTH, HEIGHT);
+    check_moving(p, count / 2U, WIDTH, HEIGHT);
+    check_moving(p, count / 2U + 1U, WIDTH, HEIGHT);
+    check_moving(p, count - 2U, WIDTH, HEIGHT);
+    titellus_player_close(p);
+    free(file.data);
+}
+
 /* A model of the slots, by which animations are made that use them in every way that the player knows. */
 typedef struct model {
     uint32_t *slots[4]; /* null for an empty one */
@@ -723,6 +799,8 @@ int main(int argc, char **argv) {
     const uint32_t broken = (argc > 3) ? (uint32_t)strtoul(argv[3], NULL, 10) : 150U;
     check_calls();
     check_many_colours();
+    check_long(1U, 700U);
+    check_long(1300U, 2590U); /* so many without a full one behind it that some starts are forgotten */
     for (uint32_t i = 0; i < movies; ++i) {
         check_movie(first + i);
         check_made(first + i);

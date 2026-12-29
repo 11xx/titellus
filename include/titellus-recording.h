@@ -19,7 +19,7 @@ typedef struct titellus_recording {
     uint32_t ticks_per_second; /* the unit of all times, from 1 to 1 << 30 */
     /*
      * Once so many ticks have passed, the next change is written as a full frame, which needs no other. A player can go
-     * to those at once. 0 stands for ten seconds.
+     * to those at once. 0 stands for ten seconds, or for UINT32_MAX ticks where that is less.
      */
     uint32_t full_ticks;
     uint32_t loops; /* how often players should show all of it, or 0 for no end */
@@ -35,8 +35,9 @@ titellus_status titellus_recorder_open(const titellus_recording *recording, cons
                                        const titellus_sink *sink, titellus_recorder **recorder);
 
 /*
- * Adds what the screen shows for so many ticks, at least one. The library finds out what has changed; a frame without
- * change makes the one before last longer. After any failure but a wrong argument, the recorder can only be closed.
+ * Adds what the screen shows for so many ticks, at least one. The library finds out what has changed. A frame that is
+ * like the one added before it only lets that one, which the sink does not have yet, last longer. After any failure but
+ * a wrong argument, the recorder can only be closed.
  */
 titellus_status titellus_recorder_add(titellus_recorder *recorder, const uint8_t *pixels, size_t stride,
                                       uint32_t ticks);
@@ -84,7 +85,8 @@ titellus_status titellus_player_next(titellus_player *player, uint8_t *pixels, s
 
 /*
  * Goes to the frame that is shown at this time, or to the end if that is earlier; titellus_player_next reads it. Time 0
- * starts again. This costs what the frames since the last full one take to read.
+ * starts again. This costs what the frames since the last full one take to read, and a look at the headers of all
+ * frames up to there: from the first one on, or from where the player is if that is earlier than the time.
  */
 titellus_status titellus_player_seek(titellus_player *player, uint64_t time);
 

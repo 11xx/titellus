@@ -17,6 +17,7 @@ enum {
     WORK_PER_SAMPLE = 64, /* so many frames of the picture's size may lie on each other */
     WORK_PER_BYTE = 1024,
     HEAP_SHARE = 4, /* one part in so many of the memory for a heap */
+    NEWEST = 1024, /* a power of two, more than the frames that recorders let pass between full ones */
 };
 
 #define HEAP_LEAST ((size_t)1 << 23U)
@@ -31,6 +32,12 @@ typedef struct moment {
     bool is_full; /* and beyond doubt */
 } moment;
 
+/* The newest moments that may be full, since the last one that is so beyond doubt. */
+typedef struct moments {
+    moment items[NEWEST]; /* a ring */
+    uint64_t count; /* of all that were noted, also those that others have taken the place of */
+} moments;
+
 struct titellus_player {
     tit_guard guard;
     tit_codestream stream;
@@ -41,6 +48,7 @@ struct titellus_player {
     bool is_at_end;
     bool is_lost; /* the stage was left half done, and has to be made anew for the time that is wanted */
     uint64_t wanted;
+    moments newest; /* while it goes to a time */
 };
 
 static size_t add_sizes(size_t a, size_t b) {
@@ -301,48 +309,75 @@ static bool is_full(titellus_player *p, const moment *m) {
     return is_sound;
 }
 
-/* Moments that may be full, since the last one that is so beyond doubt. */
-typedef struct moments {
-    moment *items;
-    uint32_t count;
-    uint32_t capacity;
-} moments;
-
-static titellus_status note_moment(titellus_player *p, moments *list, const moment *m) {
+/* Notes a moment that may be full. All before one that is so beyond doubt are of no use any more. */
+static void note_moment(moments *list, const moment *m) {
     list->count = m->is_full ? 0U : list->count;
-    if (list->count == list->capacity) {
-        const uint32_t capacity = list->capacity * 2U + 64U;
-        moment *items = tit_guard_grow(&p->guard, list->items, capacity, sizeof *items);
-        if (items == NULL) {
-            return tit_guard_status(&p->guard);
+    list->items[list->count % NEWEST] = *m;
+    list->count += 1U;
+}
+
+/* Goes over the moments behind this one up to that which is shown at a time, or the last, and notes those of use. */
+static titellus_status find_time(titellus_player *p, uint64_t time, moment *m, uint64_t *next, uint64_t *start) {
+    titellus_status status = TITELLUS_OK;
+    p->newest.count = 0;
+    while (status == TITELLUS_OK && !m->is_last) {
+        /* A frame counts little here, but the caller may want to stop. */
+        status = tit_guard_spend(&p->guard, 1U) ? TITELLUS_OK : tit_guard_status(&p->guard);
+        status = (status == TITELLUS_OK) ? read_moment(p, *next, *start, m, next) : status;
+        if (status == TITELLUS_OK && m->may_be_full) {
+            note_moment(&p->newest, m);
         }
-        list->items = items;
-        list->capacity = capacity;
+        if (status != TITELLUS_OK || m->start + m->ticks > time) {
+            break;
+        }
+        *start = m->start + m->ticks;
     }
-    list->items[list->count++] = *m;
-    return TITELLUS_OK;
+    return status;
+}
+
+/*
+ * Finds the last full moment among those that were noted. Should none of them be one, those that were forgotten since
+ * then are gone over again from this one on, and looked at one by one. Full stays as it is if there is none.
+ */
+static titellus_status find_full(titellus_player *p, moment from, moment *full, bool *has_full) {
+    const moments *list = &p->newest;
+    const uint32_t kept = (list->count < NEWEST) ? (uint32_t)list->count : NEWEST;
+    for (uint32_t i = 0; i < kept; ++i) {
+        const moment *m = &list->items[(list->count - 1U - i) % NEWEST];
+        if (is_full(p, m)) {
+            *full = *m;
+            *has_full = true;
+            return TITELLUS_OK;
+        }
+    }
+    if (list->count == kept) {
+        return TITELLUS_OK;
+    }
+    const uint64_t end = list->items[list->count % NEWEST].at;
+    uint64_t at = from.at;
+    titellus_status status = TITELLUS_OK;
+    while (status == TITELLUS_OK && at < end) {
+        status = tit_guard_spend(&p->guard, 1U) ? TITELLUS_OK : tit_guard_status(&p->guard);
+        status = (status == TITELLUS_OK) ? read_moment(p, at, from.start, &from, &at) : status;
+        if (status == TITELLUS_OK && is_full(p, &from)) {
+            *full = from;
+            *has_full = true;
+        }
+        from.start += from.ticks;
+    }
+    return status;
 }
 
 static titellus_status seek(titellus_player *p, uint64_t time) {
     const bool goes_on = !p->is_lost && p->time <= time; /* what has been drawn is of use */
-    moment m = {.at = goes_on ? p->at : p->first, .start = goes_on ? p->time : 0U, .is_last = goes_on && p->is_at_end};
+    const moment from = {
+        .at = goes_on ? p->at : p->first, .start = goes_on ? p->time : 0U, .is_last = goes_on && p->is_at_end};
     const moment first = {.at = p->first, .may_be_full = true, .is_full = true};
-    moments list = {0};
     tit_guard_start(&p->guard, WORK_LEAST + (uint64_t)p->stream.size * WORK_PER_BYTE);
-    titellus_status status = TITELLUS_OK;
+    moment m = from;
     uint64_t next = m.at;
     uint64_t start = m.start;
-    while (status == TITELLUS_OK && !m.is_last) {
-        /* A frame counts little here, but the caller may want to stop. */
-        status = tit_guard_spend(&p->guard, 1U) ? read_moment(p, next, start, &m, &next) : tit_guard_status(&p->guard);
-        if (status == TITELLUS_OK && m.may_be_full) {
-            status = note_moment(p, &list, &m);
-        }
-        if (status != TITELLUS_OK || m.start + m.ticks > time) {
-            break;
-        }
-        start = m.start + m.ticks;
-    }
+    titellus_status status = find_time(p, time, &m, &next, &start);
     const bool is_behind = status == TITELLUS_OK && m.start + m.ticks <= time;
     if (is_behind || (status != TITELLUS_OK && status != TITELLUS_NO_MEMORY && status != TITELLUS_CANCELLED &&
                       status != TITELLUS_TOO_LARGE)) {
@@ -353,20 +388,17 @@ static titellus_status seek(titellus_player *p, uint64_t time) {
         p->is_lost = false;
         tit_stage_clear(&p->stage);
         p->stage.is_partial = true;
-        tit_guard_free(&p->guard, list.items);
         return TITELLUS_OK;
     }
+    moment full = first;
+    bool has_full = !goes_on;
+    status = (status == TITELLUS_OK) ? find_full(p, from, &full, &has_full) : status;
     if (status == TITELLUS_OK) {
-        while (list.count > 0U && !is_full(p, &list.items[list.count - 1U])) {
-            list.count -= 1U;
-        }
-        const moment *full = (list.count > 0U) ? &list.items[list.count - 1U] : goes_on ? NULL : &first;
-        status = (full != NULL) ? go_from(p, full, m.at) : draw_until(p, m.at);
-        if (status == TITELLUS_DAMAGED && full == NULL && p->stage.is_partial) {
+        status = has_full ? go_from(p, &full, m.at) : draw_until(p, m.at);
+        if (status == TITELLUS_DAMAGED && !has_full && p->stage.is_partial) {
             status = go_from(p, &first, m.at);
         }
     }
-    tit_guard_free(&p->guard, list.items);
     return status;
 }
 
