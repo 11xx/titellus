@@ -20,9 +20,14 @@ static uint32_t floor_log2(uint32_t v) {
     return 31U - (uint32_t)__builtin_clz(v);
 }
 
-static uint32_t hash_of(const uint32_t *v) {
-    const uint32_t h = (v[0] * 0x9E3779B1U) ^ (v[1] * 0x85EBCA77U) ^ (v[2] * 0xC2B2AE3DU) ^ (v[3] * 0x27D4EB2FU);
-    return (h ^ h >> 15U) * 0x2545F491U >> (32U - HASH_BITS);
+static const uint32_t mix[PROBE + 1] = {0x9E3779B1U, 0x85EBCA77U, 0xC2B2AE3DU, 0x27D4EB2FU, 0x2545F491U};
+
+/* The hashes of the first PROBE numbers from each place on. */
+static void find_hashes(const uint32_t *v, uint32_t from, uint32_t end, uint16_t *hashes) {
+    for (uint32_t i = from; i < end; ++i) {
+        const uint32_t h = (v[i] * mix[0]) ^ (v[i + 1U] * mix[1]) ^ (v[i + 2U] * mix[2]) ^ (v[i + 3U] * mix[3]);
+        hashes[i] = (uint16_t)((h ^ h >> 15U) * mix[PROBE] >> (32U - HASH_BITS));
+    }
 }
 
 /* What copies are looked for in, and what is known of it so far. */
@@ -30,7 +35,9 @@ typedef struct copy_search {
     const uint32_t *numbers;
     const uint32_t *spent;
     uint32_t count;
+    uint32_t end; /* no copy begins from here on */
     uint32_t *heads; /* one more than the last place of each hash, or 0 */
+    uint16_t *hashes; /* of the numbers from each place on */
 } copy_search;
 
 /* How many numbers from here on are the same as those from an earlier place on; the first PROBE of them are. */
@@ -44,7 +51,7 @@ static inline __attribute__((always_inline)) uint32_t match_length(const copy_se
 
 /* What a copy saves that starts here, from the last place with the same hash, which becomes this one. */
 static inline __attribute__((always_inline)) int32_t find_copy(const copy_search *s, uint32_t at, tit_copy *copy) {
-    uint32_t *head = &s->heads[hash_of(s->numbers + at)];
+    uint32_t *head = &s->heads[s->hashes[at]];
     const uint32_t candidate = *head;
     *head = at + 1U;
     if (candidate == 0U || memcmp(s->numbers + candidate - 1U, s->numbers + at, PROBE * sizeof *s->numbers) != 0) {
@@ -86,6 +93,22 @@ TIT_AVX2 static inline uint32_t skip_cheap_avx2(const uint32_t *spent, uint32_t 
     return skip_cheap(spent, at, end);
 }
 
+TIT_AVX2 static void find_hashes_avx2(const uint32_t *v, uint32_t end, uint16_t *hashes) {
+    uint32_t i = 0;
+    for (; i + 8U <= end; i += 8U) {
+        __m256i h = _mm256_setzero_si256();
+        for (uint32_t k = 0; k < PROBE; ++k) {
+            const __m256i numbers = _mm256_loadu_si256((const __m256i *)(const void *)(v + i + k));
+            h = _mm256_xor_si256(h, _mm256_mullo_epi32(numbers, _mm256_set1_epi32((int32_t)mix[k])));
+        }
+        h = _mm256_xor_si256(h, _mm256_srli_epi32(h, 15));
+        h = _mm256_srli_epi32(_mm256_mullo_epi32(h, _mm256_set1_epi32((int32_t)mix[PROBE])), 32 - HASH_BITS);
+        const __m128i narrow = _mm_packus_epi32(_mm256_castsi256_si128(h), _mm256_extracti128_si256(h, 1));
+        _mm_storeu_si128((__m128i *)(void *)(hashes + i), narrow);
+    }
+    find_hashes(v, i, end, hashes);
+}
+
 #endif
 
 static bool add_copy(tit_copies *copies, const tit_copy *copy) {
@@ -101,7 +124,7 @@ static bool add_copy(tit_copies *copies, const tit_copy *copy) {
 typedef uint32_t (*skipper)(const uint32_t *spent, uint32_t at, uint32_t end);
 
 static inline __attribute__((always_inline)) bool find_copies(const copy_search *s, tit_copies *copies, skipper skip) {
-    const uint32_t end = (s->count > PROBE) ? s->count - PROBE : 0U; /* no copy begins from here on */
+    const uint32_t end = s->end;
     for (uint32_t at = skip(s->spent, 0U, end); at < end; at = skip(s->spent, at, end)) {
         tit_copy copy = {0};
         int32_t saved = find_copy(s, at, &copy);
@@ -126,7 +149,7 @@ static inline __attribute__((always_inline)) bool find_copies(const copy_search 
         at = copy.at + copy.length;
         const uint32_t last = (at < end) ? at : end;
         for (uint32_t i = skip(s->spent, seen + 1U, last); i < last; i = skip(s->spent, i + 1U, last)) {
-            s->heads[hash_of(s->numbers + i)] = i + 1U;
+            s->heads[s->hashes[i]] = i + 1U;
         }
     }
     return true;
@@ -134,18 +157,28 @@ static inline __attribute__((always_inline)) bool find_copies(const copy_search 
 
 #if TIT_X86
 TIT_AVX2 static bool find_copies_avx2(const copy_search *s, tit_copies *copies) {
+    find_hashes_avx2(s->numbers, s->end, s->hashes);
     return find_copies(s, copies, skip_cheap_avx2);
 }
 #endif
 
 static bool find_copies_plainly(const copy_search *s, tit_copies *copies) {
+    find_hashes(s->numbers, 0U, s->end, s->hashes);
     return find_copies(s, copies, skip_cheap);
 }
 
 bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count) {
-    uint32_t *heads = tit_new_zeroed((size_t)1U << HASH_BITS, sizeof *heads);
-    const copy_search s = {.numbers = numbers, .spent = spent, .count = count, .heads = heads};
-    if (heads == NULL) {
+    const copy_search s = {
+        .numbers = numbers,
+        .spent = spent,
+        .count = count,
+        .end = (count > PROBE) ? count - PROBE : 0U,
+        .heads = tit_new_zeroed((size_t)1U << HASH_BITS, sizeof *s.heads),
+        .hashes = tit_new((count + 1U) * sizeof *s.hashes),
+    };
+    if (s.heads == NULL || s.hashes == NULL) {
+        tit_drop(s.heads);
+        tit_drop(s.hashes);
         return false;
     }
 #if TIT_X86
@@ -153,7 +186,8 @@ bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t
 #else
     const bool ok = find_copies_plainly(&s, copies);
 #endif
-    tit_drop(heads);
+    tit_drop(s.heads);
+    tit_drop(s.hashes);
     return ok;
 }
 
