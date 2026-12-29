@@ -74,6 +74,14 @@ A player gives the frames back one by one, tells which rectangle has changed, an
     titellus record -f 60 frames recording.jxl
     titellus play recording.jxl frames
 
+It also takes raw frames from a pipe and gives them to one, so that `ffmpeg` can capture and `mpv` can show them. Ctrl-C ends the recording:
+
+    ffmpeg -loglevel error -f x11grab -framerate 60 -i "$DISPLAY" -f rawvideo -pix_fmt bgr0 - |
+        titellus record -f 60 -v 1920x1080 - screen.jxl
+    titellus play screen.jxl - |
+        mpv --demuxer=rawvideo --demuxer-rawvideo-mp-format=bgr0 --demuxer-rawvideo-w=1920 \
+            --demuxer-rawvideo-h=1080 --demuxer-rawvideo-fps=60 -
+
 ## Give a picture to other programs
 
 Not every program opens JPEG XL yet. `libtitellus-convert`, a small library beside this one, gives a file to them as PNG, for example when it is dragged, copied or uploaded:

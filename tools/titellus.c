@@ -16,6 +16,7 @@ enum {
     USAGE = 2,
     PIXELS_AT_ONCE = 1 << 24, /* about, that a picture is read by */
     LEAST_ROWS = 256,
+    USUAL_RATE = 60, /* ticks a second */
 };
 
 typedef struct buffer {
@@ -32,8 +33,24 @@ typedef struct arguments {
     bool any_colours; /* take them for sRGB whatever the file says */
     const char *const *names; /* of all files, the last of which is to */
     int name_count;
-    uint32_t ticks_per_second;
+    uint32_t ticks_per_second; /* 0 if none were asked for */
+    uint32_t width; /* of raw frames, or 0 */
+    uint32_t height;
+    titellus_layout layout; /* of raw frames */
+    bool is_raw;
+    bool is_timed;
 } arguments;
+
+/* What raw frames are called by the programs on the other side of a pipe. */
+static const struct {
+    const char *name;
+    titellus_layout layout;
+} raw_formats[] = {
+    {"bgr0", TITELLUS_BGRX},
+    {"rgb0", TITELLUS_RGBX},
+    {"bgr24", TITELLUS_BGR},
+    {"rgb24", TITELLUS_RGB},
+};
 
 static int complain(const char *what, const char *why) {
     (void)fprintf(stderr, "titellus: %s: %s\n", what, why);
@@ -46,9 +63,13 @@ static int print_usage(FILE *to) {
                 "       titellus info file.jxl\n"
                 "       titellus record [-s] [-j threads] [-f ticks a second] picture.png... file.jxl\n"
                 "       titellus record [-s] [-j threads] [-f ticks a second] folder file.jxl\n"
+                "       titellus record [-j threads] [-f frames a second] [-p format] -v widthxheight - file.jxl\n"
                 "       titellus play [-s] [-j threads] file.jxl folder\n"
+                "       titellus play [-s] [-t] [-j threads] [-f frames a second] [-p format] file.jxl -\n"
                 "-s takes colours for sRGB, whatever the file says about them\n"
                 "a picture whose name ends in -5.png is recorded for 5 ticks, others for one; 60 are a second\n"
+                "-v and -p say that raw frames come in or go out, as bgr0 (which is usual), rgb0, bgr24 or rgb24\n"
+                "-t plays raw frames when they are due, instead of as fast as they are taken\n"
                 "- in the place of a file is the standard input or output; behind -- all are names of files\n",
                 to);
     return USAGE;
@@ -207,6 +228,10 @@ static recording_job job_of(const arguments *a) {
         .options = a->options,
         .ticks_per_second = a->ticks_per_second,
         .any_colours = a->any_colours,
+        .width = a->width,
+        .height = a->height,
+        .layout = a->layout,
+        .is_timed = a->is_timed,
     };
 }
 
@@ -256,7 +281,7 @@ static int use_jxl(const arguments *a) {
                                   : print_info(&info);
         } else if (strcmp(a->command, "play") == 0) {
             const recording_job job = job_of(a);
-            result = play_pictures(&job, file.data, file.size);
+            result = a->is_raw ? play_raw(&job, file.data, file.size) : play_pictures(&job, file.data, file.size);
         } else {
             result = read_jxl(a, &file, &info);
         }
@@ -277,12 +302,52 @@ static bool parse_number(const char **text, char stop, uint32_t *value) {
     return v <= UINT32_MAX && *end == stop;
 }
 
+static bool parse_format(const char *value, arguments *a) {
+    for (size_t i = 0; i < sizeof raw_formats / sizeof *raw_formats; ++i) {
+        if (strcmp(value, raw_formats[i].name) == 0) {
+            a->layout = raw_formats[i].layout;
+            a->is_raw = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Reads an option that has a value. False if the command does not know it. */
+static bool parse_option(const char *option, const char *value, arguments *a) {
+    const bool is_record = strcmp(a->command, "record") == 0;
+    const bool is_play = strcmp(a->command, "play") == 0;
+    if (option[1] == '\0' || option[2] != '\0') {
+        return false;
+    }
+    switch (option[1]) {
+    case 'j':
+        return parse_number(&value, '\0', &a->options.threads);
+    case 'f':
+        return (is_record || is_play) && parse_number(&value, '\0', &a->ticks_per_second) && a->ticks_per_second > 0U;
+    case 'p':
+        return (is_record || is_play) && parse_format(value, a);
+    case 'r':
+        return strcmp(a->command, "read") == 0 && parse_number(&value, ',', &a->part.left) &&
+               parse_number(&value, ',', &a->part.top) && parse_number(&value, ',', &a->part.width) &&
+               parse_number(&value, '\0', &a->part.height) && a->part.width > 0U && a->part.height > 0U;
+    case 'v':
+        a->is_raw = true;
+        return is_record && parse_number(&value, 'x', &a->width) && parse_number(&value, '\0', &a->height) &&
+               a->width > 0U && a->height > 0U;
+    default:
+        return false;
+    }
+}
+
 static bool parse(int argc, char **argv, arguments *a) {
     if (argc < 2) {
         return false;
     }
     a->command = argv[1];
     const bool is_info = strcmp(a->command, "info") == 0;
+    const bool is_record = strcmp(a->command, "record") == 0;
+    const bool is_play = strcmp(a->command, "play") == 0;
     int i = 2;
     while (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
         const char *option = argv[i++];
@@ -294,35 +359,32 @@ static bool parse(int argc, char **argv, arguments *a) {
         }
         if (strcmp(option, "-s") == 0) {
             a->any_colours = true;
-            continue;
-        }
-        const char *value = (i < argc) ? argv[i++] : "";
-        const bool is_part = strcmp(option, "-r") == 0 && strcmp(a->command, "read") == 0;
-        const bool is_rate = strcmp(option, "-f") == 0 && strcmp(a->command, "record") == 0;
-        const bool ok =
-            is_rate   ? parse_number(&value, '\0', &a->ticks_per_second) && a->ticks_per_second > 0U
-            : is_part ? parse_number(&value, ',', &a->part.left) && parse_number(&value, ',', &a->part.top) &&
-                            parse_number(&value, ',', &a->part.width) && parse_number(&value, '\0', &a->part.height) &&
-                            a->part.width > 0U && a->part.height > 0U
-                      : strcmp(option, "-j") == 0 && parse_number(&value, '\0', &a->options.threads);
-        if (!ok) {
+        } else if (strcmp(option, "-t") == 0 && is_play) {
+            a->is_timed = true;
+        } else if (!parse_option(option, (i < argc) ? argv[i++] : "", a)) {
             return false;
         }
     }
-    const bool is_record = strcmp(a->command, "record") == 0;
     a->names = (const char *const *)argv + i;
     a->name_count = argc - i;
-    if (is_record ? a->name_count < 2 : a->name_count != (is_info ? 1 : 2)) {
+    if ((is_record && !a->is_raw) ? a->name_count < 2 : a->name_count != (is_info ? 1 : 2)) {
         return false;
     }
     a->from = argv[i];
     a->to = is_info ? NULL : argv[argc - 1];
-    return is_info || is_record || strcmp(a->command, "write") == 0 || strcmp(a->command, "read") == 0 ||
-           strcmp(a->command, "play") == 0;
+    a->is_raw = a->is_raw || (is_play && strcmp(a->to, "-") == 0);
+    if ((is_record && a->is_raw && a->width == 0U) ||
+        (is_play && !a->is_raw && (a->is_timed || a->ticks_per_second != 0U))) {
+        return false; /* what only raw frames have, or have to have */
+    }
+    if (is_record && a->ticks_per_second == 0U) {
+        a->ticks_per_second = USUAL_RATE;
+    }
+    return is_info || is_record || is_play || strcmp(a->command, "write") == 0 || strcmp(a->command, "read") == 0;
 }
 
 int main(int argc, char **argv) {
-    arguments a = {.ticks_per_second = 60U};
+    arguments a = {.layout = TITELLUS_BGRX};
     if (argc == 2 && strcmp(argv[1], "--help") == 0) {
         (void)print_usage(stdout);
         return 0;
@@ -332,7 +394,7 @@ int main(int argc, char **argv) {
     }
     if (strcmp(a.command, "record") == 0) {
         const recording_job job = job_of(&a);
-        return record_pictures(&job);
+        return a.is_raw ? record_raw(&job) : record_pictures(&job);
     }
     return (strcmp(a.command, "write") == 0) ? write_jxl(&a) : use_jxl(&a);
 }

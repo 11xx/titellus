@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 TOOL = os.path.abspath(sys.argv[1])  # tests run it in other places
@@ -111,6 +112,46 @@ def check_recording(place):
     expect("other colours can be taken for sRGB",
            run("record", "-s", place / "p3.png", place / "p3.jxl") == (0, "", ""))
     expect("an empty folder is refused", run("record", place / "none", place / "none.jxl")[0] == 1)
+
+
+def check_raw_recording(place):
+    """Raw frames go into a recording through one pipe and come out of another, also at another rate."""
+    size = WIDTH * HEIGHT * 4
+    frames = [bytes((i * (n + 1) // 9 + c) % 251 if c < 3 else 0 for i in range(size // 4) for c in range(4))
+              for n in range(3)]
+    order = [0, 0, 1, 2, 2, 2]
+    raw, file, back = place / "raw.bgr0", place / "raw.jxl", place / "back.bgr0"
+    raw.write_bytes(b"".join(frames[n] for n in order) + b"cut")
+    sizes = ("-v", f"{WIDTH}x{HEIGHT}")
+
+    def play(*args):
+        with open(back, "wb") as end:
+            expect(f"{args} plays", run("play", *args, file, "-", stdout=end)[0] == 0)
+        return back.read_bytes()
+
+    def like(got, want):
+        return len(got) == len(want) and all(got[c::4] == want[c::4] for c in range(3))
+
+    with open(raw, "rb") as start:
+        expect("raw frames are recorded", run("record", "-f", "20", *sizes, "-", file, stdin=start) == (0, "", ""))
+    expect("with their rate", run("info", file)[1] == f"{WIDTH}x{HEIGHT}, recording, 20 ticks in 1 s\n")
+    expect("each is given as often as it was there", like(play(), b"".join(frames[n] for n in order)))
+    expect("twice at twice the rate", like(play("-f", "40"), b"".join(frames[n] * 2 for n in order)))
+    expect("and every second one at half of it", like(play("-f", "10"), b"".join(frames[n] for n in order[::2])))
+    begin = time.monotonic()
+    play("-t")
+    expect("-t takes the time that it shows", 0.25 <= time.monotonic() - begin)
+    expect("without the fourth byte", play("-p", "rgb24")[:3] == frames[0][2::-1])
+    back.write_bytes(b"".join(frames[n] for n in order))
+    expect("a file will do for a pipe", run("record", "-f", "20", "-p", "bgr0", *sizes, back, place / "again.jxl")
+           == (0, "", "") and (place / "again.jxl").read_bytes() == file.read_bytes())
+    raw.write_bytes(b"cut")
+    code, _, said = run("record", *sizes, raw, place / "nothing.jxl")
+    expect("less than a frame is refused", code == 1 and said != "" and not (place / "nothing.jxl").exists())
+    for args in (("record", "-p", "bgr0", raw, file), ("record", "-v", "3x", raw, file), ("play", "-t", file, "x"),
+                 ("record", *sizes, "-p", "yuv", raw, file), ("record", *sizes, raw, raw, file),
+                 ("play", *sizes, file, "-")):
+        expect(f"{args} is a wrong call", run(*args)[0] == 2)
 
 
 def check_colours(place):
@@ -249,6 +290,7 @@ def main():
         place = pathlib.Path(directory)
         check_round_trip(place)
         check_recording(place)
+        check_raw_recording(place)
         check_colours(place)
         check_kept(place)
         check_streams(place)

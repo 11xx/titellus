@@ -1,9 +1,13 @@
+#define _XOPEN_SOURCE 700
+
 #include "recording.h"
 
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <dirent.h>
 #include <sys/stat.h>
@@ -14,6 +18,7 @@
 enum {
     PATH_ROOM = 4096,
     ROWS_AT_ONCE = 64,
+    NANOSECONDS = 1000000000, /* in one second */
 };
 
 static int complain(const char *what, const char *why) {
@@ -265,6 +270,139 @@ int play_pictures(const recording_job *job, const uint8_t *file, size_t size) {
             const char *error =
                 (length < 0 || length >= PATH_ROOM) ? "is too long a name" : save_png(path, &rows, ROWS_AT_ONCE);
             result = (error != NULL) ? complain(job->to, error) : 0;
+        }
+    }
+    free(pixels);
+    titellus_player_close(player);
+    return result;
+}
+
+static size_t bytes_of(titellus_layout layout) {
+    return (layout == TITELLUS_RGB || layout == TITELLUS_BGR) ? 3U : 4U;
+}
+
+/* Memory for a raw frame, whose rows have this many bytes. Null when it is too large. */
+static uint8_t *new_frame(uint32_t width, uint32_t height, titellus_layout layout, size_t *stride) {
+    *stride = (size_t)width * bytes_of(layout);
+    return (height <= SIZE_MAX / *stride) ? malloc(*stride * height) : NULL;
+}
+
+/* Records frames until there are no more. Returns null, or what went wrong. */
+static const char *add_raw_frames(titellus_recorder *recorder, FILE *in, uint8_t *pixels, size_t stride, size_t size) {
+    size_t got = fread(pixels, 1, size, in);
+    titellus_status status = TITELLUS_OK;
+    bool has_any = false;
+    while (status == TITELLUS_OK && got == size) {
+        status = titellus_recorder_add(recorder, pixels, stride, 1U);
+        got = (status == TITELLUS_OK) ? fread(pixels, 1, size, in) : 0U;
+        has_any = true;
+    }
+    if (status == TITELLUS_OK && !has_any) {
+        return "holds less than one frame of this size";
+    }
+    status = (status == TITELLUS_OK) ? titellus_recorder_finish(recorder) : status;
+    return (status != TITELLUS_OK) ? titellus_status_text(status) : NULL;
+}
+
+int record_raw(const recording_job *job) {
+    size_t stride = 0;
+    uint8_t *pixels = new_frame(job->width, job->height, job->layout, &stride);
+    if (pixels == NULL) {
+        return complain(job->from[0], "has frames that are too large");
+    }
+    const bool is_input = strcmp(job->from[0], "-") == 0;
+    FILE *in = is_input ? stdin : fopen(job->from[0], "rb");
+    out_file out;
+    if (in == NULL || !open_out(job->to, &out)) {
+        const int result = complain((in == NULL) ? job->from[0] : job->to, strerror(errno));
+        free(pixels);
+        if (in != NULL) {
+            (void)fclose(in);
+        }
+        return result;
+    }
+    if (is_input) {
+        /* Ctrl-C reaches both ends of a pipe. The other end stops at it, and what has come by then is kept. */
+        (void)signal(SIGINT, SIG_IGN);
+    }
+    const titellus_recording recording = {
+        .width = job->width,
+        .height = job->height,
+        .layout = job->layout,
+        .ticks_per_second = job->ticks_per_second,
+    };
+    const titellus_sink sink = {.write = put, .context = out.stream};
+    titellus_recorder *recorder = NULL;
+    const titellus_status status = titellus_recorder_open(&recording, &job->options, &sink, &recorder);
+    const char *error = (status != TITELLUS_OK) ? titellus_status_text(status)
+                                                : add_raw_frames(recorder, in, pixels, stride, stride * job->height);
+    titellus_recorder_close(recorder);
+    int result = (error != NULL) ? complain(job->from[0], error) : 0;
+    if (!close_out(&out, result == 0) && result == 0) {
+        result = complain(job->to, "cannot be written");
+    }
+    if (fclose(in) != 0 && result == 0) {
+        result = complain(job->from[0], "cannot be read");
+    }
+    free(pixels);
+    return result;
+}
+
+/* Sleeps until a frame is due. */
+static void wait_for(const struct timespec *start, uint64_t frame, const titellus_recording_info *rate) {
+    const uint64_t second = frame * rate->seconds / rate->ticks;
+    const uint64_t rest = frame * rate->seconds % rate->ticks * NANOSECONDS / rate->ticks;
+    struct timespec due = {.tv_sec = start->tv_sec + (time_t)second, .tv_nsec = start->tv_nsec + (long)rest};
+    if (due.tv_nsec >= NANOSECONDS) {
+        due.tv_sec += 1;
+        due.tv_nsec -= NANOSECONDS;
+    }
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &due, NULL) == EINTR) {
+    }
+}
+
+int play_raw(const recording_job *job, const uint8_t *file, size_t size) {
+    titellus_player *player = NULL;
+    titellus_status status = titellus_player_open(file, size, &job->options, job->layout, &player);
+    if (status != TITELLUS_OK) {
+        return complain(job->from[0], titellus_status_text(status));
+    }
+    const titellus_recording_info info = titellus_player_info(player);
+    titellus_recording_info rate = info; /* of the frames that are given */
+    if (job->ticks_per_second != 0U) {
+        rate.ticks = job->ticks_per_second;
+        rate.seconds = 1U;
+    }
+    size_t stride = 0;
+    uint8_t *pixels = new_frame(info.width, info.height, job->layout, &stride);
+    out_file out;
+    int result = 0;
+    if (pixels == NULL) {
+        result = complain(job->from[0], "is too large");
+    } else if (info.has_other_colours && !job->any_colours) {
+        result = complain(job->from[0], "names other colours than sRGB, or carries a profile; -s takes them for sRGB");
+    } else if (!open_out(job->to, &out)) {
+        result = complain(job->to, "cannot be written");
+    } else {
+        struct timespec start;
+        (void)clock_gettime(CLOCK_MONOTONIC, &start);
+        titellus_shown shown = {.is_end = false};
+        bool is_taken = true;
+        for (uint64_t given = 0; is_taken && status == TITELLUS_OK && !shown.is_end;) {
+            status = titellus_player_next(player, pixels, stride, &shown);
+            const uint64_t end = shown.start + shown.ticks;
+            while (is_taken && status == TITELLUS_OK && !shown.is_end &&
+                   (double)given * rate.seconds * info.ticks < (double)end * info.seconds * rate.ticks) {
+                if (job->is_timed) {
+                    wait_for(&start, given, &rate);
+                }
+                is_taken = put(out.stream, pixels, stride * info.height) && fflush(out.stream) == 0;
+                given += 1U;
+            }
+        }
+        result = (status != TITELLUS_OK) ? complain(job->from[0], titellus_status_text(status)) : 0;
+        if (!close_out(&out, result == 0 && is_taken) && result == 0) {
+            result = complain(job->to, "cannot be written");
         }
     }
     free(pixels);
