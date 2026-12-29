@@ -52,7 +52,7 @@ Pages are saved while they are still coming in, so even one 200,000 pixels tall 
 
 Five seconds of a 1080p screen at 60 frames a second. titellus keeps every pixel. H.264 (crf 23) and AV1 (crf 30) don't, and for text and windows their files are still bigger most of the time.
 
-Don't record films or camera footage with it. Five seconds take 133 MB, and lossless H.264 isn't much better at 122 MB. Use a normal video codec for those.
+But don't record films or camera footage with it. Five seconds take 133 MB, and lossless H.264 isn't much better at 122 MB. Use a normal video codec for those.
 
 ## Install
 
