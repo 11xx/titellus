@@ -31,6 +31,7 @@ enum {
     DEFAULT_SECONDS = 10, /* between full frames */
     MOVE_AREA = 1 << 14, /* pixels that have changed, from which on it is worth looking for moves */
     SMALL_PIXELS = 1 << 16, /* below which one thread is as fast as many */
+    SMALL_GAPS = 1 << 18, /* the same for what is written of a picture that is put together from moves */
     TRIED_PIXELS = 1 << 14, /* up to which every way to write a picture is tried */
     PIXEL_BYTES = 4,
     MOST_SUMS = 10000, /* on top of each other: each may be off by 2^-24 in readers that keep fractions */
@@ -207,8 +208,10 @@ static titellus_status code_frame(titellus_recorder *r, const uint32_t *pixels, 
         .layout = r->layout,
     };
     const uint64_t area = (uint64_t)part.width * part.height;
+    const bool is_moved = how->moves != NULL && !how->showing.is_placed;
+    const uint64_t open = is_moved ? tit_move_gaps(r->finder)->area : area; /* the rest is flat */
     titellus_options options = r->options;
-    options.threads = (area < SMALL_PIXELS) ? 1U : options.threads;
+    options.threads = (area < SMALL_PIXELS || (is_moved && open < SMALL_GAPS)) ? 1U : options.threads;
     uint8_t *file = NULL;
     size_t size = 0;
     titellus_status status = write_still(r, &picture, &options, map_cost, &file, &size);
