@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "record_boxes.h"
 #include "titellus.h"
 
 /*
@@ -44,7 +45,7 @@ void tit_move_finder_forget(tit_move_finder *finder);
 void tit_move_finder_advance(tit_move_finder *finder);
 
 /* Replaces moves. False when memory runs out. */
-bool tit_find_moves(tit_move_finder *finder, const uint32_t *now, const uint32_t *before, tit_moves *moves);
+bool tit_find_moves(tit_move_finder *finder, const tit_screen *now, const tit_screen *before, tit_moves *moves);
 
 /* The pixels that no move covers, about, and stretches of rows that hold them all. */
 enum {

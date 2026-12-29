@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "cpu.h"
 #include "memory.h"
 
 enum {
@@ -17,6 +18,7 @@ enum {
     PROBE_TABLE = 1 << 13, /* a power of two */
     LEAST_FOUND = 12, /* windows that have to have moved alike */
     LEAST_OPEN = 128, /* parts of rows, from which on they are looked for in all directions */
+    OPEN_SHARE = 8, /* that they make up at least of all that have changed: less is most likely new */
     REACH = 256, /* pixels around the change in which they are looked for */
     TABLE_FILL = 2, /* places for each entry, at least */
 };
@@ -62,6 +64,9 @@ struct tit_move_finder {
     uint32_t *votes; /* for each shift along columns */
     probe *probes;
     probe *directions;
+    uint64_t *anchors; /* for each strip of a row, a bit for each pixel */
+    uint32_t *open; /* for each row, how many strips nothing explains */
+    bool has_avx2;
     const uint32_t *now_pixels;
     const uint32_t *before_pixels;
     tit_gaps gaps; /* items count pixels from the left and rows from the top */
@@ -120,8 +125,11 @@ tit_move_finder *tit_move_finder_open(uint32_t width, uint32_t height) {
     f->votes = tit_new(2U * (size_t)height * sizeof *f->votes);
     f->probes = tit_new(PROBE_TABLE * sizeof *f->probes);
     f->directions = tit_new(PROBE_TABLE * sizeof *f->directions);
-    if (f->probes == NULL || f->directions == NULL || f->now == NULL || f->before == NULL || f->covered == NULL ||
-        f->active == NULL || f->table == NULL || f->votes == NULL) {
+    f->anchors = tit_new(f->strips * sizeof *f->anchors);
+    f->open = tit_new(height * sizeof *f->open);
+    f->has_avx2 = tit_cpu_has_avx2();
+    if (f->anchors == NULL || f->open == NULL || f->probes == NULL || f->directions == NULL || f->now == NULL ||
+        f->before == NULL || f->covered == NULL || f->active == NULL || f->table == NULL || f->votes == NULL) {
         tit_move_finder_close(f);
         return NULL;
     }
@@ -138,6 +146,8 @@ void tit_move_finder_close(tit_move_finder *f) {
         tit_drop(f->votes);
         tit_drop(f->probes);
         tit_drop(f->directions);
+        tit_drop(f->anchors);
+        tit_drop(f->open);
         tit_drop(f);
     }
 }
@@ -153,13 +163,18 @@ void tit_move_finder_advance(tit_move_finder *f) {
 }
 
 /* Returns how many strips differ from what is at the same place. */
-static uint64_t hash_pictures(tit_move_finder *f, const uint32_t *now, const uint32_t *before) {
+static uint64_t hash_pictures(tit_move_finder *f, const tit_screen *now, const tit_screen *before) {
     uint64_t changed = 0;
     for (uint32_t y = 0; y < f->height; ++y) {
+        const uint32_t block = y / TIT_BLOCK_ROWS;
         uint64_t *now_row = f->now + (size_t)y * f->strips;
         uint64_t *before_row = f->before + (size_t)y * f->strips;
-        const uint32_t *now_pixels = now + (size_t)y * f->width;
-        const uint32_t *before_pixels = before + (size_t)y * f->width;
+        const uint32_t *now_pixels = now->pixels + (size_t)y * f->width;
+        const uint32_t *before_pixels = before->pixels + (size_t)y * f->width;
+        if (f->knows_before && now->stamps[block] == before->stamps[block]) {
+            memcpy(now_row, before_row, f->strips * sizeof *now_row);
+            continue;
+        }
         for (uint32_t s = 0; s < f->strips; ++s) {
             const uint32_t width = strip_width(f, s);
             const uint32_t *n = now_pixels + (size_t)s * TIT_STRIP;
@@ -171,6 +186,7 @@ static uint64_t hash_pictures(tit_move_finder *f, const uint32_t *now, const uin
                 now_row[s] = before_row[s];
             } else {
                 now_row[s] = hash_pixels(n, width);
+                now_row[s] += (now_row[s] == before_row[s]) ? 1U : 0U; /* what differs never looks the same */
                 changed += 1U;
             }
         }
@@ -268,92 +284,157 @@ static probe *find_probe(probe *table, uint64_t key) {
     return &table[at];
 }
 
-#define WINDOW_FACTOR UINT64_C(0xD6E8FEB86659FD93)
-
+/* A window's pixels, of which there are few that differ at every place where one is looked for. */
 static uint64_t hash_window(const uint32_t *pixels) {
     uint64_t h = 0;
     for (uint32_t i = 0; i < WINDOW; ++i) {
-        h = h * WINDOW_FACTOR + pixels[i];
+        h = (h ^ pixels[i]) * UINT64_C(0xD6E8FEB86659FD93);
+        h ^= h >> 32U;
     }
     return h | UINT64_C(1) << 63U;
 }
 
-/* Takes windows out of the strips that nothing explains yet, spread over all of them. Gives the box around these. */
-static uint32_t take_probes(tit_move_finder *f, const tit_shift *shifts, uint32_t count, titellus_rectangle *box) {
+/*
+ * Windows are only looked for where their first two pixels say so, which is so for one in eight of those that differ.
+ * The bits of the result are pixels of a row, of which there have to be 65.
+ */
+static inline __attribute__((always_inline)) uint64_t find_anchors(const uint32_t *pixels) {
+    enum { ANCHOR_BITS = 7, PIXELS = 64 };
+    uint8_t is_anchor[PIXELS];
+    uint64_t bits = 0;
+    for (uint32_t i = 0; i < PIXELS; ++i) {
+        const uint32_t both = pixels[i] ^ pixels[i + 1U];
+        const uint32_t mixed = both ^ both >> 9U ^ both >> 18U ^ pixels[i] >> 3U;
+        is_anchor[i] = (uint8_t)((uint32_t)(both != 0U) & (uint32_t)((mixed & ANCHOR_BITS) == 0U));
+    }
+    for (uint32_t i = 0; i < PIXELS; i += 8U) {
+        uint64_t eight;
+        memcpy(&eight, is_anchor + i, sizeof eight);
+        bits |= (eight * UINT64_C(0x0102040810204080) >> 56U) << i;
+    }
+    return bits;
+}
+
+/* Those places of a row between two others from which a window starts, in words of 64. */
+static inline __attribute__((always_inline)) void anchor_row(const uint32_t *row, uint32_t count, uint64_t *anchors) {
+    for (uint32_t i = 0; i < count; ++i) {
+        anchors[i] = find_anchors(row + (size_t)i * TIT_STRIP);
+    }
+}
+
+#if TIT_X86
+TIT_AVX2 static void anchor_row_avx2(const uint32_t *row, uint32_t count, uint64_t *anchors) {
+    anchor_row(row, count, anchors);
+}
+#endif
+
+static bool has_changes(const uint32_t *window) {
+    uint32_t changes = 0;
+    for (uint32_t i = 1; i < WINDOW; ++i) {
+        changes += (window[i] != window[i - 1U]) ? 1U : 0U;
+    }
+    return changes >= LEAST_CHANGES;
+}
+
+/* Lists the anchors of a row that windows can start from. */
+static void list_anchors(tit_move_finder *f, const uint32_t *row) {
+    const uint32_t count = (f->width - WINDOW) / TIT_STRIP; /* the last pixels of a row do not matter much */
+#if TIT_X86
+    if (f->has_avx2) {
+        anchor_row_avx2(row, count, f->anchors);
+        return;
+    }
+#endif
+    anchor_row(row, count, f->anchors);
+}
+
+/*
+ * Takes windows out of the strips that nothing explains yet, spread over all of them. Gives the box around these. None
+ * if there are fewer than least such strips.
+ */
+static uint32_t take_probes(tit_move_finder *f, const tit_shift *shifts, uint32_t count, uint64_t least,
+                            titellus_rectangle *box) {
     uint32_t open = 0;
     uint32_t right = 0;
     uint32_t bottom = 0;
     *box = (titellus_rectangle){.left = f->strips, .top = f->height};
-    for (uint32_t round = 0; round < 2U; ++round) {
-        const uint32_t step = open / MOST_PROBES + 1U;
-        uint32_t seen = 0;
-        for (uint32_t y = 0; y < f->height; ++y) {
-            for (uint32_t s = 0; s < f->strips; ++s) {
-                if (!is_open(f, y, s, shifts, count)) {
-                    continue;
-                }
-                if (round == 0U) {
-                    open += 1U;
-                    box->left = (s < box->left) ? s : box->left;
-                    box->top = (y < box->top) ? y : box->top;
-                    right = (s + 1U > right) ? s + 1U : right;
-                    bottom = y + 1U;
-                } else if (seen++ % step == 0U && strip_width(f, s) == TIT_STRIP) {
-                    const uint32_t x = s * TIT_STRIP + seen / step * WINDOW % (TIT_STRIP - WINDOW);
-                    const uint32_t *window = f->now_pixels + (size_t)y * f->width + x;
-                    uint32_t changes = 0;
-                    for (uint32_t i = 1; i < WINDOW; ++i) {
-                        changes += (window[i] != window[i - 1U]) ? 1U : 0U;
-                    }
-                    if (changes >= LEAST_CHANGES) {
-                        const uint64_t key = hash_window(window);
-                        *find_probe(f->probes, key) = (probe){.key = key, .x = x, .y = y};
-                    }
-                }
+    for (uint32_t y = 0; y < f->height; ++y) {
+        f->open[y] = 0;
+        for (uint32_t s = 0; s < f->strips; ++s) {
+            if (is_open(f, y, s, shifts, count)) {
+                f->open[y] += 1U;
+                box->left = (s < box->left) ? s : box->left;
+                box->top = (y < box->top) ? y : box->top;
+                right = (s + 1U > right) ? s + 1U : right;
+                bottom = y + 1U;
             }
         }
-        if (open < LEAST_OPEN) {
-            return 0U;
-        }
+        open += f->open[y];
+    }
+    if (open < LEAST_OPEN || open < least) {
+        return 0U;
     }
     box->width = right - box->left;
     box->height = bottom - box->top;
-    return open;
+    uint32_t taken = 0;
+    uint32_t seen = 0; /* open strips in the rows so far, which may have taken their share of the windows */
+    const uint32_t whole_strips = (f->width - WINDOW) / TIT_STRIP;
+    for (uint32_t y = box->top; y < bottom; ++y) {
+        if (f->open[y] == 0U) {
+            continue;
+        }
+        seen += f->open[y];
+        const uint32_t most = (uint32_t)((uint64_t)seen * MOST_PROBES / open);
+        const uint32_t *row = f->now_pixels + (size_t)y * f->width;
+        if (taken >= most) {
+            continue;
+        }
+        list_anchors(f, row);
+        for (uint32_t s = box->left; s < right && s < whole_strips && taken < most; ++s) {
+            if (f->anchors[s] == 0U || !is_open(f, y, s, shifts, count)) {
+                continue;
+            }
+            const uint32_t x = s * TIT_STRIP + (uint32_t)__builtin_ctzll(f->anchors[s]);
+            if (has_changes(row + x)) {
+                const uint64_t key = hash_window(row + x);
+                probe *p = find_probe(f->probes, key);
+                taken += (p->key == 0U) ? 1U : 0U;
+                *p = (probe){.key = key, .x = x, .y = y};
+            }
+        }
+    }
+    return taken;
 }
 
-/* Looks for the windows at every place around the change, and counts by how much they have moved. */
-static bool find_direction(tit_move_finder *f, tit_shift *shifts, uint32_t count) {
+/*
+ * Looks for the windows at every place around the change, and counts by how much they have moved. None if fewer strips
+ * than least are open.
+ */
+static bool find_direction(tit_move_finder *f, tit_shift *shifts, uint32_t count, uint64_t least) {
     titellus_rectangle box;
-    memset(f->probes, 0, PROBE_TABLE * sizeof *f->probes);
-    memset(f->directions, 0, PROBE_TABLE * sizeof *f->directions);
-    if (take_probes(f, shifts, count, &box) == 0U || f->width < WINDOW) {
+    if (f->width < TIT_STRIP + WINDOW) {
         return false;
     }
-    const uint32_t left = (box.left * TIT_STRIP > REACH) ? box.left * TIT_STRIP - REACH : 0U;
+    memset(f->probes, 0, PROBE_TABLE * sizeof *f->probes);
+    memset(f->directions, 0, PROBE_TABLE * sizeof *f->directions);
+    if (take_probes(f, shifts, count, least, &box) < LEAST_FOUND) {
+        return false;
+    }
+    const uint32_t reach = REACH / TIT_STRIP;
+    const uint32_t whole_strips = (f->width - WINDOW) / TIT_STRIP;
+    const uint32_t left = (box.left > reach) ? box.left - reach : 0U;
     const uint32_t top = (box.top > REACH) ? box.top - REACH : 0U;
-    const uint32_t right = (box.left + box.width) * TIT_STRIP + REACH;
-    const uint32_t end = ((right < f->width) ? right : f->width) - WINDOW;
+    const uint32_t right = (box.left + box.width + reach < whole_strips) ? box.left + box.width + reach : whole_strips;
     const uint32_t bottom = (f->height - box.top - box.height > REACH) ? box.top + box.height + REACH : f->height;
-    uint64_t oldest = 1; /* what the first pixel of a window counts in the hash of the next one */
-    for (uint32_t i = 0; i < WINDOW; ++i) {
-        oldest *= WINDOW_FACTOR;
-    }
-    uint64_t filter[64] = {0};
-    for (uint32_t i = 0; i < PROBE_TABLE; ++i) {
-        const uint64_t bits = f->probes[i].key >> 20U;
-        filter[bits % 64U] |= (f->probes[i].key != 0U) ? UINT64_C(1) << (bits / 64U % 64U) : 0U;
-    }
     uint32_t used = 0;
     probe best = {.count = 0};
     for (uint32_t y = top; y < bottom; ++y) {
         const uint32_t *row = f->before_pixels + (size_t)y * f->width;
-        uint64_t h = 0;
-        for (uint32_t i = 0; i < WINDOW; ++i) {
-            h = h * WINDOW_FACTOR + row[left + i];
-        }
-        for (uint32_t x = left; x <= end; ++x) {
-            if ((filter[(h >> 20U) % 64U] >> ((h >> 26U) % 64U) & 1U) != 0U) {
-                const probe *p = find_probe(f->probes, h | UINT64_C(1) << 63U);
+        list_anchors(f, row);
+        for (uint32_t s = left; s < right; ++s) {
+            for (uint64_t bits = f->anchors[s]; bits != 0U; bits &= bits - 1U) {
+                const uint32_t x = s * TIT_STRIP + (uint32_t)__builtin_ctzll(bits);
+                const probe *p = find_probe(f->probes, hash_window(row + x));
                 if (p->key != 0U && used < PROBE_TABLE / 2U) {
                     const uint64_t key = (uint64_t)(p->x + f->width - x) << 32U | (p->y + f->height - y);
                     probe *d = find_probe(f->directions, key);
@@ -363,7 +444,6 @@ static bool find_direction(tit_move_finder *f, tit_shift *shifts, uint32_t count
                     best = (d->count > best.count) ? *d : best;
                 }
             }
-            h = (x < end) ? h * WINDOW_FACTOR + row[x + WINDOW] - row[x] * oldest : h;
         }
     }
     shifts[count] = (tit_shift){(int32_t)(best.x - f->width), (int32_t)(best.y - f->height)};
@@ -397,10 +477,11 @@ static bool settle(const tit_move_finder *f, const growing *g, tit_move *out) {
     uint32_t right = f->width - ((end > from_end) ? end : from_end);
     left = (left < TIT_STRIP) ? left : TIT_STRIP;
     right = (right < TIT_STRIP) ? right : TIT_STRIP;
+    const bool is_shifted = g->shift.x != 0 || g->shift.y != 0; /* others were compared when they were hashed */
     for (uint32_t y = g->move.y; y < g->move.y + g->move.height; ++y) {
         const uint32_t *n = f->now_pixels + (size_t)y * f->width;
         const uint32_t *b = f->before_pixels + (size_t)((int64_t)y - g->shift.y) * f->width;
-        if (memcmp(n + x, b + from_x, (end - x) * sizeof *n) != 0) {
+        if (is_shifted && memcmp(n + x, b + from_x, (end - x) * sizeof *n) != 0) {
             return false;
         }
         left = alike_from_right(n + x, b + from_x, left);
@@ -514,20 +595,21 @@ static bool grow_row(grower *w, uint32_t y, const tit_shift *shifts, uint32_t co
     return true;
 }
 
-bool tit_find_moves(tit_move_finder *f, const uint32_t *now, const uint32_t *before, tit_moves *moves) {
+bool tit_find_moves(tit_move_finder *f, const tit_screen *now, const tit_screen *before, tit_moves *moves) {
     moves->count = 0;
     moves->shifted = 0;
     f->gaps = (tit_gaps){.count = 0};
-    f->now_pixels = now;
-    f->before_pixels = before;
+    f->now_pixels = now->pixels;
+    f->before_pixels = before->pixels;
     tit_shift shifts[2 + MOST_SHIFTS] = {{0}};
     uint32_t count = 1;
-    if (hash_pictures(f, now, before) >= LEAST_VOTES) {
+    const uint64_t changed = hash_pictures(f, now, before);
+    if (changed >= LEAST_VOTES) {
         fill_table(f);
         while (count <= MOST_SHIFTS && find_shift(f, shifts, count)) {
             count += 1U;
         }
-        count += find_direction(f, shifts, count) ? 1U : 0U;
+        count += find_direction(f, shifts, count, changed / OPEN_SHARE) ? 1U : 0U;
     }
     grower w = {.finder = f, .moves = moves};
     for (uint32_t y = 0; y < f->height; ++y) {
