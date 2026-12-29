@@ -4,7 +4,9 @@
 #include "memory.h"
 
 enum {
-    USUAL_MARKS = 40, /* in a row of dense text; memory for them that is not touched costs nothing */
+    AHEAD = 6, /* rows; pixels are looked at in too few places for the processor to load them by itself in time */
+    LINE = 64, /* bytes that are loaded together */
+    USUAL_MARKS = 12, /* in a row of dense text */
 };
 
 typedef struct region_span {
@@ -21,6 +23,8 @@ typedef struct row_changes {
 } row_changes;
 
 typedef struct row_reader {
+    const uint8_t *ahead; /* a row some way below, or this one near the end of the picture */
+    size_t ahead_bytes; /* that belong to a word of the maps there */
     tit_band *band;
     const tit_view *view;
     const uint64_t *like_left;
@@ -43,8 +47,8 @@ typedef struct row_reader {
 /* How many pixels up to 64 before or behind this one are like it. */
 static uint32_t run_before(const uint64_t *like_left, uint32_t x) {
     const uint32_t bit = x % 64U;
-    uint64_t links =
-        like_left[x / 64U] << (63U - bit); /* those of this pixel and the ones before it, this one's on top */
+    /* Those of this pixel and the ones before it, this one's on top. */
+    uint64_t links = like_left[x / 64U] << (63U - bit);
     if (bit < 63U && x >= 64U) {
         links |= like_left[x / 64U - 1U] >> (bit + 1U);
     }
@@ -184,6 +188,9 @@ static inline __attribute__((always_inline)) uint32_t find_changes(const row_rea
         const uint64_t like_left = r->like_left[i];
         if ((ground & like_left & (was_ground | ~UINT64_C(1))) == ~UINT64_C(0)) {
             continue;
+        }
+        for (size_t k = 0; k < r->ahead_bytes; k += LINE) { /* what is needed in a few rows, most likely */
+            __builtin_prefetch(r->ahead + i * r->ahead_bytes + k);
         }
         const uint64_t before = ground << 1U | was_ground;
         const uint32_t first = (uint32_t)i * 64U;
@@ -337,6 +344,7 @@ bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, c
         .grid = grid,
         .spans = spans,
         .words = maps->words,
+        .ahead_bytes = 64U * (size_t)view->bytes,
         .changes = {.starts = changes, .ends = changes + half, .colours = changes + 2U * half},
     };
     bool ok = band->step_ends != NULL && band->mark_ends != NULL && spans != NULL && changes != NULL;
@@ -349,6 +357,7 @@ bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, c
         const uint32_t marks_above = (row > 0U) ? tit_band_marks(band, row - 1U) : 0U;
         r.row_marks = r.marks;
         r.y = band->first + row;
+        r.ahead = view->pixels + ((view->height - r.y > AHEAD) ? r.y + AHEAD : r.y) * view->stride;
         r.like_left = maps->like_left + r.y * maps->words;
         r.ground = maps->ground + r.y * maps->words;
         r.colour = (row > 0U) ? band->steps[tit_band_steps(band, row - 1U)].colour : 0U;
