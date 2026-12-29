@@ -72,6 +72,7 @@ struct tit_heap {
     reservation *reservations; /* the one in use first */
     size_t left; /* bytes that may still be taken from the system */
     bool is_limited;
+    uint32_t threads;
     tit_heap_worker workers[];
 };
 
@@ -199,7 +200,11 @@ static uint8_t *take_part(tit_heap *heap, size_t size) {
             memory = reserve(heap, PAGE);
             touch(memory, PAGE);
         }
-        if (memory != NULL && PAGE - size > (size_t)(heap->end - heap->at)) {
+        if (memory != NULL && memory == heap->end) { /* right behind the one in use, so nothing of that is lost */
+            memory = heap->at;
+            heap->at += size;
+            heap->end += PAGE;
+        } else if (memory != NULL && PAGE - size > (size_t)(heap->end - heap->at)) {
             heap->at = memory + size;
             heap->end = memory + PAGE;
         }
@@ -223,6 +228,7 @@ tit_heap *tit_heap_open(uint32_t threads, size_t most) {
     tit_heap *heap = calloc(1, sizeof *heap + threads * sizeof heap->workers[0]);
     if (heap != NULL) {
         pthread_mutex_init(&heap->lock, NULL);
+        heap->threads = threads;
         heap->left = most;
         heap->is_limited = most != TIT_HEAP_UNLIMITED;
         for (uint32_t i = 0; i < threads; ++i) {
@@ -241,7 +247,7 @@ static block *block_of(void *memory) {
 }
 
 /* A block that is free, or a new one, which is_new tells. */
-static void *take(tit_heap_worker *w, size_t size, bool *is_new) {
+static void *take(tit_heap_worker *w, size_t size, bool touches, bool *is_new) {
     const uint32_t size_class = class_of(&size);
     block *b = w->free_blocks[size_class];
     *is_new = b == NULL;
@@ -250,11 +256,12 @@ static void *take(tit_heap_worker *w, size_t size, bool *is_new) {
         return memory_of(b);
     }
     const size_t whole = size + UNIT;
-    if (whole > PAGE) {
+    /* Other threads need not wait while a page that is still untouched is cleared, so it is not one that they share. */
+    if (whole > PAGE || (whole > PART && !touches && w->heap->threads > 1U)) {
         pthread_mutex_lock(&w->heap->lock);
         uint8_t *pages = reserve(w->heap, whole);
         pthread_mutex_unlock(&w->heap->lock);
-        touch(pages, whole);
+        touch(pages, touches ? whole : UNIT);
         b = (block *)(void *)pages;
     } else if (whole > PART) {
         b = (block *)(void *)take_part(w->heap, (whole + STEP - 1U) & ~((size_t)STEP - 1U));
@@ -301,7 +308,7 @@ static void *take_plain(tit_heap *heap, size_t size, bool zeroed) {
     return memory_of(b);
 }
 
-void *tit_new(size_t size) {
+static void *new_plain(size_t size, bool touches) {
     if (is_too_large(size) || (own_heap != NULL && tit_heap_is_stopped(own_heap->heap))) {
         return NULL;
     }
@@ -309,8 +316,16 @@ void *tit_new(size_t size) {
         return take_plain((own_heap != NULL) ? own_heap->heap : NULL, size, false);
     }
     bool is_new = false;
-    void *memory = take(own_heap, size, &is_new);
+    void *memory = take(own_heap, size, touches, &is_new);
     return (memory == NULL && own_heap->heap->is_limited) ? take_plain(NULL, size, false) : memory;
+}
+
+void *tit_new(size_t size) {
+    return new_plain(size, true);
+}
+
+void *tit_new_untouched(size_t size) {
+    return new_plain(size, false);
 }
 
 void *tit_new_zeroed(size_t count, size_t size) {
@@ -324,7 +339,7 @@ void *tit_new_zeroed(size_t count, size_t size) {
         return take_plain((own_heap != NULL) ? own_heap->heap : NULL, count * size, true);
     }
     bool is_new = false;
-    void *memory = take(own_heap, count * size, &is_new);
+    void *memory = take(own_heap, count * size, true, &is_new);
     if (memory == NULL && own_heap->heap->is_limited) {
         return take_plain(NULL, count * size, true);
     }

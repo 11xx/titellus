@@ -49,6 +49,9 @@ bool tit_ask_caller(bool (*cancelled)(void *context), void *context);
 
 /* As malloc, calloc, realloc and free, for memory that comes from here and that any thread may give back. */
 void *tit_new(size_t size);
+
+/* As tit_new, for large memory that several threads fill: each has the system clear what it is the first to touch. */
+void *tit_new_untouched(size_t size);
 void *tit_new_zeroed(size_t count, size_t size);
 void *tit_resize(void *memory, size_t size);
 void tit_drop(void *memory);

@@ -40,10 +40,18 @@ static label label_of(const void *memory) {
     return l;
 }
 
+typedef enum loan {
+    LOAN_PLAIN,
+    LOAN_ZEROED,
+    LOAN_BRIEF,
+    LOAN_UNTOUCHED,
+} loan;
+
 /* Large pieces that calloc clears cost nothing until they are touched. */
-static void *lend(tit_guard *guard, size_t count, size_t size, bool zero, bool is_brief) {
+static void *lend(tit_guard *guard, size_t count, size_t size, loan kind) {
     const size_t extra = sizeof(label) + ALIGNMENT;
-    const bool from_heap = is_brief || guard->is_brief;
+    const bool zero = kind == LOAN_ZEROED;
+    const bool from_heap = kind == LOAN_BRIEF || guard->is_brief;
     if (count > (SIZE_MAX / 2U - extra) / size) {
         tit_guard_fail(guard, TITELLUS_TOO_LARGE);
         return NULL;
@@ -57,7 +65,7 @@ static void *lend(tit_guard *guard, size_t count, size_t size, bool zero, bool i
     }
     unsigned char *raw = NULL;
     if (from_heap) {
-        raw = zero ? tit_new_zeroed(1U, bytes) : tit_new(bytes);
+        raw = zero ? tit_new_zeroed(1U, bytes) : (kind == LOAN_UNTOUCHED) ? tit_new_untouched(bytes) : tit_new(bytes);
     } else {
         raw = zero ? calloc(1, bytes) : malloc(bytes);
     }
@@ -74,19 +82,23 @@ static void *lend(tit_guard *guard, size_t count, size_t size, bool zero, bool i
 }
 
 void *tit_guard_alloc(tit_guard *guard, size_t count, size_t size) {
-    return lend(guard, count, size, false, false);
+    return lend(guard, count, size, LOAN_PLAIN);
+}
+
+void *tit_guard_alloc_untouched(tit_guard *guard, size_t count, size_t size) {
+    return lend(guard, count, size, LOAN_UNTOUCHED);
 }
 
 void *tit_guard_alloc_briefly(tit_guard *guard, size_t count, size_t size) {
-    return lend(guard, count, size, false, true);
+    return lend(guard, count, size, LOAN_BRIEF);
 }
 
 void *tit_guard_calloc(tit_guard *guard, size_t count, size_t size) {
-    return lend(guard, count, size, true, false);
+    return lend(guard, count, size, LOAN_ZEROED);
 }
 
 void *tit_guard_grow(tit_guard *guard, void *old, size_t count, size_t size) {
-    void *memory = lend(guard, count, size, false, false);
+    void *memory = lend(guard, count, size, LOAN_PLAIN);
     if (memory != NULL && old != NULL) {
         const size_t had = label_of(old).bytes - sizeof(label) - ALIGNMENT;
         const size_t has = count * size;

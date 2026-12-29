@@ -34,6 +34,9 @@ void *tit_guard_calloc(tit_guard *guard, size_t count, size_t size);
 /* The same for large memory that the piece of work which asked for it gives back before it ends; see memory.h. */
 void *tit_guard_alloc_briefly(tit_guard *guard, size_t count, size_t size);
 
+/* The same as tit_guard_alloc for large memory that several threads fill; see memory.h. */
+void *tit_guard_alloc_untouched(tit_guard *guard, size_t count, size_t size);
+
 /* Room for at least this many items, with what is there kept; null leaves the old memory as it was. */
 void *tit_guard_grow(tit_guard *guard, void *old, size_t count, size_t size);
 
