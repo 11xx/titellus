@@ -31,7 +31,8 @@ tit_pool *tit_pool_open(uint32_t threads, uint32_t at_first, tit_heap *heap);
 void tit_pool_watch(tit_pool *pool, bool (*cancelled)(void *context), void *context);
 bool tit_pool_is_stopped(const tit_pool *pool);
 
-/* Lets all threads take part. */
+/* Lets so many threads take part, or all of them. Those that run already stay. */
+void tit_pool_want(tit_pool *pool, uint32_t threads);
 void tit_pool_widen(tit_pool *pool);
 void tit_pool_close(tit_pool *pool);
 
@@ -55,5 +56,28 @@ static inline uint32_t tit_pool_sum_of(uint32_t sums, uint32_t tasks, uint32_t w
  * without work help wherever pieces are left.
  */
 void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context);
+
+/*
+ * The same for the last run of a pool: helpers that find nothing left to do end while the others go on, so that closing
+ * the pool need not wait for them. Whatever is run afterwards falls to the caller.
+ */
+bool tit_pool_is_over(const tit_pool *pool); /* after that */
+void tit_pool_run_last(tit_pool *pool, uint32_t count, tit_task task, void *context);
+
+/* Pieces that helpers do while the caller goes on. It stays where it is until it has ended; the pool fills it in. */
+typedef struct tit_run {
+    struct tit_run *next_run;
+    tit_task task;
+    void *context;
+    uint32_t count;
+    uint32_t helpers; /* that are inside; guarded by the lock of the pool */
+    _Atomic uint32_t next;
+} tit_run;
+
+/* Helpers prefer what was begun or run later. */
+void tit_pool_begin(tit_pool *pool, tit_run *run, uint32_t count, tit_task task, void *context);
+
+/* Returns when all pieces are done, and helps with those that are left. */
+void tit_pool_end(tit_pool *pool, tit_run *run);
 
 #endif

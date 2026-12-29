@@ -5,6 +5,10 @@
 
 #include <pthread.h>
 
+enum {
+    PREPARER = 3, /* the worker that readies memory */
+};
+
 typedef struct helper {
     tit_pool *pool;
     uint32_t worker;
@@ -12,26 +16,16 @@ typedef struct helper {
     bool runs;
 } helper;
 
-/* A call of tit_pool_run. It lies in its caller's stack frame, and in the pool's list as long as pieces are left. */
-typedef struct run {
-    struct run *next_run;
-    tit_task task;
-    void *context;
-    uint32_t count;
-    uint32_t helpers; /* that are inside; guarded by the lock */
-    _Atomic uint32_t next;
-} run;
-
 struct tit_pool {
     uint32_t threads; /* as many as were asked for, or 1 when no helper could be started */
     pthread_mutex_t lock; /* guards what follows */
     pthread_cond_t wake;
     pthread_cond_t done;
-    run *runs; /* the latest first */
+    tit_run *runs; /* those with pieces left and some without, the latest first */
     uint32_t idle; /* helpers that wait */
     uint32_t wanted; /* threads, the caller's among them */
     uint32_t begun; /* threads that run or are about to */
-    bool closing;
+    bool is_last; /* no other run follows those that are there */
     tit_heap *heap;
     tit_heap_worker *former; /* where the owner took its memory from before */
     bool owns_heap;
@@ -55,7 +49,7 @@ static void look_for_cancel(tit_pool *pool) {
     }
 }
 
-static void work(tit_pool *pool, run *r) {
+static void work(tit_pool *pool, tit_run *r) {
     const uint32_t worker = worker_in(pool);
     for (;;) {
         const uint32_t index = atomic_fetch_add_explicit(&r->next, 1U, memory_order_relaxed);
@@ -67,8 +61,8 @@ static void work(tit_pool *pool, run *r) {
     }
 }
 
-static run *find_run(tit_pool *pool) {
-    for (run *r = pool->runs; r != NULL; r = r->next_run) {
+static tit_run *find_run(tit_pool *pool) {
+    for (tit_run *r = pool->runs; r != NULL; r = r->next_run) {
         if (atomic_load_explicit(&r->next, memory_order_relaxed) < r->count) {
             return r;
         }
@@ -86,24 +80,40 @@ static bool start_helper(tit_pool *pool, uint32_t worker) {
     return h->runs;
 }
 
+/* The helper that readies memory: one that the caller does not wait for, if there are so many. */
+static bool prepares_memory(const helper *h) {
+    const uint32_t last = h->pool->threads - 1U;
+    return h->worker == ((last < PREPARER) ? last : PREPARER);
+}
+
 static void *help(void *arg) {
     const helper *self = arg;
     tit_pool *pool = self->pool;
     own_helper = self;
     (void)tit_heap_enter(pool->heap, self->worker);
-    if (self->worker == 2U || pool->threads == 2U) { /* the first one starts others meanwhile */
-        tit_heap_prepare(pool->heap);
-    }
+    bool has_started = false;
+    bool has_prepared = !prepares_memory(self);
     pthread_mutex_lock(&pool->lock);
-    while (!pool->closing) {
-        if (pool->begun < pool->wanted) { /* starting threads takes a while, and the owner has better things to do */
+    for (;;) {
+        tit_run *r = find_run(pool);
+        if (r == NULL && pool->is_last) {
+            break;
+        }
+        /* Starting a thread takes a while. Each helper starts one, and more only while there is nothing else to do. */
+        if (pool->begun < pool->wanted && (r == NULL || !has_started)) {
             const uint32_t worker = pool->begun++;
             pthread_mutex_unlock(&pool->lock);
-            (void)start_helper(pool, worker);
+            has_started = start_helper(pool, worker);
             pthread_mutex_lock(&pool->lock);
             continue;
         }
-        run *r = find_run(pool);
+        if (!has_prepared) {
+            has_prepared = true;
+            pthread_mutex_unlock(&pool->lock);
+            tit_heap_prepare(pool->heap);
+            pthread_mutex_lock(&pool->lock);
+            continue;
+        }
         if (r == NULL) {
             pool->idle += 1U;
             pthread_cond_wait(&pool->wake, &pool->lock);
@@ -150,13 +160,20 @@ tit_pool *tit_pool_open(uint32_t threads, uint32_t at_first, tit_heap *heap) {
     return pool;
 }
 
-void tit_pool_widen(tit_pool *pool) {
-    if (pool->threads > 1U) {
+void tit_pool_want(tit_pool *pool, uint32_t threads) {
+    threads = (threads > pool->threads) ? pool->threads : threads;
+    if (threads > 1U) {
         pthread_mutex_lock(&pool->lock);
-        pool->wanted = pool->threads;
-        pthread_cond_signal(&pool->wake);
+        pool->wanted = (threads > pool->wanted) ? threads : pool->wanted;
+        if (pool->begun < pool->wanted) {
+            pthread_cond_signal(&pool->wake);
+        }
         pthread_mutex_unlock(&pool->lock);
     }
+}
+
+void tit_pool_widen(tit_pool *pool) {
+    tit_pool_want(pool, pool->threads);
 }
 
 void tit_pool_close(tit_pool *pool) {
@@ -164,7 +181,7 @@ void tit_pool_close(tit_pool *pool) {
         return;
     }
     pthread_mutex_lock(&pool->lock);
-    pool->closing = true;
+    pool->is_last = true;
     pthread_cond_broadcast(&pool->wake);
     pthread_mutex_unlock(&pool->lock);
     /* A helper is joined before those that it may have started later, so all of these are known by then. */
@@ -192,11 +209,50 @@ bool tit_pool_is_stopped(const tit_pool *pool) {
     return tit_heap_is_stopped(pool->heap);
 }
 
+bool tit_pool_is_over(const tit_pool *pool) {
+    return pool->is_last;
+}
+
 uint32_t tit_pool_threads(const tit_pool *pool) {
     return pool->threads;
 }
 
-void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context) {
+/* Lists a run and wakes so many helpers for it. When it is the last one, those that find nothing to do have to end. */
+static void list_run(tit_pool *pool, tit_run *r, uint32_t helpers, bool is_last) {
+    pthread_mutex_lock(&pool->lock);
+    r->next_run = pool->runs;
+    pool->runs = r;
+    pool->is_last = pool->is_last || is_last;
+    if (is_last) {
+        pthread_cond_broadcast(&pool->wake);
+    }
+    for (uint32_t i = 0; !is_last && i < pool->idle && i < helpers; ++i) {
+        pthread_cond_signal(&pool->wake);
+    }
+    pthread_mutex_unlock(&pool->lock);
+}
+
+void tit_pool_begin(tit_pool *pool, tit_run *run, uint32_t count, tit_task task, void *context) {
+    *run = (tit_run){.task = task, .context = context, .count = count};
+    list_run(pool, run, count, false);
+}
+
+void tit_pool_end(tit_pool *pool, tit_run *run) {
+    work(pool, run);
+    /* Helping another run while waiting would let two pieces of that run have the same worker. */
+    pthread_mutex_lock(&pool->lock);
+    tit_run **link = &pool->runs;
+    while (*link != run) {
+        link = &(*link)->next_run;
+    }
+    *link = run->next_run;
+    while (run->helpers > 0U) {
+        pthread_cond_wait(&pool->done, &pool->lock);
+    }
+    pthread_mutex_unlock(&pool->lock);
+}
+
+static void run_all(tit_pool *pool, uint32_t count, tit_task task, void *context, bool is_last) {
     if (count <= 1U || pool->threads == 1U) {
         for (uint32_t i = 0; i < count; ++i) {
             look_for_cancel(pool);
@@ -204,24 +260,15 @@ void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context) 
         }
         return;
     }
-    run r = {.task = task, .context = context, .count = count};
-    pthread_mutex_lock(&pool->lock);
-    r.next_run = pool->runs;
-    pool->runs = &r;
-    for (uint32_t i = 0; i < pool->idle && i + 1U < count; ++i) {
-        pthread_cond_signal(&pool->wake);
-    }
-    pthread_mutex_unlock(&pool->lock);
-    work(pool, &r);
-    /* Helping another run while waiting would let two pieces of that run have the same worker. */
-    pthread_mutex_lock(&pool->lock);
-    run **link = &pool->runs;
-    while (*link != &r) {
-        link = &(*link)->next_run;
-    }
-    *link = r.next_run;
-    while (r.helpers > 0U) {
-        pthread_cond_wait(&pool->done, &pool->lock);
-    }
-    pthread_mutex_unlock(&pool->lock);
+    tit_run run = {.task = task, .context = context, .count = count};
+    list_run(pool, &run, count - 1U, is_last);
+    tit_pool_end(pool, &run);
+}
+
+void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context) {
+    run_all(pool, count, task, context, false);
+}
+
+void tit_pool_run_last(tit_pool *pool, uint32_t count, tit_task task, void *context) {
+    run_all(pool, count, task, context, true);
 }
