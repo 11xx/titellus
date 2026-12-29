@@ -122,15 +122,44 @@ static ALWAYS_INLINE void walk_group(group_walk *w, number_sink *s) {
     }
 }
 
-static void count_group(group_walk *w, uint32_t *counts) {
+static ALWAYS_INLINE void count_any(group_walk *w, uint32_t *counts) {
     number_sink s = {.counts = counts};
     walk_group(w, &s);
 }
 
-static size_t list_group(group_walk *w, const uint8_t *map, tit_symbol *symbols) {
+static ALWAYS_INLINE size_t list_any(group_walk *w, const uint8_t *map, tit_symbol *symbols) {
     number_sink s = {.next = symbols, .map = map};
     walk_group(w, &s);
     return (size_t)(s.next - symbols);
+}
+
+#if TIT_X86
+TIT_AVX2 static void count_avx2(group_walk *w, uint32_t *counts) {
+    count_any(w, counts);
+}
+
+TIT_AVX2 static size_t list_avx2(group_walk *w, const uint8_t *map, tit_symbol *symbols) {
+    return list_any(w, map, symbols);
+}
+#endif
+
+static void count_group(group_walk *w, uint32_t *counts) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        count_avx2(w, counts);
+        return;
+    }
+#endif
+    count_any(w, counts);
+}
+
+static size_t list_group(group_walk *w, const uint8_t *map, tit_symbol *symbols) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return list_avx2(w, map, symbols);
+    }
+#endif
+    return list_any(w, map, symbols);
 }
 
 /* Finds thresholds for the DC of luma that make classes of about the same size. */

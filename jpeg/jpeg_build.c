@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "block_mask.h"
+#include "cpu.h"
 
 enum {
     BUFFER = 1 << 16,
@@ -303,7 +304,7 @@ static ALWAYS_INLINE void put_any(builder *b, scan_job *job, uint32_t part, cons
     job->block += 1U;
 }
 
-static void put_mcu(builder *b, scan_job *job, uint32_t x, uint32_t y) {
+static ALWAYS_INLINE void put_mcu(builder *b, scan_job *job, uint32_t x, uint32_t y) {
     const tij_scan *scan = job->scan;
     for (uint32_t i = 0; i < scan->count; ++i) {
         const tij_component *c = &b->jpeg->components[scan->parts[i].component];
@@ -318,7 +319,7 @@ static void put_mcu(builder *b, scan_job *job, uint32_t x, uint32_t y) {
     }
 }
 
-static titellus_status put_scan(builder *b, const tij_scan *scan) {
+static ALWAYS_INLINE titellus_status put_any_scan(builder *b, const tij_scan *scan) {
     scan_job job = {.scan = scan};
     for (uint32_t i = 0; i < scan->count; ++i) {
         job.dc[i] = &b->dc[scan->parts[i].dc_slot];
@@ -351,6 +352,21 @@ static titellus_status put_scan(builder *b, const tij_scan *scan) {
     finish_byte(b);
     send_buffer(b);
     return TITELLUS_OK;
+}
+
+#if TIT_X86
+TIT_AVX2 static titellus_status put_scan_avx2(builder *b, const tij_scan *scan) {
+    return put_any_scan(b, scan);
+}
+#endif
+
+static titellus_status put_scan(builder *b, const tij_scan *scan) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return put_scan_avx2(b, scan);
+    }
+#endif
+    return put_any_scan(b, scan);
 }
 
 static void put_big(uint8_t *to, uint32_t value) {

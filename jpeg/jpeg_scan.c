@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "cpu.h"
+
 enum {
     COMPLETE = 1 << 6, /* in an entry: the number is there too */
     LENGTH_MASK = COMPLETE - 1,
@@ -503,6 +505,36 @@ static __attribute__((noinline)) bool read_more_bits(scan_job *job, uint32_t y, 
     return read_mcus(job, SCAN_MORE_BITS, y, from, to);
 }
 
+#if TIT_X86
+TIT_AVX2 static bool read_whole_avx2(scan_job *job, uint32_t y, uint32_t from, uint32_t to) {
+    return read_mcus(job, SCAN_WHOLE, y, from, to);
+}
+
+TIT_AVX2 static bool read_first_bits_avx2(scan_job *job, uint32_t y, uint32_t from, uint32_t to) {
+    return read_mcus(job, SCAN_FIRST_BITS, y, from, to);
+}
+#endif
+
+typedef bool (*read_part)(scan_job *job, uint32_t y, uint32_t from, uint32_t to);
+
+static read_part pick_whole(void) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return read_whole_avx2;
+    }
+#endif
+    return read_whole;
+}
+
+static read_part pick_first_bits(void) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return read_first_bits_avx2;
+    }
+#endif
+    return read_first_bits;
+}
+
 /* What to say when a scan could not be read. */
 static titellus_status fault(scan_job *job) {
     const titellus_status status = tit_guard_status(job->guard);
@@ -534,9 +566,9 @@ static titellus_status read_rows(scan_job *job, const uint8_t *end) {
             if (job->scan->high > 0U) {
                 ok = read_more_bits(job, y, x, to);
             } else if (job->dc[0] != NULL && job->scan->last == TIJ_COEFFICIENTS - 1U && job->scan->low == 0U) {
-                ok = read_whole(job, y, x, to);
+                ok = pick_whole()(job, y, x, to);
             } else {
-                ok = read_first_bits(job, y, x, to);
+                ok = pick_first_bits()(job, y, x, to);
             }
             if (!ok || is_overrun(&job->state.in)) {
                 return fault(job);

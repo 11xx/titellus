@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "cpu.h"
+
 enum {
     USUAL_CONTEXTS = 15,
     ORDER_CONTEXTS = 8,
@@ -244,6 +246,13 @@ static __attribute__((noinline)) titellus_status read_plain(tit_guard *guard, ti
     return read_blocks(guard, in, f, pass, w, false);
 }
 
+#if TIT_X86
+TIT_AVX2 static titellus_status read_plain_avx2(tit_guard *guard, tit_in *in, const tij_ac_frame *f,
+                                                const tij_ac_pass *pass, group_walk *w) {
+    return read_blocks(guard, in, f, pass, w, false);
+}
+#endif
+
 static __attribute__((noinline)) titellus_status read_copies(tit_guard *guard, tit_in *in, const tij_ac_frame *f,
                                                              const tij_ac_pass *pass, group_walk *w) {
     return read_blocks(guard, in, f, pass, w, true);
@@ -265,7 +274,15 @@ titellus_status tij_ac_read_group(tit_guard *guard, tit_in *in, const tij_ac_fra
     const uint64_t most = (uint64_t)TIJ_CHANNELS * TIJ_COEFFICIENTS * w.columns * w.rows;
     titellus_status status = tit_symbols_open(guard, &pass->codes, in, 0U, most, false, &w.symbols);
     if (status == TITELLUS_OK) {
-        status = pass->codes.copies ? read_copies(guard, in, f, pass, &w) : read_plain(guard, in, f, pass, &w);
+        if (pass->codes.copies) {
+            status = read_copies(guard, in, f, pass, &w);
+#if TIT_X86
+        } else if (tit_cpu_has_avx2()) {
+            status = read_plain_avx2(guard, in, f, pass, &w);
+#endif
+        } else {
+            status = read_plain(guard, in, f, pass, &w);
+        }
     }
     tit_symbols_close(guard, &w.symbols);
     return status;
