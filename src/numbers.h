@@ -35,6 +35,11 @@ static inline uint16_t tit_way_of(uint32_t context, tit_predictor predictor) {
 void tit_number_row(const tit_pixel_row *row, const uint16_t *ways, uint32_t start, uint32_t *numbers,
                     tit_symbol *symbols);
 
+enum { TIT_GUESSES = 3 }; /* of what a pixel counts from: the start, the pixel to the left, the one above */
+
+/* The tokens that the pixels of a row would have with each of the guesses for all of them. */
+void tit_guess_tokens(const tit_pixel_row *row, uint32_t start, uint8_t tokens[TIT_GUESSES][TIT_MOST_IN_ROW]);
+
 /* Notes what all symbols before each one cost, from sum on, and returns the new sum. The first costs are of context. */
 uint32_t tit_sum_costs(const tit_symbol *symbols, uint32_t count, const tit_token_costs *costs, uint32_t context,
                        uint32_t sum, uint32_t *spent);

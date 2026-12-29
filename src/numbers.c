@@ -88,6 +88,56 @@ void tit_number_row(const tit_pixel_row *row, const uint16_t *ways, uint32_t sta
     number_row(row, ways, start, numbers, symbols);
 }
 
+/* The token of tit_indexed_config for each change, as find_symbols has it. */
+static inline __attribute__((always_inline)) void
+find_tokens(const uint16_t *restrict here, const uint16_t *restrict from, uint32_t width, uint8_t *restrict tokens) {
+    enum { SPLIT = 5, BIAS = 127, HALVES = 22 };
+    uint16_t numbers[TIT_MOST_IN_ROW];
+    for (uint32_t x = 0; x < width; ++x) {
+        const uint16_t change = (uint16_t)(here[x] - from[x]);
+        numbers[x] = (uint16_t)((change << 1U) ^ mask_of(change >> 15U != 0U));
+    }
+    for (uint32_t x = 0; x < width; ++x) {
+        const uint32_t number = numbers[x];
+        const uint32_t is_large = 0U - (uint32_t)(number >> SPLIT != 0U);
+        const float as_float = (float)(int32_t)number;
+        uint32_t bits;
+        memcpy(&bits, &as_float, sizeof bits);
+        const uint32_t large = (1U << SPLIT) + 2U * ((bits >> HALVES) - 2U * (SPLIT + BIAS)) + (number & 1U);
+        tokens[x] = (uint8_t)((large & is_large) | (number & ~is_large));
+    }
+}
+
+static inline __attribute__((always_inline)) void guess_tokens(const tit_pixel_row *row, uint32_t start,
+                                                               uint8_t tokens[TIT_GUESSES][TIT_MOST_IN_ROW]) {
+    spread_row s;
+    uint16_t starts[TIT_MOST_IN_ROW];
+    spread(&s, row);
+    for (uint32_t x = 0; x < row->width; ++x) {
+        starts[x] = (uint16_t)start;
+    }
+    find_tokens(row->here, starts, row->width, tokens[0]);
+    find_tokens(row->here, s.left, row->width, tokens[1]);
+    find_tokens(row->here, s.up, row->width, tokens[2]);
+}
+
+#if TIT_X86
+TIT_AVX2 static void guess_tokens_avx2(const tit_pixel_row *row, uint32_t start,
+                                       uint8_t tokens[TIT_GUESSES][TIT_MOST_IN_ROW]) {
+    guess_tokens(row, start, tokens);
+}
+#endif
+
+void tit_guess_tokens(const tit_pixel_row *row, uint32_t start, uint8_t tokens[TIT_GUESSES][TIT_MOST_IN_ROW]) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        guess_tokens_avx2(row, start, tokens);
+        return;
+    }
+#endif
+    guess_tokens(row, start, tokens);
+}
+
 uint32_t tit_sum_costs(const tit_symbol *symbols, uint32_t count, const tit_token_costs *costs, uint32_t context,
                        uint32_t sum, uint32_t *spent) {
     for (uint32_t i = 0; i < count; ++i) {

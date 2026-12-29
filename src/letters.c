@@ -12,7 +12,6 @@
 enum {
     GUESSES = 3,
     SAMPLED = 3, /* one in this many rows is counted before the ways are chosen */
-    EVEN = TIT_PIXEL_KINDS - 1, /* the kind of a pixel with nothing but ground around it */
 };
 
 /* What a pixel can be written as: itself, or its change from the pixel to the left or the one above. */
@@ -130,22 +129,14 @@ static void read_group(void *context, uint32_t worker, uint32_t index) {
         const uint32_t start = c->letters->starts[pixel_class];
         find_kinds(&row, start, kinds);
         uint32_t (*all)[GUESSES][TIT_FIRST_LENGTH] = &c->guesses[sum].of[pixel_class * TIT_PIXEL_KINDS];
-        uint32_t even = 0; /* the most common case, and the same for all guesses */
-        for (uint32_t x = 0; y % SAMPLED == 1U && x < row.width; ++x) {
-            if (kinds[x] == EVEN && row.here[x] == start) {
-                even += 1U;
-                continue;
+        if (y % SAMPLED == 1U) {
+            uint8_t tokens[TIT_GUESSES][TIT_MOST_IN_ROW];
+            tit_guess_tokens(&row, start, tokens);
+            for (uint32_t x = 0; x < row.width; ++x) {
+                for (uint32_t i = 0; i < GUESSES; ++i) {
+                    all[kinds[x]][i][tokens[i][x]] += 1U;
+                }
             }
-            const tit_neighbours n = tit_look_around(&row, x);
-            uint32_t (*counts)[TIT_FIRST_LENGTH] = all[kinds[x]];
-            const uint32_t from[GUESSES] = {start, n.left, n.up};
-            for (uint32_t i = 0; i < GUESSES; ++i) {
-                const uint32_t value = tit_pack_signed((int32_t)row.here[x] - (int32_t)from[i]);
-                counts[i][tit_tokenize(tit_indexed_config, value).token] += 1U;
-            }
-        }
-        for (uint32_t i = 0; i < GUESSES; ++i) {
-            all[EVEN][i][0] += even;
         }
         for (uint32_t x = 0; pixel_class > 0U && x < row.width; ++x) {
             kinds[x] = (uint8_t)(kinds[x] + pixel_class * TIT_PIXEL_KINDS);

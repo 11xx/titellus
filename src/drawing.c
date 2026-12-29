@@ -308,13 +308,12 @@ static void read_group(void *context, uint32_t worker, uint32_t index) {
     for (uint32_t y = (1U + index) % c->step; atomic_load(&c->fits) && y < g->height; y += c->step) {
         const tit_pixel_row row = row_of(g, y);
         find_boxes(&row, boxes);
+        uint8_t tokens[TIT_GUESSES][TIT_MOST_IN_ROW];
+        tit_guess_tokens(&row, 0U, tokens);
         for (uint32_t x = 0; x < g->width; ++x) {
-            const tit_neighbours n = tit_look_around(&row, x);
             token_counts *box = &counts[boxes[x]];
-            const uint32_t from[GUESSES] = {0U, n.left, n.up};
             for (uint32_t i = 0; i < GUESSES; ++i) {
-                const uint32_t value = tit_pack_signed((int32_t)row.here[x] - (int32_t)from[i]);
-                const uint32_t token = tit_tokenize(tit_indexed_config, value).token;
+                const uint32_t token = tokens[i][x];
                 box->of[i][(token < TOKENS) ? token : TOKENS - 1U] += 1U;
             }
         }
