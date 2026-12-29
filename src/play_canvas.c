@@ -35,11 +35,21 @@ static void empty_slot(tit_stage *s, uint32_t slot) {
 }
 
 void tit_stage_clear(tit_stage *s) {
+    tit_heap_worker *former = tit_heap_enter(s->drawing.heap, 0U);
     for (uint32_t i = 0; i < TIT_SLOTS; ++i) {
         empty_slot(s, i);
     }
     s->shown = TIT_NO_CANVAS;
     s->drawn = TIT_NO_CANVAS;
+    for (uint32_t i = 0; s->drawing.is_tight && i < TIT_CANVASES; ++i) {
+        tit_guard_free(guard_of(s), s->canvases[i].pixels);
+        s->canvases[i].pixels = NULL;
+    }
+    if (s->drawing.is_tight) {
+        tit_guard_free(guard_of(s), s->differences);
+        s->differences = NULL;
+    }
+    tit_heap_leave(former);
 }
 
 void tit_stage_close(tit_stage *s) {

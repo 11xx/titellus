@@ -47,7 +47,7 @@ typedef struct tit_stage {
     uint8_t *differences; /* the last frame that was added to another, with room for all of the picture; or null */
 } tit_stage;
 
-/* Forgets all pictures. */
+/* Forgets all pictures, and gives their memory back where it may run out. */
 void tit_stage_clear(tit_stage *stage);
 void tit_stage_close(tit_stage *stage);
 
