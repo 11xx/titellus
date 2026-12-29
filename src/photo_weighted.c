@@ -288,15 +288,15 @@ static void add_part(void *context, uint32_t worker, uint32_t index) {
     const uint32_t boxes = tit_grid_boxes(job->limits.grid);
     const size_t first = (size_t)channel * boxes + boxes * part / PARTS;
     const size_t last = (size_t)channel * boxes + boxes * (part + 1U) / PARTS;
-    uint32_t *sum = &job->workers[0].counts[0].of[0][0];
-    const size_t numbers = sizeof(tit_box_counts) / sizeof *sum;
     for (uint32_t i = 1; i < job->threads; ++i) {
-        if (!job->workers[i].is_open) {
-            continue;
-        }
-        const uint32_t *more = &job->workers[i].counts[0].of[0][0];
-        for (size_t k = first * numbers; k < last * numbers; ++k) {
-            sum[k] += more[k];
+        for (size_t box = first; job->workers[i].is_open && box < last; ++box) {
+            for (uint32_t g = 0; g < TIT_GUESSES; ++g) {
+                uint32_t *sum = job->workers[0].counts[box].of[g];
+                const uint32_t *more = job->workers[i].counts[box].of[g];
+                for (uint32_t k = 0; k < sizeof(tit_token_counts) / sizeof *sum; ++k) {
+                    sum[k] += more[k];
+                }
+            }
         }
     }
     if (atomic_fetch_sub(&job->parts_left[channel], 1U) == 1U) {

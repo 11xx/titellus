@@ -293,8 +293,8 @@ static float cut_errors(const cutter *c, uint32_t first, uint32_t last, tit_chan
             memcpy(boxes[0][b], from, slopes * sizeof *from);
         }
     } else {
-        parts = cut_errors(c, first, middle - 1U, cuts, boxes) + cut_errors(c, middle, last, cuts, boxes + 1) +
-                SIGNED_CUT_BITS;
+        const float lower = cut_errors(c, first, middle - 1U, cuts, boxes); /* before the other, whose boxes it uses */
+        parts = lower + cut_errors(c, middle, last, cuts, boxes + 1) + SIGNED_CUT_BITS;
         for (uint32_t b = 0; b <= c->before_last; ++b) {
             for (uint32_t l = 0; l < c->grid->slopes; ++l) {
                 add_pair(&boxes[0][b][l], &boxes[1][b][l]);
