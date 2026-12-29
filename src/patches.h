@@ -6,7 +6,7 @@
 
 /*
  * The dictionary at the beginning of a frame that says which boxes of earlier sheets are put where. Colours are added
- * to what the frame itself holds.
+ * to what the frame itself holds, or replace it.
  */
 typedef struct tit_spot {
     uint32_t x;
@@ -21,6 +21,7 @@ typedef struct tit_patch {
     uint32_t height;
     uint32_t first; /* of its spots, which are sorted by row and then by column */
     uint32_t count; /* at least 1 */
+    bool replaces;
 } tit_patch;
 
 /* What patches do to the alpha of the frame. */

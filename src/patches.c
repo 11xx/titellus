@@ -17,6 +17,7 @@ enum {
     SPOT_COUNT,
     CONTEXTS = 10,
     MODE_KEEP = 0,
+    MODE_REPLACE = 1,
     MODE_ADD = 2,
 };
 
@@ -57,7 +58,7 @@ static void push_patch(patch_list *s, const tit_patch *p, const tit_spot *spots,
             push(s, NEXT_SPOT, tit_pack_signed((int32_t)spot->x - (int32_t)spot[-1].x));
             push(s, NEXT_SPOT, tit_pack_signed((int32_t)spot->y - (int32_t)spot[-1].y));
         }
-        push(s, MODE, MODE_ADD);
+        push(s, MODE, p->replaces ? MODE_REPLACE : MODE_ADD);
         if (alpha != TIT_PATCH_NO_ALPHA) {
             push(s, MODE, (alpha == TIT_PATCH_ADD_ALPHA) ? MODE_ADD : MODE_KEEP);
         }

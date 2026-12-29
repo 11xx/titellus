@@ -26,9 +26,13 @@ typedef struct tit_picture_header {
     uint32_t extras; /* planes behind them */
     int32_t alpha; /* the first of these that is an alpha, or TIT_NO_ALPHA */
     uint8_t extra_depths[TIT_MAX_EXTRAS];
-    bool has_animation;
+    bool has_animation; /* which titellus_read refuses, whatever supported says */
+    uint32_t ticks; /* of an animation, in so many seconds */
+    uint32_t seconds;
+    uint32_t loops;
     bool has_timecodes;
     bool is_xyb;
+    bool is_wide; /* some planes need more than 16 bits */
     bool has_preview;
     uint32_t preview_width;
     uint32_t preview_height;
@@ -85,6 +89,7 @@ typedef struct tit_frame_header {
     uint32_t height;
     bool is_placed; /* it says where it lies and how large it is */
     bool covers; /* the whole picture */
+    uint32_t ticks; /* that it is shown for */
     bool is_last;
     bool is_kept; /* in a slot */
     bool keeps_itself; /* and not the picture after blending */

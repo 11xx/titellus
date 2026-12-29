@@ -42,6 +42,25 @@ uint32_t tit_frame_stream(const tit_frame *frame, uint32_t group) {
     return 1U + 3U * lf_group_count(frame) + QUANT_TABLES + group;
 }
 
+/* Level 10 has to be announced, and only a container can. Its last box runs to the end of the file. */
+static void put_container(tit_bits *out) {
+    static const uint8_t container[] = {
+        0U,  0U,  0U,  12U, 'J', 'X', 'L', ' ', 13U, 10U, 0x87U, 10U, 0U,  0U,  0U,  20U, 'f',
+        't', 'y', 'p', 'j', 'x', 'l', ' ', 0U,  0U,  0U,  0U,    'j', 'x', 'l', ' ', 0U,  0U,
+        0U,  9U,  'j', 'x', 'l', 'l', 10U, 0U,  0U,  0U,  0U,    'j', 'x', 'l', 'c',
+    };
+    memcpy(out->data + out->len, container, sizeof container);
+    out->len += sizeof container;
+}
+
+static void put_size(tit_bits *out, uint32_t width, uint32_t height) {
+    tit_put(out, 0x0AFFU, 16U);
+    tit_put(out, 0U, 1U);
+    tit_put_u32(out, &size_field, height);
+    tit_put(out, 0U, 3U); /* the width is written out */
+    tit_put_u32(out, &size_field, width);
+}
+
 bool tit_put_file_header(tit_bits *out, tit_pool *pool, uint32_t width, uint32_t height, const tit_format *format,
                          const tit_file *frames) {
     if (!tit_bits_reserve(out, FRONT_BYTES)) {
@@ -49,26 +68,66 @@ bool tit_put_file_header(tit_bits *out, tit_pool *pool, uint32_t width, uint32_t
     }
     if (frames->longest_side > LEVEL5_MAX_DIM || frames->pixels > LEVEL5_MAX_PIXELS || frames->is_wide ||
         format->bits > TIT_NARROW_BITS) {
-        /* Level 10 has to be announced, and only a container can. Its last box runs to the end of the file. */
-        static const uint8_t container[] = {
-            0U,  0U,  0U,  12U, 'J', 'X', 'L', ' ', 13U, 10U, 0x87U, 10U, 0U,  0U,  0U,  20U, 'f',
-            't', 'y', 'p', 'j', 'x', 'l', ' ', 0U,  0U,  0U,  0U,    'j', 'x', 'l', ' ', 0U,  0U,
-            0U,  9U,  'j', 'x', 'l', 'l', 10U, 0U,  0U,  0U,  0U,    'j', 'x', 'l', 'c',
-        };
-        memcpy(out->data + out->len, container, sizeof container);
-        out->len += sizeof container;
+        put_container(out);
     }
-    tit_put(out, 0x0AFFU, 16U);
-    tit_put(out, 0U, 1U);
-    tit_put_u32(out, &size_field, height);
-    tit_put(out, 0U, 3U); /* the width is written out */
-    tit_put_u32(out, &size_field, width);
-
+    put_size(out, width, height);
     if (!tit_put_format(out, pool, format, frames->is_wide) || !tit_bits_reserve(out, 1U)) {
         return false;
     }
     tit_align(out);
     return true;
+}
+
+bool tit_put_recording_header(tit_bits *out, const tit_recording_header *header) {
+    static const tit_u32 ticks_field = {.offset = {100U, 1000U, 1U, 1U}, .bits = {0U, 0U, 10U, 30U}};
+    static const tit_u32 loops_field = {.offset = {0U, 0U, 0U, 0U}, .bits = {0U, 3U, 16U, 32U}};
+    if (!tit_bits_reserve(out, FRONT_BYTES)) {
+        return false;
+    }
+    put_container(out);
+    put_size(out, header->width, header->height);
+    tit_put(out, 2U, 2U); /* not all defaults, but more fields */
+    tit_put(out, 0U, 5U); /* not turned, no other size to be shown at, no preview */
+    tit_put(out, 1U, 1U); /* animation */
+    tit_put_u32(out, &ticks_field, header->ticks_per_second);
+    tit_put(out, 0U, 2U); /* in one second */
+    tit_put_u32(out, &loops_field, header->loops);
+    tit_put(out, 0U, 1U); /* no codes of time */
+    tit_put(out, 0U, 3U); /* 8-bit integers */
+    tit_put(out, 1U, 1U); /* buffers of 16 bits suffice */
+    tit_put(out, 0U, 3U); /* no alpha, not XYB */
+    tit_put(out, 1U, 1U); /* sRGB */
+    tit_put(out, 1U, 1U); /* default brightness */
+    tit_put(out, 0U, 2U); /* no extensions */
+    tit_put(out, 1U, 1U); /* default transform data */
+    tit_align(out);
+    return true;
+}
+
+/* What a recording has where a still picture has no crop, replaces all below, and is the last frame. */
+static void put_showing(tit_bits *out, const tit_frame *f) {
+    static const tit_u32 ticks_field = {.offset = {0U, 1U, 0U, 0U}, .bits = {0U, 0U, 8U, 32U}};
+    const tit_showing *s = f->showing;
+    tit_put(out, 0U, 2U); /* one pass */
+    tit_put(out, s->is_placed ? 1U : 0U, 1U);
+    if (s->is_placed) {
+        tit_put_u32(out, &crop_field, tit_pack_signed((int32_t)s->left));
+        tit_put_u32(out, &crop_field, tit_pack_signed((int32_t)s->top));
+        tit_put_u32(out, &crop_field, f->width);
+        tit_put_u32(out, &crop_field, f->height);
+    }
+    tit_put(out, 0U, 2U); /* replaces */
+    if (s->is_placed) {
+        tit_put(out, s->below, 2U);
+    }
+    tit_put_u32(out, &ticks_field, s->ticks);
+    tit_put(out, s->is_last ? 1U : 0U, 1U);
+    if (!s->is_last) {
+        tit_put(out, s->slot, 2U);
+        if (!s->is_placed && (s->ticks == 0U || s->slot != 0U)) {
+            tit_put(out, s->keeps_itself ? 1U : 0U, 1U);
+        }
+    }
 }
 
 static void put_fields(tit_bits *out, const tit_frame *f) {
@@ -92,6 +151,8 @@ static void put_fields(tit_bits *out, const tit_frame *f) {
         tit_put_u32(out, &crop_field, f->height);
         tit_put(out, f->slot, 2U);
         tit_put(out, 1U, 1U); /* kept as it is coded */
+    } else if (f->showing != NULL) {
+        put_showing(out, f);
     } else {
         tit_put(out, 0U, 3U); /* one pass, no crop */
         if (f->kind == TIT_FRAME_ON_ALPHA) { /* colours too: readers differ about where alpha alone is added */
@@ -111,6 +172,14 @@ static void put_fields(tit_bits *out, const tit_frame *f) {
     tit_put(out, 0U, 2U); /* no name */
     tit_put(out, 0U, 4U); /* no filters */
     tit_put(out, 0U, 4U); /* no extensions */
+}
+
+bool tit_put_frame_fields(tit_bits *out, const tit_frame *frame) {
+    if (!tit_bits_reserve(out, FRONT_BYTES)) {
+        return false;
+    }
+    put_fields(out, frame);
+    return true;
 }
 
 bool tit_put_frame_header(tit_bits *out, const tit_frame *frame) {

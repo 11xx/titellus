@@ -114,6 +114,11 @@ static titellus_status read_frames(tit_drawing *d, tit_in in) {
     return TITELLUS_OK;
 }
 
+/* Animations are left to the player of recordings. */
+static bool is_supported(const tit_picture_header *h) {
+    return h->supported && !h->has_animation;
+}
+
 /* Reads the header of the picture. */
 static titellus_status open_picture(titellus_reader *r, const uint8_t *file, size_t size, tit_in *in) {
     tit_drawing *d = &r->drawing;
@@ -186,7 +191,7 @@ titellus_status titellus_read_info(const uint8_t *file, size_t size, titellus_in
     titellus_status status = open_picture(r, file, size, &in);
     if (status == TITELLUS_OK) {
         const titellus_status frames =
-            r->drawing.picture.supported ? read_frames(&r->drawing, in) : TITELLUS_UNSUPPORTED;
+            is_supported(&r->drawing.picture) ? read_frames(&r->drawing, in) : TITELLUS_UNSUPPORTED;
         if (frames == TITELLUS_NO_MEMORY) {
             status = frames;
         } else {
@@ -253,7 +258,7 @@ titellus_status titellus_reader_open(const uint8_t *file, size_t size, const tit
         status = TITELLUS_DAMAGED;
     }
     if (status == TITELLUS_OK) {
-        status = r->drawing.picture.supported ? read_frames(&r->drawing, in) : TITELLUS_UNSUPPORTED;
+        status = is_supported(&r->drawing.picture) ? read_frames(&r->drawing, in) : TITELLUS_UNSUPPORTED;
     }
     if (status != TITELLUS_OK) {
         titellus_reader_close(r);

@@ -24,6 +24,26 @@ typedef enum tit_frame_kind {
     TIT_FRAME_SHEET, /* never shown: patches of later frames are cut from it */
 } tit_frame_kind;
 
+/* What the header of a shown frame of a recording says beside that of a still picture. */
+typedef struct tit_showing {
+    uint32_t ticks;
+    bool is_last;
+    bool is_placed; /* it covers only a part of the picture, and lies on the one that is kept in below */
+    uint32_t left;
+    uint32_t top;
+    uint32_t below;
+    uint32_t slot; /* where the picture is kept with it, unless it is the last one */
+    bool keeps_itself; /* so that patches can be cut from it; only for one that is not placed */
+} tit_showing;
+
+/* What a recording says about all of its frames. */
+typedef struct tit_recording_header {
+    uint32_t width;
+    uint32_t height;
+    uint32_t ticks_per_second; /* at most 1 << 30 */
+    uint32_t loops; /* 0 for no end */
+} tit_recording_header;
+
 typedef struct tit_section {
     const uint8_t *data;
     size_t size;
@@ -40,6 +60,7 @@ typedef struct tit_frame {
     bool has_patches; /* the shared section begins with them */
     tit_section shared; /* unused when there is one group */
     const tit_section *groups;
+    const tit_showing *showing; /* or null outside of recordings */
 } tit_frame;
 
 static inline uint32_t tit_frame_channels(const tit_frame *frame) {
@@ -74,6 +95,12 @@ bool tit_add_parts(tit_file *file, const tit_section *parts, uint32_t count);
  */
 bool tit_put_file_header(tit_bits *out, tit_pool *pool, uint32_t width, uint32_t height, const tit_format *format,
                          const tit_file *frames);
+
+/* The same for a recording, always in a container, which more frames than a plain file may have need. */
+bool tit_put_recording_header(tit_bits *out, const tit_recording_header *header);
+
+/* Appends what stands before the table of sections. */
+bool tit_put_frame_fields(tit_bits *out, const tit_frame *frame);
 
 /* Appends what stands before the sections of a frame, which follow it, the shared one first. */
 bool tit_put_frame_header(tit_bits *out, const tit_frame *frame);

@@ -265,11 +265,10 @@ static void read_extra_fields(tit_in *in, tit_picture_header *h) {
     }
     h->has_animation = tit_in_flag(in);
     if (h->has_animation) {
-        tit_in_read_u32(in, &ticks);
-        tit_in_read_u32(in, &per_second);
-        tit_in_read_u32(in, &loops);
+        h->ticks = tit_in_read_u32(in, &ticks);
+        h->seconds = tit_in_read_u32(in, &per_second);
+        h->loops = tit_in_read_u32(in, &loops);
         h->has_timecodes = tit_in_flag(in);
-        h->supported = false;
     }
 }
 
@@ -320,7 +319,7 @@ static void read_metadata(tit_in *in, tit_picture_header *h) {
     }
     h->depth = read_depth(in);
     h->supported &= is_depth_exact(h->depth);
-    tit_in_read(in, 1U); /* whether 16 bits are enough for all planes */
+    h->is_wide = !tit_in_flag(in);
     h->extras = tit_in_read_u32(in, &extras_field);
     for (uint32_t i = 0; i < h->extras && !tit_in_failed(in); ++i) {
         read_extra(in, i, h);
@@ -555,7 +554,6 @@ static titellus_status read_fields(tit_guard *guard, tit_in *in, const tit_pictu
     }
     const bool is_shown = f->type == TIT_FRAME_REGULAR || f->type == TIT_FRAME_SKIPPED_PROGRESS;
     titellus_status status = TITELLUS_OK;
-    uint32_t ticks_shown = 0;
     if (f->type == TIT_FRAME_LOW_FREQUENCY) {
         const uint32_t level = tit_in_read(in, 2U) + 1U;
         f->width = tit_divide_up(f->width, 1U << (3U * level));
@@ -566,7 +564,7 @@ static titellus_status read_fields(tit_guard *guard, tit_in *in, const tit_pictu
     if (status == TITELLUS_OK && is_shown) {
         status = read_blends(guard, in, picture, f);
         if (picture->has_animation) {
-            ticks_shown = tit_in_read_u32(in, &ticks);
+            f->ticks = tit_in_read_u32(in, &ticks);
             tit_in_read(in, picture->has_timecodes ? 32U : 0U);
         }
         f->is_last = tit_in_flag(in);
@@ -576,7 +574,7 @@ static titellus_status read_fields(tit_guard *guard, tit_in *in, const tit_pictu
     }
     if (f->type != TIT_FRAME_LOW_FREQUENCY && !f->is_last) {
         f->slot = tit_in_read(in, 2U);
-        f->is_kept = ticks_shown == 0U || f->slot != 0U;
+        f->is_kept = f->ticks == 0U || f->slot != 0U;
         const bool may_choose =
             f->type == TIT_FRAME_REFERENCE || (f->is_kept && f->covers && f->blends[0].mode == TIT_BLEND_REPLACE);
         f->keeps_itself = may_choose && tit_in_flag(in);
