@@ -661,9 +661,11 @@ void make_put_tree(maker *m, tit_bits *w, make_stream *const *streams, uint32_t 
     }
     const make_rules rules = {
         .twins = tree.twins,
-        .suits_lanes = style == MAKE_TREE_PHOTO || (style == MAKE_TREE_NUMBERS && !make_chance(m, 4U)),
+        .suits_lanes =
+            style == MAKE_TREE_PHOTO || style == MAKE_TREE_RUNS || (style == MAKE_TREE_NUMBERS && !make_chance(m, 4U)),
         .low_bits = (style == MAKE_TREE_NUMBERS) ? make_pick(m, 2U) : 0U,
         .has_no_copies = style == MAKE_TREE_PHOTO,
+        .repeats_last = style == MAKE_TREE_RUNS,
         .suits_levels = style == MAKE_TREE_LEVELS,
     };
     make_put_codes(m, w, lists, count, tree.leaves, &rules, codes);

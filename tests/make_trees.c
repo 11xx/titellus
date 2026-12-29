@@ -214,7 +214,9 @@ bool make_writer_tree(maker *m, make_tree_style style, make_tree *t) {
     idea_tree *ideas = make_alloc(m, 1U, sizeof *ideas);
     waiting_node *waiting = make_alloc(m, MAKE_NODES + 2U, sizeof *waiting);
     uint32_t *first = make_alloc(m, MOST_IDEAS, sizeof *first); /* leaf in the file for each one of the ideas */
-    (void)add_idea(m, ideas, style, only[make_pick(m, 3U)], 0U);
+    const bool has_runs = style == MAKE_TREE_RUNS;
+    style = has_runs ? MAKE_TREE_NUMBERS : style;
+    (void)add_idea(m, ideas, style, only[has_runs ? 1U + make_pick(m, 2U) : make_pick(m, 3U)], 0U);
     for (uint32_t i = 0; i < MOST_IDEAS; ++i) {
         first[i] = NO_LEAF;
     }

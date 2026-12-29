@@ -206,7 +206,7 @@ static void pick_map(maker *m, make_codes *c) {
 static void pick_shape(maker *m, uint32_t contexts, const make_rules *rules, make_codes *c) {
     static const uint32_t firsts[4] = {224U, 512U, 4000U, 40U};
     *c = (make_codes){.contexts = contexts, .copies = make_chance(m, 2U), .is_prefix = make_chance(m, 2U)};
-    c->copies = c->copies && !rules->has_no_copies;
+    c->copies = (c->copies || rules->repeats_last) && !rules->has_no_copies;
     c->is_prefix = (c->is_prefix && !rules->suits_lanes) || rules->suits_levels;
     c->log_alphabet = c->is_prefix ? 12U : 6U + make_pick(m, 3U);
     c->first_length = MAKE_ALPHABET;
@@ -347,12 +347,13 @@ void make_put_codes(maker *m, tit_bits *w, make_numbers *const *lists, uint32_t 
     if (rules->twins != NULL) {
         join_twins(rules->twins, codes);
     }
-    if (rules->suits_levels && codes->copies && codes->count < MAKE_CODES &&
+    const bool only_last = rules->suits_levels || rules->repeats_last;
+    if (only_last && codes->copies && codes->count < MAKE_CODES &&
         memchr(codes->map, codes->map[codes->contexts], codes->contexts) != NULL) {
         codes->map[codes->contexts] = (uint8_t)codes->count++; /* a code of its own, which costs no bits then */
     }
     for (uint32_t i = 0; i < count; ++i) {
-        find_copies(m, lists[i], rules->suits_levels, codes->copies, codes->min_length);
+        find_copies(m, lists[i], only_last, codes->copies, codes->min_length);
     }
     pick_configs(m, lists, count, rules->suits_lanes ? (int32_t)rules->low_bits : -1, codes);
     make_put(m, w, codes->copies ? 1U : 0U, 1U);

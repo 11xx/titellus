@@ -13,6 +13,7 @@ typedef enum make_tree_style {
     MAKE_TREE_ANY = 0,
     MAKE_TREE_NUMBERS,
     MAKE_TREE_PHOTO,
+    MAKE_TREE_RUNS, /* as for numbers, with leaves that predict alike, and copies of the last number alone */
     MAKE_TREE_LEVELS, /* the gradient alone, in codes that follow from how steep its surroundings are */
 } make_tree_style;
 

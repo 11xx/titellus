@@ -82,7 +82,8 @@ typedef struct make_rules {
     bool suits_lanes; /* ANS codes with this many low bits in each token */
     uint32_t low_bits;
     bool has_no_copies;
-    bool suits_levels; /* prefix codes, and copies only of the last number */
+    bool repeats_last; /* copies only of the last number */
+    bool suits_levels; /* the same with prefix codes */
 } make_rules;
 
 /* Picks codes for some streams together and writes them; then each stream can be put. rules may be null. */
