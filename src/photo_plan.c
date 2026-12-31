@@ -604,7 +604,8 @@ static uint32_t add_region(const tree_builder *b, uint32_t box) {
     if (b->tree->count == TIT_TREE_NODES) {
         return NO_NODE;
     }
-    const tit_predictor predictor = b->p->limits->is_light[b->channel] ? TIT_PREDICT_GRADIENT : predictors[r->guess];
+    const bool is_mean = b->p->limits->is_light[b->channel] && r->guess == (uint8_t)TIT_GUESS_WEIGHTED;
+    const tit_predictor predictor = is_mean ? TIT_PREDICT_MEAN : predictors[r->guess];
     const uint32_t node = tit_add_leaf(b->tree, predictor, 0, r->code);
     b->leaves[node] = 1U;
     return node;

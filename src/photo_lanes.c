@@ -373,7 +373,9 @@ TIT_AVX2 void tit_lanes_describe(tit_strip *strip, uint32_t channel, uint32_t ro
         const __m256i gradient = pack_signs(_mm256_sub_epi16(value, guess));
         _mm256_storeu_si256((__m256i *)(void *)(gradients + x), gradient);
         const __m256i rounded = _mm256_srai_epi16(_mm256_add_epi16(load(errors + x), _mm256_set1_epi16(3)), 3);
-        const __m256i weighted = is_light ? gradient : pack_signs(_mm256_sub_epi16(_mm256_setzero_si256(), rounded));
+        const __m256i both = _mm256_add_epi16(w, n);
+        const __m256i mean = _mm256_srai_epi16(_mm256_sub_epi16(both, _mm256_srai_epi16(both, 15)), 1);
+        const __m256i weighted = is_light ? pack_signs(_mm256_sub_epi16(value, mean)) : pack_signs(_mm256_sub_epi16(_mm256_setzero_si256(), rounded));
         const __m256i even = _mm256_unpacklo_epi16(weighted, gradient);
         const __m256i odd = _mm256_unpackhi_epi16(weighted, gradient);
         _mm256_storeu_si256((__m256i *)(void *)(numbers + x), _mm256_permute2x128_si256(even, odd, 0x20));

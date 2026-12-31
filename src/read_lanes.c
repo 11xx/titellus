@@ -93,15 +93,20 @@ static bool is_out_of_reach(int32_t value) {
     return size_limit(value) >= LARGEST_ERROR;
 }
 
+/* Whether a leaf predicts in one of the two ways of its channel, and leaves the number as it is. */
+static bool is_leaf_known(const tit_read_node *n, bool is_light) {
+    const uint8_t other = (uint8_t)(is_light ? TIT_PREDICT_MEAN : TIT_PREDICT_WEIGHTED);
+    return (n->predictor == (uint8_t)TIT_PREDICT_GRADIENT || n->predictor == other) && n->value == 0 &&
+           n->multiplier == 1U;
+}
+
 /* Lists the limits of a tree in which only the known properties are asked for. */
-static bool find_limits(const tit_read_tree *tree, limit_list lists[3]) {
+static bool find_limits(const tit_read_tree *tree, bool is_light, limit_list lists[3]) {
     static const uint32_t most[3] = {MOST_ERRORS, MOST_BEFORE, MOST_SLOPES};
     for (uint32_t i = 0; i < tree->count; ++i) {
         const tit_read_node *n = &tree->nodes[i];
         if (n->property == TIT_READ_LEAF) {
-            const bool known =
-                n->predictor == (uint8_t)TIT_PREDICT_WEIGHTED || n->predictor == (uint8_t)TIT_PREDICT_GRADIENT;
-            if (!known || n->value != 0 || n->multiplier != 1U) {
+            if (!is_leaf_known(n, is_light)) {
                 return false;
             }
             continue;
@@ -167,7 +172,7 @@ static bool fill_channel(tit_lane_channel *c, const tit_read_tree *tree, const t
     limit_list lists[3] = {{{0}, 0}};
     bool is_known;
     c->is_light = is_light(tree, &is_known);
-    if (!is_known || !find_limits(tree, lists)) {
+    if (!is_known || !find_limits(tree, c->is_light, lists)) {
         return false;
     }
     memset(c->leaves, 0xFF, sizeof c->leaves);
@@ -718,7 +723,7 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
     r->largest_error = _mm256_max_epu16(r->largest_error, n->size_left);
 }
 
-/* The same for a channel in which nothing is weighed: all samples are predicted by the gradient. */
+/* The same for a channel in which nothing is weighed: samples are predicted by the gradient, or the mean of two. */
 TIT_LANE_INLINE void step_light(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
                                 row_kind kind, bool is_first) {
     const uint32_t lanes = kind.lanes;
@@ -738,13 +743,16 @@ TIT_LANE_INLINE void step_light(reader *r, const tit_lane_channel *c, near_lanes
     for (uint32_t h = 0; h < lanes / LANES; ++h) {
         halves[h] = read_half(r, h, from[h]);
     }
-    const __m256i numbers =
-        _mm256_and_si256(_mm256_packus_epi32(halves[0], halves[1]), _mm256_set1_epi16(GRADIENT - 1));
+    const __m256i marked = _mm256_packus_epi32(halves[0], halves[1]);
+    const __m256i numbers = _mm256_and_si256(marked, _mm256_set1_epi16(GRADIENT - 1));
     const __m256i sign = _mm256_sub_epi16(_mm256_setzero_si256(), _mm256_and_si256(numbers, _mm256_set1_epi16(1)));
     const __m256i sloped = _mm256_add_epi16(across, n->up);
     const __m256i gradient =
         _mm256_max_epi16(_mm256_min_epi16(sloped, _mm256_max_epi16(n->left, n->up)), _mm256_min_epi16(n->left, n->up));
-    n->left = _mm256_add_epi16(gradient, _mm256_xor_si256(_mm256_srli_epi16(numbers, 1), sign));
+    const __m256i both = _mm256_add_epi16(n->left, n->up);
+    const __m256i mean = _mm256_srai_epi16(_mm256_sub_epi16(both, _mm256_srai_epi16(both, 15)), 1);
+    const __m256i guess = _mm256_blendv_epi8(mean, gradient, _mm256_srai_epi16(marked, 15));
+    n->left = _mm256_add_epi16(guess, _mm256_xor_si256(_mm256_srli_epi16(numbers, 1), sign));
     n->miss = _mm256_sub_epi16(n->left, sloped);
     store_row(rows.here + (size_t)x * lanes, n->left, lanes);
     r->largest = _mm256_max_epu16(r->largest, _mm256_abs_epi16(n->left));

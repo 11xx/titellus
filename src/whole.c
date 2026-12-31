@@ -20,7 +20,7 @@ typedef struct whole {
 enum {
     ROWS_AT_ONCE = 64,
     UNHURRIED_PIXELS = 1 << 20, /* of a picture that is not opaque; larger ones are most often drawings */
-    UNHURRIED_PHOTO_PIXELS = 1024 * 768, /* which take some thirty milliseconds the slower way */
+    UNHURRIED_PHOTO_PIXELS = 1 << 20, /* which take some thirty milliseconds the slower way */
 };
 
 typedef struct search {

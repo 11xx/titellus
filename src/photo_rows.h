@@ -87,7 +87,7 @@ tit_photo_group tit_photo_group_at(const tit_pixels *pixels, uint32_t channels, 
 typedef struct tit_strip {
     size_t stride;
     bool is_sparse; /* long stretches of 0 are worth looking for */
-    bool is_light[TIT_PHOTO_CHANNELS]; /* nothing is weighed: both numbers are the gradient's, and errors its misses */
+    bool is_light[TIT_PHOTO_CHANNELS]; /* nothing is weighed: the mean stands in, and errors are misses */
     uint32_t first; /* the row of the group that comes first */
     uint32_t rows;
     int16_t *samples[TIT_PHOTO_CHANNELS]; /* two rows more, above the first */

@@ -11,8 +11,11 @@
 
 enum {
     HEADER_BYTES = 32,
-    KEPT_PIXELS = 1 << 20, /* up to here all is predicted before the plan is made, and kept until it is written */
-    PROBED_PIXELS = 1 << 18, /* enough to plan a larger picture */
+    /* Up to here all is predicted before the plan is made, and kept until it is written. */
+    KEPT_PIXELS = 1 << 18,
+    KEPT_SHEET_PIXELS = 1 << 20, /* whose parts are less alike */
+    PROBED_PIXELS = 1 << 17,
+    PROBED_SHEET_PIXELS = 1 << 18, /* enough to plan a larger picture */
     CODE_NUMBERS = 1 << 11, /* so many need a further code to start with */
     LEAST_CODES = 4,
     PARTS = 6, /* of a channel's counts, added up by different threads */
@@ -514,7 +517,7 @@ static bool open_job(photo_job *job, tit_pool *pool) {
     bool ok = job->workers != NULL && job->transforms != NULL && job->codes != NULL && job->photo->groups != NULL &&
               job->photo->group_bits != NULL;
     const uint64_t area = (uint64_t)pixels->width * pixels->height;
-    if (ok && area <= KEPT_PIXELS) {
+    if (ok && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS)) {
         job->seen = tit_new((size_t)pixels->width * pixels->height * job->limits.channels * sizeof *job->seen);
         ok = job->seen != NULL;
     }
@@ -573,6 +576,9 @@ static bool make_plan(photo_job *job) {
 
 static bool run_job(photo_job *job, tit_pool *pool) {
     tit_photo *photo = job->photo;
+    for (uint32_t c = 1; c < 3U && job->seen == NULL && job->pixels->view != NULL; ++c) {
+        job->limits.is_light[c] = true; /* large pictures are read half again as fast for a fiftieth more bytes */
+    }
     if (job->pixels->cells != NULL &&
         !tit_photo_choose_ways(job->limits.is_light, pool, job->pixels, job->group_dim, job->limits.plain)) {
         return false;
@@ -615,7 +621,7 @@ bool tit_photo_code_weighted(tit_photo *photo, tit_pool *pool, const tit_pixels 
     const uint32_t channels = pixels->has_alpha ? 4U : 3U;
     const uint64_t nodes = TIT_TREE_FREE_NODES + area * channels / TIT_TREE_NODE_SAMPLES;
     const uint64_t codes = LEAST_CODES + area * channels / CODE_NUMBERS;
-    const uint64_t probe = (uint64_t)group_dim * PROBED_PIXELS / area;
+    const uint64_t probe = (uint64_t)group_dim * ((pixels->cells != NULL) ? PROBED_SHEET_PIXELS : PROBED_PIXELS) / area;
     const uint32_t least_probe = group_dim / ((pixels->cells != NULL) ? SHEET_PROBE_SHARE : PROBE_SHARE);
     const uint32_t probe_rows =
         (probe < least_probe) ? least_probe : (uint32_t)probe / TIT_PHOTO_STRIP * TIT_PHOTO_STRIP;
@@ -634,7 +640,7 @@ bool tit_photo_code_weighted(tit_photo *photo, tit_pool *pool, const tit_pixels 
         .grid = tit_photo_choose_grid(area),
         .channels = channels,
         .most_codes = (codes < TIT_PHOTO_MAX_CODES) ? (uint32_t)codes : TIT_PHOTO_MAX_CODES,
-        .share = (area <= KEPT_PIXELS) ? 1.0F : (float)group_dim / (float)probe_rows,
+        .share = (area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS)) ? 1.0F : (float)group_dim / (float)probe_rows,
         .max_leaves = (nodes / 2U < TIT_TREE_LEAVES) ? (uint32_t)nodes / 2U : TIT_TREE_LEAVES,
         .plain = plain,
     };

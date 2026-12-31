@@ -435,8 +435,10 @@ static void describe(tit_strip *s, uint32_t channel, uint32_t row, uint32_t x, u
     s->cells[place] = (uint16_t)cell;
     const uint32_t gradient_number = tit_pack_signed(gradient_error(at, up, x, has_up));
     s->gradients[place] = (uint16_t)gradient_number;
-    s->numbers[place] =
-        (s->is_light[channel] ? gradient_number : tit_pack_signed(-((errors[x] + 3) >> 3))) | gradient_number << 16U;
+    const int32_t left = (x > 0U) ? at[x - 1U] : has_up ? up[0] : 0;
+    const int32_t mean = (left + (has_up ? up[x] : left)) / 2;
+    const int32_t other = s->is_light[channel] ? at[x] - mean : -((errors[x] + 3) >> 3);
+    s->numbers[place] = tit_pack_signed(other) | gradient_number << 16U;
 }
 
 void tit_strip_predict(tit_strip *s, const tit_photo_group *g, uint32_t channel, bool plain) {
