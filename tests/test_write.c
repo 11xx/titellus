@@ -219,6 +219,36 @@ static void check_patterns(void) {
     }
 }
 
+/* A table of heat in small tiles, which takes several times as much as a page. Returns the size of its file. */
+static size_t write_heat(uint32_t width, uint32_t height) {
+    uint8_t *rgb = malloc((size_t)width * height * 3U);
+    CHECK(rgb != NULL);
+    for (uint32_t i = 0; i < width * height; ++i) {
+        const uint32_t x = i % width;
+        const uint32_t y = i / width;
+        const uint32_t heat = (y / 18U + ((x / 3U * 7919U + y / 9U * 104729U) * 2654435761U >> 28U)) % 61U;
+        memcpy(rgb + (size_t)i * 3U,
+               (const uint8_t[3]){(uint8_t)(4U * heat), (uint8_t)(250U - 4U * heat), (uint8_t)heat}, 3U);
+    }
+    const titellus_picture page = {
+        .pixels = rgb, .stride = (size_t)width * 3U, .width = width, .height = height, .layout = TITELLUS_RGB};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    check_file(&page, file, size, 1U);
+    titellus_free(file);
+    free(rgb);
+    return size;
+}
+
+/* Pages of up to 2^20 pixels are tried in one piece too, and larger ones are not. */
+static void check_two_ways(void) {
+    enum { SIDE = 1024 };
+    const size_t tried = write_heat(SIDE, SIDE);
+    const size_t untried = write_heat(SIDE + 1U, SIDE);
+    CHECK(tried * 2U < untried);
+}
+
 /*
  * Columns of single pixels that go down in step, so close together that the boxes of the words cover each pixel many
  * times. Such a picture is written in one piece.
@@ -444,6 +474,7 @@ int main(void) {
     check_padding();
     check_table();
     check_patterns();
+    check_two_ways();
     check_tangle();
     check_many_colours(33000U);
     check_many_colours(66000U);

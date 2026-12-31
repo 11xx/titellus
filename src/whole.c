@@ -120,13 +120,13 @@ static bool add_candidate(tit_file *file, const candidate *c) {
  * a drawing takes a while, so there is time for the slower way with photographs too, but for large pictures.
  */
 bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const tit_region *all, bool has_alpha,
-                   bool is_icon) {
+                   tit_whole_way way) {
     whole w = {.view = view, .pool = pool, .has_alpha = has_alpha};
     const float open_from = has_alpha ? 0.8F : 1.05F;
     const float shaded_from = 1.2F;
     const float open_to = has_alpha ? 2.0F : shaded_from;
     const bool is_small = (uint64_t)view->width * view->height <= UNHURRIED_PIXELS;
-    if (is_icon && all->map_cost > shaded_from) {
+    if (way == TIT_WHOLE_ICON && all->map_cost > shaded_from) {
         tit_file frames = {0};
         candidate folded;
         bool fits = false;
@@ -138,12 +138,12 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
         }
     }
     bool ok = true;
-    if (all->map_cost > open_to) {
-        ok = add_photo(&w, false);
-    } else if (all->map_cost < open_from) {
-        ok = add_drawing(&w, 0U) && (w.drawing_fits || add_photo(&w, false));
-    } else {
+    if (way == TIT_WHOLE_BOTH || (all->map_cost >= open_from && all->map_cost <= open_to)) {
         ok = add_photo(&w, has_alpha && is_small) && add_drawing(&w, tit_file_size(&w.as_photo));
+    } else if (all->map_cost > open_to) {
+        ok = add_photo(&w, false);
+    } else {
+        ok = add_drawing(&w, 0U) && (w.drawing_fits || add_photo(&w, false));
     }
     candidate drawing;
     candidate photo;
