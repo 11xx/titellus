@@ -346,6 +346,37 @@ static void check_repeating_recipe(void) {
     }
 }
 
+/* Many scans of a few bytes, each of which goes over a large picture, are more work than such a file may ask for. */
+static void check_many_scans(void) {
+    enum { SIDE = 4096, BLOCKS = SIDE / 8 * (SIDE / 8), SCANS = 189, SCAN_BYTES = 10 + 30, FRONT = 256 };
+    /* clang-format off */
+    static const uint8_t tables[] = {
+        0xFF, 0xC2, 0, 11, 8, SIDE >> 8, 0, SIDE >> 8, 0, 1, 1, 0x11, 0, /* a grey progressive picture */
+        0xFF, 0xC4, 0, 20, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, /* no difference */
+        0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xE0, /* 16384 empty blocks */
+        0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0,
+    };
+    /* clang-format on */
+    bytes jpeg = {.data = calloc(1U, FRONT + BLOCKS / 8 + SCANS * SCAN_BYTES)};
+    CHECK(jpeg.data != NULL);
+    memcpy(jpeg.data, "\xFF\xD8\xFF\xDB\0\x43", 6);
+    memset(jpeg.data + 7, 1, TIJ_COEFFICIENTS);
+    memcpy(jpeg.data + 7 + TIJ_COEFFICIENTS, tables, sizeof tables);
+    jpeg.size = 7U + TIJ_COEFFICIENTS + sizeof tables + BLOCKS / 8U;
+    for (uint32_t i = 0; i < SCANS; ++i) {
+        const uint8_t low = (uint8_t)(2U - i / 63U);
+        const uint8_t place = (uint8_t)(1U + i % 63U);
+        const uint8_t bits = (uint8_t)((i < 63U) ? low : (low + 1U) << 4U | low);
+        const uint8_t scan[10] = {0xFF, 0xDA, 0, 8, 1, 1, 0, place, place, bits};
+        memcpy(jpeg.data + jpeg.size, scan, sizeof scan);
+        jpeg.size += SCAN_BYTES;
+    }
+    memcpy(jpeg.data + jpeg.size, "\xFF\xD9", 2);
+    jpeg.size += 2U;
+    CHECK(try_write(jpeg) == TITELLUS_JPEG_TOO_LARGE);
+    free(jpeg.data);
+}
+
 /* A progressive file has to send DC in scans of its own. */
 static void check_whole_scan(void) {
     const jpeg_plan plan = {.width = 33, .height = 19, .components = 3, .across = 1, .down = 1, .detail = 3};
@@ -538,6 +569,7 @@ int main(int count, char **arguments) {
     check_refusals();
     check_repeated_scan();
     check_repeating_recipe();
+    check_many_scans();
     check_intervals();
     check_whole_scan();
     check_missing_coefficients();

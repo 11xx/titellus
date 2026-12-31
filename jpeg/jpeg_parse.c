@@ -95,7 +95,14 @@ static titellus_status read_frame(parser *p, const uint8_t *s, size_t size, uint
     p->is_progressive = marker == TIJ_FRAME_PROGRESSIVE;
     /* Every block takes a bit at the least. So a few bytes cannot ask for much memory. */
     const uint64_t blocks = (uint64_t)tij_divide_up(j->width, 8U) * tij_divide_up(j->height, 8U);
-    return (blocks / 8U > p->size) ? TITELLUS_CUT_OFF : tij_jpeg_open_blocks(p->guard, j);
+    if (blocks / 8U > p->size) {
+        return TITELLUS_CUT_OFF;
+    }
+    const titellus_status status = tij_jpeg_open_blocks(p->guard, j);
+    if (status == TITELLUS_OK) {
+        tit_guard_start(p->guard, tij_most_scan_blocks(j));
+    }
+    return status;
 }
 
 static titellus_status read_huffman(parser *p, const uint8_t *s, size_t size) {

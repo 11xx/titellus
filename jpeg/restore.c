@@ -144,7 +144,7 @@ titellus_jpeg_status tij_restore(const uint8_t *file, size_t size, const titellu
     if (options == NULL || options->memory == 0U) {
         guard.memory += size; /* a codestream in parts is put together */
     }
-    tit_guard_start(&guard, UINT64_MAX);
+    tit_guard_start(&guard, tij_work_for_bytes(size));
     tit_codestream stream;
     titellus_status status = tit_codestream_open(&guard, file, size, &stream);
     if (status == TITELLUS_OK) {

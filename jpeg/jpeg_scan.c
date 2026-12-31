@@ -602,6 +602,9 @@ titellus_status tij_scan_read(tit_guard *guard, tij_jpeg *jpeg, const tij_decode
     }
     job.state.in = (bit_source){.at = data + *at, .end = data + size};
     job.state.run = NO_RUN;
+    if (!tit_guard_spend(guard, tij_scan_blocks(jpeg, scan))) {
+        return tit_guard_status(guard);
+    }
     const titellus_status status = read_rows(&job, data + size);
     if (status != TITELLUS_OK) {
         return status;

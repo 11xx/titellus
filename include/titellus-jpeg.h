@@ -42,7 +42,8 @@ typedef struct titellus_jpeg_options {
     void *cancel_context;
     /*
      * The most bytes that what is read from a file may take. 0 stands for 256 MiB and 64 bytes for each pixel. What
-     * making a JPEG XL file takes comes on top, up to about 30 bytes for each pixel and a few MiB for each thread.
+     * making a JPEG XL file takes comes on top, up to about 30 bytes for each pixel and a few MiB for each thread. A
+     * file of a few KiB can hold a blank picture of 65,535 by 65,535 pixels, so set this for files from strangers.
      */
     size_t memory;
     /* Writing ends with making the JPEG again and comparing it. This leaves that out, for half the time. */

@@ -497,6 +497,9 @@ static titellus_status send_scan(builder *b) {
     if (!brings_news(b, scan)) {
         return TITELLUS_DAMAGED;
     }
+    if (!tit_guard_spend(b->guard, tij_scan_blocks(b->jpeg, scan))) {
+        return tit_guard_status(b->guard);
+    }
     uint8_t segment[8 + 2 * TIJ_COMPONENTS];
     segment[4] = scan->count;
     for (uint32_t i = 0; i < scan->count; ++i) {
@@ -585,6 +588,7 @@ titellus_status tij_jpeg_build(tit_guard *guard, const tij_jpeg *jpeg, const tij
     b->jpeg = jpeg;
     b->sink = sink;
     send(b, start, sizeof start);
+    tit_guard_start(guard, tij_most_scan_blocks(jpeg));
     titellus_status status = TITELLUS_OK;
     for (uint32_t i = 0; i < jpeg->marker_count && status == TITELLUS_OK; ++i) {
         status = send_part(b, jpeg->markers[i]);

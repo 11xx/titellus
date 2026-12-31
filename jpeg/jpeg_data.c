@@ -84,6 +84,25 @@ tij_scan_shape tij_scan_shape_of(const tij_jpeg *jpeg, const tij_scan *scan) {
     };
 }
 
+uint64_t tij_scan_blocks(const tij_jpeg *jpeg, const tij_scan *scan) {
+    const tij_scan_shape shape = tij_scan_shape_of(jpeg, scan);
+    uint32_t each = 0;
+    for (uint32_t i = 0; i < scan->count; ++i) {
+        const tij_component *c = &jpeg->components[scan->parts[i].component];
+        each += (scan->count > 1U) ? (uint32_t)c->across * c->down : 1U;
+    }
+    return (uint64_t)shape.columns * shape.rows * each;
+}
+
+uint64_t tij_most_scan_blocks(const tij_jpeg *jpeg) {
+    enum { LEAST = 1 << 24, SCANS = 64 };
+    uint64_t blocks = 0;
+    for (uint32_t i = 0; i < jpeg->component_count; ++i) {
+        blocks += (uint64_t)jpeg->components[i].columns * jpeg->components[i].rows;
+    }
+    return LEAST + blocks * SCANS;
+}
+
 bool tij_jpeg_is_rgb(const tij_jpeg *jpeg) {
     enum { ADOBE_SIZE = 15, ADOBE_COLOURS = 14 };
     if (jpeg->component_count != 3U || memchr(jpeg->markers, TIJ_APP, jpeg->marker_count) != NULL) {

@@ -164,6 +164,19 @@ typedef struct tij_scan_shape {
 
 tij_scan_shape tij_scan_shape_of(const tij_jpeg *jpeg, const tij_scan *scan);
 
+/*
+ * A scan of a few bytes can go over every block of a large picture, and a file can hold a thousand of them. So blocks
+ * are counted as work: those of a scan, and how many all scans together may have. Real files stay far below.
+ */
+uint64_t tij_scan_blocks(const tij_jpeg *jpeg, const tij_scan *scan);
+uint64_t tij_most_scan_blocks(const tij_jpeg *jpeg);
+
+/* The work that reading the headers and codes of a JPEG XL file of this size may take, in samples. */
+static inline uint64_t tij_work_for_bytes(size_t size) {
+    enum { LEAST = 1 << 24, PER_BYTE = 1024 };
+    return LEAST + (uint64_t)size * PER_BYTE;
+}
+
 static inline uint32_t tij_divide_up(uint32_t v, uint32_t by) {
     return v / by + ((v % by != 0U) ? 1U : 0U);
 }

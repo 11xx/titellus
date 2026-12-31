@@ -114,6 +114,7 @@ static titellus_status open_blocks(reader *r, const tit_picture_header *picture)
     if (status != TITELLUS_OK) {
         return status;
     }
+    tit_guard_start(r->guard, tij_most_scan_blocks(j) + tij_work_for_bytes(r->size));
     r->low = tit_guard_calloc(r->guard, r->ac.columns, r->ac.rows);
     r->ac.low = r->low;
     const uint32_t tiles = tij_divide_up(r->ac.columns, TIJ_TILE_BLOCKS);
