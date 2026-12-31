@@ -1,7 +1,9 @@
 #include "learned_tree.h"
 
 #include <float.h>
+#include <string.h>
 
+#include "cpu.h"
 #include "logarithm.h"
 #include "memory.h"
 
@@ -13,6 +15,9 @@ enum {
     LEAST_SAMPLES = 8, /* of a branch that is worth a question */
     TERMS = LOOKED_AT + 2,
     NUMBERS = 1 << 16,
+    MANY = 96, /* samples, from which on counting them in a table is faster than sorting them */
+    WIDTH = 8, /* of the vectors, however the processor makes them up; sums depend on it */
+    STEPS = TIT_LEARNED_CUTS + 1,
 };
 
 static const float QUESTION_BITS = 30.0F; /* what a question has to save */
@@ -23,6 +28,9 @@ typedef struct grower {
     const tit_learned_samples *samples;
     tit_learned_tree *out;
     uint32_t *items; /* the samples, those of each branch side by side */
+    bool is_fast; /* the processor has AVX2 */
+    uint32_t looked_at[LOOKED_AT]; /* the samples of the branch at hand, */
+    uint8_t tokens[BEST][LOOKED_AT]; /* and what the best predictors leave of them */
     uint16_t *order; /* tokens of those that are looked at, of both predictors, by the steps of a property */
     uint32_t *uses; /* of each number, for the leaf at hand */
     uint32_t branches; /* that have ended or will */
@@ -48,6 +56,7 @@ typedef struct branch {
     uint32_t *items;
     uint32_t count;
     uint32_t step;
+    uint32_t looked_at;
     uint32_t best[BEST]; /* the predictors that leave the least, the best one first */
     tally tallies[BEST]; /* of what they leave */
 } branch;
@@ -70,14 +79,13 @@ static float choose_predictors(const grower *g, branch *b) {
     for (uint32_t i = 0; i < BEST; ++i) {
         bits[i] = FLT_MAX;
     }
-    const uint32_t looked_at = (b->count + b->step - 1U) / b->step;
     for (uint32_t p = 0; p < TIT_LEARNED_PREDICTORS; ++p) {
         const uint8_t *tokens = tokens_of(g, p);
         tally t = {0};
         for (uint32_t i = 0; i < b->count; i += b->step) {
             add(g, &t, tokens[b->items[i]]);
         }
-        const float own = t.bits + g->products[looked_at];
+        const float own = t.bits + g->products[b->looked_at];
         uint32_t at = BEST;
         while (at > 0U && own < bits[at - 1U]) {
             at -= 1U;
@@ -146,21 +154,155 @@ static void price_cuts(const grower *g, uint32_t cuts, const uint32_t *ends, uin
     }
 }
 
+typedef uint16_t table[STEPS][TIT_LEARNED_TOKENS]; /* how often each token comes on each step of a property */
+typedef uint32_t counts_lanes __attribute__((vector_size(WIDTH * sizeof(uint32_t))));
+typedef int32_t int_lanes __attribute__((vector_size(WIDTH * sizeof(int32_t))));
+typedef uint16_t short_lanes __attribute__((vector_size(WIDTH * sizeof(uint16_t))));
+typedef float float_lanes __attribute__((vector_size(WIDTH * sizeof(float))));
+
+/* Adds what some tokens take to a sum, but for what follows from the total. */
+static inline __attribute__((always_inline)) void add_cost(float_lanes *sum, const counts_lanes *c,
+                                                           const float_lanes *extra) {
+    const float_lanes count = __builtin_convertvector((int_lanes)*c, float_lanes);
+    const int_lanes image = (int_lanes)count;
+    const float_lanes whole = __builtin_convertvector((image >> 23) - 127, float_lanes);
+    const float_lanes x = (float_lanes)((image & 0x7FFFFF) | 0x3F800000) - 1.0F;
+    const float_lanes log = whole + x * (1.438073F + x * (-0.674767F + x * (0.317001F + x * -0.080307F)));
+    const float_lanes bits = count * (*extra - log) + TOKEN_BITS + LOG_SHARE * log;
+    *sum += (float_lanes)((int_lanes)bits & ((int_lanes)*c > 0));
+}
+
+static inline float add_lanes(const float_lanes *v) {
+    float l[WIDTH];
+    memcpy(l, v, sizeof l);
+    return ((l[0] + l[4]) + (l[1] + l[5])) + ((l[2] + l[6]) + (l[3] + l[7]));
+}
+
+/* Prices all cuts of a property by its table. Only the tokens of the first groups come up. */
+static inline __attribute__((always_inline)) void price_table(const grower *g, table t, uint32_t cuts,
+                                                              const uint32_t *ends, const tally *whole, uint32_t groups,
+                                                              sides *s) {
+    counts_lanes below[TIT_LEARNED_TOKENS / WIDTH] = {{0}};
+    counts_lanes all[TIT_LEARNED_TOKENS / WIDTH];
+    float_lanes extra[TIT_LEARNED_TOKENS / WIDTH];
+    memcpy(all, whole->counts, sizeof all);
+    memcpy(extra, g->extra, sizeof extra);
+    for (uint32_t k = 0, last = 0; k < cuts; ++k) {
+        if (ends[k] == last) {
+            continue;
+        }
+        last = ends[k];
+        float_lanes less = {0};
+        float_lanes more = {0};
+        for (uint32_t i = 0; i < groups; ++i) {
+            short_lanes here;
+            memcpy(&here, t[k] + (size_t)i * WIDTH, sizeof here);
+            below[i] += __builtin_convertvector(here, counts_lanes);
+            const counts_lanes above = all[i] - below[i];
+            add_cost(&less, &below[i], &extra[i]);
+            add_cost(&more, &above, &extra[i]);
+        }
+        const float left = add_lanes(&less) + g->products[last];
+        const float right = add_lanes(&more) + g->products[ends[cuts] - last];
+        s->below[k] = (left < s->below[k]) ? left : s->below[k];
+        s->above[k] = (right < s->above[k]) ? right : s->above[k];
+    }
+}
+
+static void price_table_plainly(const grower *g, table t, uint32_t cuts, const uint32_t *ends, const tally *whole,
+                                uint32_t groups, sides *s) {
+    price_table(g, t, cuts, ends, whole, groups, s);
+}
+
+#if TIT_X86
+TIT_AVX2 static void price_table_fast(const grower *g, table t, uint32_t cuts, const uint32_t *ends, const tally *whole,
+                                      uint32_t groups, sides *s) {
+    price_table(g, t, cuts, ends, whole, groups, s);
+}
+#else
+#define price_table_fast price_table_plainly
+#endif
+
+/* Vectors that hold all tokens that come up. */
+static uint32_t count_groups(const tally *t) {
+    uint32_t last = TIT_LEARNED_TOKENS - 1U;
+    while (last > 0U && t->counts[last] == 0U) {
+        last -= 1U;
+    }
+    return last / WIDTH + 1U;
+}
+
+/* Notes the samples that are looked at of a branch with many. */
+static void list_samples(grower *g, const branch *b) {
+    const uint8_t *first = tokens_of(g, b->best[0]);
+    const uint8_t *second = tokens_of(g, b->best[1]);
+    for (uint32_t i = 0; i < b->looked_at; ++i) {
+        const uint32_t item = b->items[(size_t)i * b->step];
+        g->looked_at[i] = item;
+        g->tokens[0][i] = first[item];
+        g->tokens[1][i] = second[item];
+    }
+}
+
+/* Prices all cuts of a property for a branch whose samples are listed. False when all are on one step. */
+static bool count_cuts(const grower *g, uint32_t property, const branch *b, uint32_t predictors, uint32_t *ends,
+                       sides *s) {
+    const uint8_t *steps = g->samples->steps + (size_t)property * g->samples->count;
+    const uint32_t cuts = g->samples->cut_counts[property];
+    for (uint32_t i = 0; i < predictors; ++i) {
+        const uint32_t groups = count_groups(&b->tallies[i]);
+        table t;
+        memset(t, 0, (cuts + 1U) * sizeof t[0]);
+        for (uint32_t k = 0; k < b->looked_at; ++k) {
+            t[steps[g->looked_at[k]]][g->tokens[i][k]] += 1U;
+        }
+        uint32_t sum = 0;
+        uint32_t used = 0;
+        for (uint32_t k = 0; k <= cuts; ++k) {
+            const uint32_t before = sum;
+            for (uint32_t token = 0; token < groups * WIDTH; ++token) {
+                sum += t[k][token];
+            }
+            used += (sum > before) ? 1U : 0U;
+            ends[k] = sum;
+        }
+        if (used < 2U) {
+            return false;
+        }
+        if (g->is_fast) {
+            price_table_fast(g, t, cuts, ends, &b->tallies[i], groups, s);
+        } else {
+            price_table_plainly(g, t, cuts, ends, &b->tallies[i], groups, s);
+        }
+    }
+    return true;
+}
+
+/* The same for a branch of few samples. */
+static bool sort_cuts(const grower *g, uint32_t property, const branch *b, uint32_t predictors, uint32_t *ends,
+                      sides *s) {
+    if (sort_by_step(g, property, b, ends) < 2U) {
+        return false;
+    }
+    for (uint32_t i = 0; i < predictors; ++i) {
+        price_cuts(g, g->samples->cut_counts[property], ends, i, &b->tallies[i], s);
+    }
+    return true;
+}
+
 /* Finds the best cut of a property with the first predictors of the best ones. */
 static question try_property(const grower *g, uint32_t property, const branch *b, uint32_t predictors) {
     question q = {.bits = FLT_MAX, .property = property};
-    uint32_t ends[TIT_LEARNED_CUTS + 1];
+    uint32_t ends[STEPS];
     const uint32_t cuts = g->samples->cut_counts[property];
-    if (cuts == 0U || sort_by_step(g, property, b, ends) < 2U) {
-        return q;
-    }
     sides s;
     for (uint32_t k = 0; k < cuts; ++k) {
         s.below[k] = FLT_MAX;
         s.above[k] = FLT_MAX;
     }
-    for (uint32_t i = 0; i < predictors; ++i) {
-        price_cuts(g, cuts, ends, i, &b->tallies[i], &s);
+    if (cuts == 0U || !((b->looked_at >= MANY) ? count_cuts(g, property, b, predictors, ends, &s)
+                                               : sort_cuts(g, property, b, predictors, ends, &s))) {
+        return q;
     }
     for (uint32_t k = 0; k < cuts; ++k) {
         const float bits = s.below[k] + s.above[k];
@@ -173,9 +315,12 @@ static question try_property(const grower *g, uint32_t property, const branch *b
 }
 
 /* Looks for the question that saves most: at all properties with one predictor, and at the best of them with more. */
-static question find_question(const grower *g, const branch *b) {
+static question find_question(grower *g, const branch *b) {
     question tried[TIT_LEARNED_PROPERTIES];
     question best = {.bits = FLT_MAX};
+    if (b->looked_at >= MANY) {
+        list_samples(g, b);
+    }
     for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
         tried[p] = try_property(g, p, b, 1U);
     }
@@ -283,6 +428,7 @@ static uint32_t divide(const uint8_t *steps, uint32_t cut, uint32_t *items, uint
 /* Grows the tree for at least one sample, and returns its root. */
 static uint32_t grow(grower *g, uint32_t *items, uint32_t count, uint32_t depth) {
     branch b = {.items = items, .count = count, .step = (count + LOOKED_AT - 1U) / LOOKED_AT};
+    b.looked_at = (count + b.step - 1U) / b.step;
     const float limit = choose_predictors(g, &b) - QUESTION_BITS / (float)b.step;
     question q = {.bits = FLT_MAX};
     if (g->branches < TIT_LEARNED_LEAVES && depth < MOST_DEPTH && count >= LEAST_SAMPLES && limit > 0.0F) {
@@ -328,6 +474,7 @@ tit_learned_tree *tit_learned_grow(const tit_learned_samples *samples) {
         g->samples = samples;
         g->out = out;
         g->branches = 1;
+        g->is_fast = tit_cpu_has_avx2();
         g->items = tit_new(count * sizeof *g->items);
         g->order = tit_new((LOOKED_AT + 1U) * sizeof *g->order);
         g->uses = tit_new_zeroed(NUMBERS, sizeof *g->uses);

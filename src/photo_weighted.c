@@ -640,7 +640,9 @@ bool tit_photo_code_weighted(tit_photo *photo, tit_pool *pool, const tit_pixels 
         .grid = tit_photo_choose_grid(area),
         .channels = channels,
         .most_codes = (codes < TIT_PHOTO_MAX_CODES) ? (uint32_t)codes : TIT_PHOTO_MAX_CODES,
-        .share = (area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS)) ? 1.0F : (float)group_dim / (float)probe_rows,
+        .share = (area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS))
+                     ? 1.0F
+                     : (float)group_dim / (float)probe_rows,
         .max_leaves = (nodes / 2U < TIT_TREE_LEAVES) ? (uint32_t)nodes / 2U : TIT_TREE_LEAVES,
         .plain = plain,
     };
