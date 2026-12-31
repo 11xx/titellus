@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "cpu.h"
 #include "memory.h"
 #include "sort.h"
 
@@ -9,6 +10,9 @@ enum {
     FIRST_BITS = 10,
     ALWAYS_BY_USE = 32, /* places at the front that are never sorted by value */
     MOST_BY_VALUE = 1 << 24, /* whose numbers fit beside a colour in a key; no palette is as large */
+    PLACE_BITS = 9,
+    CHAINED = 1 << PLACE_BITS, /* colours among which the nearest one is looked for */
+    CHANNELS = 4,
 };
 
 bool tit_colours_open(tit_colours *c) {
@@ -75,9 +79,9 @@ uint32_t tit_colours_search(tit_colours *c, uint32_t value, uint32_t uses) {
     return c->count++;
 }
 
-/* Numbers of uses that are told apart: one or two, and then each power of two. */
+/* Numbers of uses that are told apart, each with up to eight times as many uses as the one before. */
 static uint32_t use_class(uint32_t uses) {
-    return (uses <= 2U) ? 0U : 32U - (uint32_t)__builtin_clz(uses);
+    return (uses <= 2U) ? 0U : (32U - (uint32_t)__builtin_clz(uses)) / 3U;
 }
 
 /* Red before green before blue, whether a value holds 8 bits a channel or a word's 9. */
@@ -90,10 +94,76 @@ static uint64_t colour_key(uint32_t value, uint32_t bits, bool is_swapped) {
     return (uint64_t)rest << 27U | red << 18U | green << 9U | blue;
 }
 
+/* Colours that are still to be placed, side by side, and the one that was placed last. */
+typedef struct chain {
+    int32_t channels[CHANNELS][CHAINED];
+    int32_t last[CHANNELS];
+} chain;
+
+static void split_colour(uint32_t value, uint32_t bits, int32_t channels[CHANNELS]) {
+    for (uint32_t c = 0; c < CHANNELS; ++c) {
+        const uint32_t channel = (uint32_t)((uint64_t)value >> (c * bits)) & ((1U << bits) - 1U);
+        channels[c] = (bits == 9U && channel > 255U) ? (int32_t)channel - 512 : (int32_t)channel;
+    }
+}
+
+/* The place of the colour that is nearest to the last one. */
+static inline __attribute__((always_inline)) uint32_t find_near(const chain *c, uint32_t count) {
+    uint32_t least = UINT32_MAX;
+    for (uint32_t i = 0; i < count; ++i) {
+        const int32_t a = c->channels[0][i] - c->last[0];
+        const int32_t b = c->channels[1][i] - c->last[1];
+        const int32_t d = c->channels[2][i] - c->last[2];
+        const int32_t e = c->channels[3][i] - c->last[3];
+        const uint32_t key = (uint32_t)(a * a + b * b + d * d + e * e) << PLACE_BITS | i;
+        least = (key < least) ? key : least;
+    }
+    return least % CHAINED;
+}
+
+#if TIT_X86
+TIT_AVX2 static uint32_t find_near_avx2(const chain *c, uint32_t count) {
+    return find_near(c, count);
+}
+#endif
+
+/* Orders colours, whose numbers the keys hold, so that each one is near to the one before it, and the first to start. */
+static void chain_colours(chain *c, uint64_t *keys, uint32_t count, const uint32_t *values, uint32_t bits,
+                          uint32_t start) {
+    uint32_t numbers[CHAINED];
+    split_colour(start, bits, c->last);
+    for (uint32_t i = 0; i < count; ++i) {
+        int32_t channels[CHANNELS];
+        numbers[i] = (uint32_t)keys[i];
+        split_colour(values[numbers[i]], bits, channels);
+        for (uint32_t k = 0; k < CHANNELS; ++k) {
+            c->channels[k][i] = channels[k];
+        }
+    }
+    const bool is_fast = tit_cpu_has_avx2();
+    for (uint32_t left = count; left > 0U; --left) {
+#if TIT_X86
+        const uint32_t near = is_fast ? find_near_avx2(c, left) : find_near(c, left);
+#else
+        (void)is_fast;
+        const uint32_t near = find_near(c, left);
+#endif
+        keys[count - left] = numbers[near];
+        numbers[near] = numbers[left - 1U];
+        for (uint32_t k = 0; k < CHANNELS; ++k) {
+            c->last[k] = c->channels[k][near];
+            c->channels[k][near] = c->channels[k][left - 1U];
+        }
+    }
+}
+
 bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t count, uint32_t bits, bool is_swapped,
                       uint32_t *rank) {
     uint64_t *keys = tit_new((2U * (size_t)count + 1U) * sizeof *keys);
-    if (keys == NULL) {
+    chain *near = tit_new(sizeof *near);
+    if (keys == NULL || near == NULL) {
+        tit_drop(keys);
+        tit_drop(near);
         return false;
     }
     uint64_t *scratch = keys + count;
@@ -113,11 +183,17 @@ bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t cou
         for (uint32_t k = first; k < end; ++k) {
             keys[k] &= 0xFFFFFFU;
         }
-        first = end;
+        for (uint32_t start = (uint32_t)keys[0]; first < end;) {
+            const uint32_t chained = (end - first < CHAINED) ? end - first : CHAINED;
+            chain_colours(near, keys + first, chained, values, bits, values[start]);
+            first += chained;
+            start = (uint32_t)keys[first - 1U];
+        }
     }
     for (uint32_t k = 0; k < count; ++k) {
         rank[(uint32_t)keys[k]] = k;
     }
+    tit_drop(near);
     tit_drop(keys);
     return true;
 }
