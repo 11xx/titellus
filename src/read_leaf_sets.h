@@ -20,7 +20,7 @@ enum {
 
 /* The values that questions are about, once the sizes of samples are told by their values too. */
 typedef enum tit_set_axis {
-    TIT_SET_LEFT = 0,
+    TIT_SET_LEFT = 0, /* the first five wait for the sample to the left */
     TIT_SET_OUTER_SLOPE,
     TIT_SET_GRADIENT,
     TIT_SET_LEFT_SLOPE,
@@ -63,6 +63,7 @@ typedef struct tit_leaf_sets {
     uint32_t words; /* of 64 bits in a set: 1, or a multiple of 4 */
     uint32_t predictors; /* a bit for each one */
     uint32_t earlier; /* channels that are asked about and there */
+    uint32_t asked; /* a bit for each pair that decides anything */
     tit_set_stretch *rows;
     tit_set_stretch *columns; /* or null when nothing asks for them */
     tit_leaf_answer answers[TIT_SET_LEAVES];

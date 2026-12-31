@@ -3,6 +3,7 @@
 #include "read_levels.h"
 #include "read_numbers.h"
 #include "read_pairs.h"
+#include "read_set_lanes.h"
 
 #if TIT_X86
 
@@ -307,6 +308,7 @@ static titellus_status wrap_plan(tit_guard *guard, const tit_lane_plan *parts, t
         tit_number_plan_close(guard, parts->numbers);
         tit_level_plan_close(guard, parts->levels);
         tit_pairs_plan_close(guard, parts->pairs);
+        tit_set_plan_close(guard, parts->sets);
         return tit_guard_status(guard);
     }
     *p = *parts;
@@ -326,11 +328,14 @@ titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_fr
         if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL) {
             status = tit_pairs_plan_open(c, frame, &parts.pairs);
         }
+        if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL && parts.pairs == NULL) {
+            status = tit_set_plan_open(c, frame, &parts.sets);
+        }
     }
-    if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL && parts.pairs == NULL) {
+    if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL && parts.pairs == NULL && parts.sets == NULL) {
         status = tit_number_plan_open(c, frame, &parts.numbers);
     }
-    const bool is_other = parts.numbers != NULL || parts.levels != NULL || parts.pairs != NULL;
+    const bool is_other = parts.numbers != NULL || parts.levels != NULL || parts.pairs != NULL || parts.sets != NULL;
     return (status == TITELLUS_OK && is_other) ? wrap_plan(c->guard, &parts, plan) : status;
 }
 
@@ -339,6 +344,7 @@ void tit_lane_plan_close(tit_guard *guard, tit_lane_plan *plan) {
         tit_number_plan_close(guard, plan->numbers);
         tit_level_plan_close(guard, plan->levels);
         tit_pairs_plan_close(guard, plan->pairs);
+        tit_set_plan_close(guard, plan->sets);
         tit_guard_free(guard, plan->slots);
         tit_guard_free(guard, plan);
     }
@@ -937,7 +943,7 @@ bool tit_lane_open(const tit_frame_context *c, const tit_read_frame *frame, cons
     const bool fits = status == TITELLUS_OK && part->count == plan->channels && part->meta == 0U &&
                       part->shares_coding && is_colour_only(part, colour_type) &&
                       is_colour_only(&frame->shared, &whole_type) && (*colour_type == 0U || whole_type == 0U) &&
-                      (plan->levels != NULL || are_weights_known(&part->weights));
+                      (plan->levels != NULL || plan->sets != NULL || are_weights_known(&part->weights));
     *colour_type = (whole_type != 0U) ? whole_type : *colour_type;
     tit_modular_close(c->guard, &g.part);
     if (!fits) {
@@ -978,10 +984,13 @@ static bool reserve_samples(tit_guard *guard, const tit_lane_plan *plan, tit_lan
 }
 
 bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups) {
-    return plan->numbers == NULL || groups > MOST_ALONE;
+    return (plan->numbers == NULL && plan->sets == NULL) || groups > MOST_ALONE;
 }
 
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads) {
+    if (plan->sets != NULL) {
+        return TIT_LANES;
+    }
     /* Twice the lanes take little longer than one half, of pairs next to nothing, but they leave less for threads. */
     const uint32_t rounds = tit_divide_up(tit_divide_up(groups, TIT_LANES), threads);
     const uint32_t wide_rounds = tit_divide_up(tit_divide_up(groups, TIT_MOST_LANES), threads);
@@ -1022,6 +1031,9 @@ titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame 
     }
     if (plan->pairs != NULL) {
         return tit_pairs_read(c, frame, plan->pairs, b);
+    }
+    if (plan->sets != NULL) {
+        return tit_set_lanes_read(c, frame, plan, b);
     }
     reader r;
     memset(&r, 0, sizeof r);

@@ -5,7 +5,7 @@
 #include "read_tree.h"
 
 enum {
-    MAKE_NODES = 512,
+    MAKE_NODES = 1200,
 };
 
 /* Trees of any kind, or such as this library writes: for palette numbers, and for photographs in two ways. */
@@ -16,6 +16,7 @@ typedef enum make_tree_style {
     MAKE_TREE_RUNS, /* as for numbers, with leaves that predict alike, and copies of the last number alone */
     MAKE_TREE_LEVELS, /* the gradient alone, in codes that follow from how steep its surroundings are */
     MAKE_TREE_SLOPES, /* the same from three slopes, some with limits that none reaches, and with the wide mean too */
+    MAKE_TREE_LEARNED, /* many leaves behind questions of all kinds, all in the way that lanes know */
     MAKE_TREE_STEEPEST, /* first of all asks for the largest number that a file can name, then goes on by slopes */
 } make_tree_style;
 

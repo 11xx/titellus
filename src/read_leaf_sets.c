@@ -280,6 +280,7 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
     s->words = m->words;
     s->predictors = m->tree->predictors;
     s->earlier = m->earlier;
+    s->asked = 0;
     s->sets = s->room + (VECTOR_WORDS - (uintptr_t)(void *)s->room / sizeof(uint64_t) % VECTOR_WORDS) % VECTOR_WORDS;
     s->rows = (tit_set_stretch *)(void *)(s->sets + count * m->words);
     s->columns = s->rows + m->rows.count + 1U;
@@ -297,6 +298,7 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
         const int32_t second = pair_axes[i][1];
         const uint32_t steps = steps_of(m, first);
         fill_pairs(m, first, second, s->sets + place);
+        s->asked |= (steps * steps_of(m, second) > 1U) ? 1U << i : 0U;
         if (i < TIT_PAIR_BEFORE + s->earlier) {
             fill_levels(&m->values[first], place, m->words, s->levels[first]);
             fill_levels(&m->values[second], 0U, steps * m->words, s->levels[second]);

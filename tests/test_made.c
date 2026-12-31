@@ -7,6 +7,7 @@
 enum {
     FILES = 400,
     PHOTOS = 100,
+    LEARNED = 60,
     STEEPEST = 8,
     RECTANGLES = 6,
 };
@@ -101,6 +102,7 @@ int main(int count, char **values) {
     const uint64_t first = (count > 1) ? strtoull(values[1], NULL, 10) : 0U;
     const uint64_t files = (count > 2) ? strtoull(values[2], NULL, 10) : (uint64_t)FILES;
     const uint64_t photos = (count > 3) ? strtoull(values[3], NULL, 10) : (uint64_t)PHOTOS;
+    const uint64_t learned = (count > 4) ? strtoull(values[4], NULL, 10) : (uint64_t)LEARNED;
     for (uint64_t seed = first; seed < first + files; ++seed) {
         made_file f;
         made_file_open(seed, 0U, &f);
@@ -109,6 +111,11 @@ int main(int count, char **values) {
     for (uint64_t seed = first; seed < first + photos; ++seed) {
         made_file f;
         made_photo_open(seed, &f);
+        check_file(seed, &f);
+    }
+    for (uint64_t seed = first; seed < first + learned; ++seed) {
+        made_file f;
+        made_learned_open(seed, &f);
         check_file(seed, &f);
     }
     for (uint64_t seed = first; seed < first + STEEPEST; ++seed) {
