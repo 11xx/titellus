@@ -1,9 +1,10 @@
-#include "photo_weighted.h"
+#include "photo_contexts.h"
 
 #include <stdatomic.h>
 
 #include "cpu.h"
 #include "memory.h"
+#include "photo_light.h"
 #include "photo_plan.h"
 #include "photo_rows.h"
 #include "photo_stream.h"
@@ -44,6 +45,7 @@ enum {
 typedef struct photo_job {
     const tit_pixels *pixels;
     uint32_t group_dim;
+    bool is_light; /* all channels are, and only some rows are looked at before all are written */
     uint32_t columns;
     uint32_t count; /* of groups */
     uint32_t threads;
@@ -517,7 +519,7 @@ static bool open_job(photo_job *job, tit_pool *pool) {
     bool ok = job->workers != NULL && job->transforms != NULL && job->codes != NULL && job->photo->groups != NULL &&
               job->photo->group_bits != NULL;
     const uint64_t area = (uint64_t)pixels->width * pixels->height;
-    if (ok && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS)) {
+    if (ok && !job->is_light && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS)) {
         job->seen = tit_new((size_t)pixels->width * pixels->height * job->limits.channels * sizeof *job->seen);
         ok = job->seen != NULL;
     }
@@ -574,12 +576,41 @@ static bool make_plan(photo_job *job) {
     return put_shared(job, (job->count > 1U) ? &photo->shared_bits : &photo->group_bits[0]);
 }
 
+static bool is_for_lanes(const photo_job *job) {
+    return job->is_light && !job->limits.plain && tit_light_suits(job->count, job->threads);
+}
+
+static bool write_in_lanes(photo_job *job, tit_pool *pool) {
+    tit_light_photo *photo = tit_new(sizeof *photo);
+    bool ok = photo != NULL;
+    for (uint32_t i = 0; ok && i < job->count; ++i) {
+        tit_bits *out = &job->photo->group_bits[i];
+        ok = tit_bits_reserve(out, HEADER_BYTES);
+        if (ok) {
+            put_stream_header(out, job->transforms[i]);
+        }
+    }
+    if (ok) {
+        *photo = (tit_light_photo){
+            .pixels = job->pixels,
+            .transforms = job->transforms,
+            .channels = job->limits.channels,
+            .group_dim = job->group_dim,
+            .codes = job->codes,
+            .code_count = job->plan.codes,
+        };
+        for (uint32_t i = 0; i < job->limits.channels * TIT_CHANNEL_CELLS; ++i) {
+            photo->places[i] = job->packing[i] >> 16U | (((job->packing[i] & 31U) != 0U) ? 0xFFFF0000U : 0U);
+        }
+        ok = tit_light_write(photo, pool, job->photo->group_bits);
+    }
+    tit_drop(photo);
+    return ok;
+}
+
 static bool run_job(photo_job *job, tit_pool *pool) {
     tit_photo *photo = job->photo;
-    for (uint32_t c = 1; c < 3U && job->seen == NULL && job->pixels->view != NULL; ++c) {
-        job->limits.is_light[c] = true; /* large pictures are read half again as fast for a fiftieth more bytes */
-    }
-    if (job->pixels->cells != NULL &&
+    if (job->pixels->cells != NULL && !job->is_light &&
         !tit_photo_choose_ways(job->limits.is_light, pool, job->pixels, job->group_dim, job->limits.plain)) {
         return false;
     }
@@ -595,7 +626,13 @@ static bool run_job(photo_job *job, tit_pool *pool) {
     if (!make_plan(job)) {
         return false;
     }
-    tit_pool_run(pool, batch_count(job), write_batch, job);
+    if (is_for_lanes(job)) {
+        if (!write_in_lanes(job, pool)) {
+            return false;
+        }
+    } else {
+        tit_pool_run(pool, batch_count(job), write_batch, job);
+    }
     if (atomic_exchange(&job->too_large, false)) {
         /* By now every such place is known. */
         clear_groups(job);
@@ -613,8 +650,8 @@ static bool run_job(photo_job *job, tit_pool *pool) {
     return !atomic_load(&job->failed);
 }
 
-bool tit_photo_code_weighted(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim,
-                             bool plain) {
+bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim,
+                                bool is_light, bool plain) {
     const uint32_t columns = (pixels->width + group_dim - 1U) / group_dim;
     const uint32_t rows = (pixels->height + group_dim - 1U) / group_dim;
     const uint64_t area = (uint64_t)pixels->width * pixels->height;
@@ -640,12 +677,16 @@ bool tit_photo_code_weighted(tit_photo *photo, tit_pool *pool, const tit_pixels 
         .grid = tit_photo_choose_grid(area),
         .channels = channels,
         .most_codes = (codes < TIT_PHOTO_MAX_CODES) ? (uint32_t)codes : TIT_PHOTO_MAX_CODES,
-        .share = (area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS))
+        .share = (!is_light && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS))
                      ? 1.0F
                      : (float)group_dim / (float)probe_rows,
         .max_leaves = (nodes / 2U < TIT_TREE_LEAVES) ? (uint32_t)nodes / 2U : TIT_TREE_LEAVES,
         .plain = plain,
     };
+    for (uint32_t c = 0; c < channels; ++c) {
+        job->limits.is_light[c] = is_light;
+    }
+    job->is_light = is_light;
     const bool ok = open_job(job, pool) && run_job(job, pool);
     close_job(job);
     tit_drop(job);

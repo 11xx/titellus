@@ -1,0 +1,342 @@
+#include "photo_light.h"
+
+#include <stdatomic.h>
+
+#include "cpu.h"
+#include "memory.h"
+
+#if TIT_X86
+
+#include <immintrin.h>
+
+enum {
+    STRIP = 16, /* rows done at once; their numbers for all lanes fit the second cache */
+    AT_ONCE = 32, /* samples */
+    NIBBLE = 16, /* what a shuffle looks up */
+};
+
+/* A level for a size below 16, and one for the upper four bits of a larger size. Limits above 15 end such a run. */
+typedef struct level_table {
+    uint8_t small[NIBBLE];
+    uint8_t large[NIBBLE];
+} level_table;
+
+/* Groups of one size that are written at once. */
+typedef struct light_batch {
+    uint32_t first; /* in the list of groups */
+    uint32_t count;
+} light_batch;
+
+typedef struct light_writer {
+    const tit_light_photo *photo;
+    tit_bits *out;
+    tit_lane_codes lanes;
+    level_table misses;
+    level_table befores;
+    level_table slopes;
+    uint32_t *order; /* groups, those of one size side by side */
+    light_batch *batches;
+    uint32_t batch_count;
+    void **rooms; /* one for each thread, or null */
+    _Atomic bool failed;
+} light_writer;
+
+static uint8_t level_of(uint32_t size, const int16_t *limits, uint32_t count) {
+    uint32_t level = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        level += (size > (uint32_t)limits[i]) ? 1U : 0U;
+    }
+    return (uint8_t)level;
+}
+
+static void fill_levels(level_table *t, const int16_t *limits, uint32_t count) {
+    for (uint32_t i = 0; i < NIBBLE; ++i) {
+        t->small[i] = level_of(i, limits, count);
+        t->large[i] = level_of(i * NIBBLE, limits, count);
+    }
+}
+
+/* The numbers of a strip for each lane, then its samples with a row above them, then what the streams become. */
+static size_t strip_numbers(uint32_t width) {
+    return (size_t)width * STRIP + AT_ONCE;
+}
+
+static size_t row_stride(uint32_t width) {
+    return width + 2U * (size_t)TIT_PHOTO_PADDING;
+}
+
+static size_t room_for(uint32_t width, uint32_t height, uint32_t channels) {
+    return strip_numbers(width) * TIT_STREAM_LANES * sizeof(tit_packed) +
+           row_stride(width) * (STRIP + 1U) * TIT_PHOTO_CHANNELS * sizeof(int16_t) +
+           tit_stream_room((size_t)width * height * channels) * TIT_STREAM_LANES;
+}
+
+TIT_AVX2 static inline __m256i load(const int16_t *from) {
+    return _mm256_loadu_si256((const __m256i *)(const void *)from);
+}
+
+TIT_AVX2 static inline __m256i table_of(const uint8_t entries[NIBBLE]) {
+    return _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)(const void *)entries));
+}
+
+/* The levels of 32 sizes, which come in two vectors and leave with the halves of each apart. */
+TIT_AVX2 static inline __m256i levels(__m256i a, __m256i b, const level_table *t) {
+    const __m256i nibble = _mm256_set1_epi8(NIBBLE - 1);
+    const __m256i sizes = _mm256_packus_epi16(a, b);
+    const __m256i low = _mm256_and_si256(sizes, nibble);
+    const __m256i high = _mm256_and_si256(_mm256_srli_epi16(sizes, 4), nibble);
+    return _mm256_max_epu8(_mm256_shuffle_epi8(table_of(t->small), low), _mm256_shuffle_epi8(table_of(t->large), high));
+}
+
+/* The samples around 16 others. */
+typedef struct around {
+    __m256i left;
+    __m256i up;
+    __m256i up_left;
+} around;
+
+TIT_AVX2 static inline __attribute__((always_inline)) around look_around(const int16_t *at, const int16_t *up,
+                                                                         bool has_up) {
+    const __m256i left = load(at - 1);
+    return (around){.left = left, .up = has_up ? load(up) : left, .up_left = has_up ? load(up - 1) : left};
+}
+
+TIT_AVX2 static inline __m256i miss_gradient(__m256i value, const around *a) {
+    const __m256i low = _mm256_min_epi16(a->left, a->up);
+    const __m256i high = _mm256_max_epi16(a->left, a->up);
+    const __m256i sum = _mm256_sub_epi16(_mm256_add_epi16(a->left, a->up), a->up_left);
+    return _mm256_sub_epi16(value, _mm256_max_epi16(_mm256_min_epi16(sum, high), low));
+}
+
+/* The larger slope between the samples around. */
+TIT_AVX2 static inline __m256i slope_of(const around *a) {
+    return _mm256_max_epi16(_mm256_abs_epi16(_mm256_sub_epi16(a->left, a->up_left)),
+                            _mm256_abs_epi16(_mm256_sub_epi16(a->up_left, a->up)));
+}
+
+/* How far the samples to the left are from the plane through their own neighbours. */
+TIT_AVX2 static inline __attribute__((always_inline)) __m256i last_miss(const int16_t *at, const int16_t *up,
+                                                                        const around *a, bool has_up) {
+    const __m256i step = _mm256_sub_epi16(a->left, load(at - 2));
+    return _mm256_abs_epi16(has_up ? _mm256_sub_epi16(step, _mm256_sub_epi16(a->up_left, load(up - 2))) : step);
+}
+
+/* Predicts 16 samples as their cells say, and puts the codes of these above the numbers. */
+TIT_AVX2 static inline __m256i pack(const int *places, __m256i cells, __m256i value, const around *a) {
+    const __m256i even = _mm256_i32gather_epi32(places, _mm256_and_si256(cells, _mm256_set1_epi32(UINT16_MAX)), 4);
+    const __m256i odd = _mm256_i32gather_epi32(places, _mm256_srli_epi32(cells, 16), 4);
+    const __m256i codes = _mm256_blend_epi16(even, _mm256_slli_epi32(odd, 16), 0xAA);
+    const __m256i by_gradient = _mm256_blend_epi16(_mm256_srli_epi32(even, 16), odd, 0xAA);
+    const __m256i both = _mm256_add_epi16(a->left, a->up);
+    const __m256i mean = _mm256_srai_epi16(_mm256_sub_epi16(both, _mm256_srai_epi16(both, 15)), 1);
+    const __m256i left = _mm256_blendv_epi8(_mm256_sub_epi16(value, mean), miss_gradient(value, a), by_gradient);
+    const __m256i number = _mm256_xor_si256(_mm256_add_epi16(left, left), _mm256_srai_epi16(left, 15));
+    return _mm256_or_si256(number, codes);
+}
+
+/* The rows of one channel at hand, and those of the one before it. */
+typedef struct light_rows {
+    int16_t *at;
+    int16_t *up;
+    int16_t *before;
+    int16_t *before_up;
+} light_rows;
+
+/* The samples that stand in for those left of a row. */
+static void put_edge(int16_t *at, int16_t *up, bool has_up) {
+    const int16_t first = has_up ? up[0] : 0;
+    at[-1] = first;
+    at[-2] = 0;
+    up[-1] = first;
+    up[-2] = first;
+}
+
+/* Packs a row, and up to 31 numbers more. */
+TIT_AVX2 static inline __attribute__((always_inline)) void pack_row(const light_writer *w, const int *places,
+                                                                    const light_rows *r, uint32_t width, bool has_up,
+                                                                    bool has_before, tit_packed *out) {
+    enum { HALF = AT_ONCE / 2 };
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i steps = _mm256_set1_epi16(TIT_BEFORE_LEVELS * TIT_SLOPE_LEVELS | TIT_SLOPE_LEVELS << 8);
+    for (uint32_t x = 0; x < width; x += AT_ONCE) {
+        const int16_t *at[2] = {r->at + x, r->at + x + HALF};
+        const int16_t *up[2] = {r->up + x, r->up + x + HALF};
+        const around a[2] = {look_around(at[0], up[0], has_up), look_around(at[1], up[1], has_up)};
+        const __m256i miss =
+            levels(last_miss(at[0], up[0], &a[0], has_up), last_miss(at[1], up[1], &a[1], has_up), &w->misses);
+        const __m256i slope = levels(slope_of(&a[0]), slope_of(&a[1]), &w->slopes);
+        __m256i before = zero;
+        if (has_before) {
+            const int16_t *b[2] = {r->before + x, r->before + x + HALF};
+            const around c[2] = {look_around(b[0], r->before_up + x, has_up),
+                                 look_around(b[1], r->before_up + x + HALF, has_up)};
+            before = levels(_mm256_abs_epi16(miss_gradient(load(b[0]), &c[0])),
+                            _mm256_abs_epi16(miss_gradient(load(b[1]), &c[1])), &w->befores);
+        }
+        const __m256i low = _mm256_add_epi16(_mm256_maddubs_epi16(_mm256_unpacklo_epi8(miss, before), steps),
+                                             _mm256_unpacklo_epi8(slope, zero));
+        const __m256i high = _mm256_add_epi16(_mm256_maddubs_epi16(_mm256_unpackhi_epi8(miss, before), steps),
+                                              _mm256_unpackhi_epi8(slope, zero));
+        _mm256_storeu_si256((__m256i *)(void *)(out + x), pack(places, low, load(at[0]), &a[0]));
+        _mm256_storeu_si256((__m256i *)(void *)(out + x + HALF), pack(places, high, load(at[1]), &a[1]));
+    }
+}
+
+/* Packs a strip of one channel of a group. rows holds its samples, those of the row above first. */
+TIT_AVX2 static void pack_strip(const light_writer *w, const tit_photo_group *g, uint32_t channel, uint32_t first,
+                                uint32_t end, int16_t *rows, tit_packed *out) {
+    const size_t stride = row_stride(g->width);
+    const int *places = (const int *)(const void *)(w->photo->places + (size_t)channel * TIT_CHANNEL_CELLS);
+    int16_t *of[TIT_PHOTO_CHANNELS];
+    for (uint32_t c = 0; c < TIT_PHOTO_CHANNELS; ++c) {
+        of[c] = rows + c * (STRIP + 1U) * stride + TIT_PHOTO_PADDING;
+    }
+    for (uint32_t y = (first > 0U) ? first - 1U : 0U; y < end; ++y) {
+        int16_t *to[TIT_PHOTO_CHANNELS];
+        for (uint32_t c = 0; c < TIT_PHOTO_CHANNELS; ++c) {
+            to[c] = of[c] + (y + 1U - first) * stride;
+        }
+        tit_photo_load_row(g, y, to, false);
+    }
+    const bool has_before = tit_has_before(channel);
+    for (uint32_t y = first; y < end; ++y, out += g->width) {
+        const size_t row = (y + 1U - first) * stride;
+        const light_rows r = {
+            .at = of[channel] + row,
+            .up = of[channel] + row - stride,
+            .before = of[has_before ? channel - 1U : 0U] + row,
+            .before_up = of[has_before ? channel - 1U : 0U] + row - stride,
+        };
+        put_edge(r.at, r.up, y > 0U);
+        put_edge(r.before, r.before_up, y > 0U);
+        if (y == 0U) {
+            pack_row(w, places, &r, g->width, false, has_before, out);
+        } else if (has_before) {
+            pack_row(w, places, &r, g->width, true, true, out);
+        } else {
+            pack_row(w, places, &r, g->width, true, false, out);
+        }
+    }
+}
+
+static bool write_groups(const light_writer *w, void *room, const light_batch *batch) {
+    const uint32_t *order = w->order + batch->first;
+    tit_photo_group groups[TIT_STREAM_LANES];
+    for (uint32_t i = 0; i < batch->count; ++i) {
+        groups[i] = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, order[i]);
+        groups[i].transform = w->photo->transforms[order[i]];
+    }
+    const uint32_t width = groups[0].width;
+    tit_packed *numbers = room;
+    int16_t *rows = (int16_t *)room + strip_numbers(width) * TIT_STREAM_LANES;
+    uint8_t *streams = (uint8_t *)(rows + row_stride(width) * (STRIP + 1U) * TIT_PHOTO_CHANNELS);
+    const size_t each = tit_stream_room((size_t)width * groups[0].height * groups[0].channels);
+    const tit_packed *from[TIT_STREAM_LANES];
+    tit_backward ends[TIT_STREAM_LANES];
+    for (uint32_t i = 0; i < TIT_STREAM_LANES; ++i) {
+        from[i] = numbers + ((i < batch->count) ? i : 0U) * strip_numbers(width); /* spare lanes repeat the first */
+        ends[i] = (tit_backward){.at = streams + (i + 1U) * each, .state = TIT_ANS_INITIAL};
+    }
+    for (uint32_t c = groups[0].channels; c-- > 0U;) {
+        for (uint32_t end = groups[0].height; end > 0U;) {
+            const uint32_t first = (end - 1U) / STRIP * STRIP;
+            for (uint32_t i = 0; i < batch->count; ++i) {
+                pack_strip(w, &groups[i], c, first, end, rows, numbers + i * strip_numbers(width));
+            }
+            tit_lanes_put(&w->lanes, w->photo->codes, from, (size_t)width * (end - first), ends);
+            end = first;
+        }
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < batch->count; ++i) {
+        ok = tit_backward_append(&w->out[order[i]], &ends[i], streams + (i + 1U) * each) && ok;
+    }
+    return ok;
+}
+
+static void write_batch(void *context, uint32_t worker, uint32_t index) {
+    light_writer *w = context;
+    if (w->rooms[worker] == NULL) {
+        const tit_photo_group g = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, 0U);
+        w->rooms[worker] = tit_new(room_for(g.width, g.height, g.channels));
+    }
+    if (w->rooms[worker] == NULL || !write_groups(w, w->rooms[worker], &w->batches[index])) {
+        atomic_store(&w->failed, true);
+    }
+}
+
+/* Puts groups of one size side by side: whole ones, then those at the right edge, at the lower one and in the corner. */
+static void make_batches(light_writer *w, uint32_t groups) {
+    enum { SIZES = 4 };
+    const tit_light_photo *p = w->photo;
+    const tit_photo_group whole = tit_photo_group_at(p->pixels, p->channels, p->group_dim, 0U);
+    uint32_t count = 0;
+    for (uint32_t size = 0; size < SIZES; ++size) {
+        const uint32_t start = count;
+        for (uint32_t i = 0; i < groups; ++i) {
+            const tit_photo_group g = tit_photo_group_at(p->pixels, p->channels, p->group_dim, i);
+            if (((g.width < whole.width) ? 1U : 0U) + ((g.height < whole.height) ? 2U : 0U) == size) {
+                w->order[count++] = i;
+            }
+        }
+        for (uint32_t first = start; first < count; first += TIT_STREAM_LANES) {
+            const uint32_t left = count - first;
+            w->batches[w->batch_count++] =
+                (light_batch){.first = first, .count = (left < TIT_STREAM_LANES) ? left : TIT_STREAM_LANES};
+        }
+    }
+}
+
+bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out) {
+    const uint32_t groups = ((photo->pixels->width + photo->group_dim - 1U) / photo->group_dim) *
+                            ((photo->pixels->height + photo->group_dim - 1U) / photo->group_dim);
+    const uint32_t threads = tit_pool_threads(pool);
+    light_writer *w = tit_new_zeroed(1, sizeof *w);
+    if (w == NULL) {
+        return false;
+    }
+    w->photo = photo;
+    w->out = out;
+    w->order = tit_new(groups * sizeof *w->order);
+    w->batches = tit_new(groups * sizeof *w->batches);
+    w->rooms = tit_new_zeroed(threads, sizeof *w->rooms);
+    bool ok = w->order != NULL && w->batches != NULL && w->rooms != NULL;
+    if (ok) {
+        tit_lanes_prepare(&w->lanes, photo->codes, photo->code_count);
+        fill_levels(&w->misses, tit_miss_limits, TIT_ERROR_LEVELS - 1U);
+        fill_levels(&w->befores, tit_before_limits, TIT_BEFORE_LEVELS - 1U);
+        fill_levels(&w->slopes, tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
+        make_batches(w, groups);
+        tit_pool_run(pool, w->batch_count, write_batch, w);
+        ok = !atomic_load(&w->failed);
+    }
+    for (uint32_t i = 0; w->rooms != NULL && i < threads; ++i) {
+        tit_drop(w->rooms[i]);
+    }
+    tit_drop(w->rooms);
+    tit_drop(w->batches);
+    tit_drop(w->order);
+    tit_drop(w);
+    return ok;
+}
+
+bool tit_light_suits(uint32_t groups, uint32_t threads) {
+    return tit_cpu_has_avx2() && groups / threads >= TIT_STREAM_LANES / 2U;
+}
+
+#else
+
+bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out) {
+    (void)photo;
+    (void)pool;
+    (void)out;
+    return false;
+}
+
+bool tit_light_suits(uint32_t groups, uint32_t threads) {
+    (void)groups;
+    (void)threads;
+    return false;
+}
+
+#endif

@@ -221,7 +221,7 @@ static void check_rgba(tit_pool *one, tit_pool *many, const tit_pixels *p) {
                 cells[(size_t)y * p->width + x] = (v & 255U) | (v >> 8U & 255U) << 9U | (v >> 16U & 255U) << 18U;
             }
         }
-        const tit_pixels q = {.cells = rows, .width = p->width, .height = p->height, .has_time = p->has_time};
+        const tit_pixels q = {.cells = rows, .width = p->width, .height = p->height, .pace = p->pace};
         check_sheet(one, many, &q);
         check_quick(one, many, &q, TIT_MIN_GROUP_DIM);
         free(rows);
@@ -370,7 +370,7 @@ static void check_surprise(tit_pool *one, tit_pool *many, uint32_t width, uint32
             row[left + 3U + x] = (sign == '+') ? high << 9U | low << 18U : (sign == '-') ? low << 9U | high << 18U : 0U;
         }
     }
-    const tit_pixels p = {.cells = rows, .width = width, .height = height, .has_time = true};
+    const tit_pixels p = {.cells = rows, .width = width, .height = height, .pace = TIT_PHOTO_UNHURRIED};
     tit_photo plain;
     tit_photo fast;
     CHECK(tit_photo_code_plainly(&plain, one, &p, TIT_MIN_GROUP_DIM));
@@ -484,7 +484,7 @@ static void draw_all(tit_view *v, uint8_t *rgba, drawing kind, uint32_t *random)
 static void check_groups(void) {
     static const uint32_t sizes[][3] = {{8000U, 8000U, 128U}, {7456257U, 4U, 256U}, {4U, 7456257U, 256U}};
     for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
-        const tit_pixels pixels = {.width = sizes[i][0], .height = sizes[i][1], .has_time = true};
+        const tit_pixels pixels = {.width = sizes[i][0], .height = sizes[i][1], .pace = TIT_PHOTO_UNHURRIED};
         const uint32_t dim = tit_photo_group_dim(&pixels);
         CHECK(dim == sizes[i][2] && tit_section_count(pixels.width, pixels.height, dim) <= TIT_MAX_SECTIONS);
     }
@@ -515,8 +515,15 @@ int main(void) {
     static const drawing large[] = {DRAW_EXTREME_NOISE, DRAW_PATCHWORK};
     for (uint32_t i = 0; i < sizeof large / sizeof *large; ++i) {
         tit_view v = {.width = LARGE_WIDTH, .height = LARGE_HEIGHT, .bytes = 4U};
-        const tit_pixels p = {.view = &v, .width = v.width, .height = v.height, .has_alpha = i == 0U, .has_time = true};
+        const tit_pixels p = {
+            .view = &v, .width = v.width, .height = v.height, .has_alpha = i == 0U, .pace = TIT_PHOTO_UNHURRIED};
         draw_all(&v, rgba, large[i], &random);
+        check_rgba(one, many, &p);
+    }
+    for (uint32_t kind = 0; kind < DRAWINGS; ++kind) { /* just too large for the weighted guess */
+        tit_view v = {.width = 743U, .height = 353U, .bytes = 4U};
+        const tit_pixels p = {.view = &v, .width = v.width, .height = v.height};
+        draw_all(&v, rgba, (drawing)kind, &random);
         check_rgba(one, many, &p);
     }
     check_surprise(one, many, 300U, 128U, 0U);

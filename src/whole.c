@@ -20,7 +20,6 @@ typedef struct whole {
 enum {
     ROWS_AT_ONCE = 64,
     UNHURRIED_PIXELS = 1 << 20, /* of a picture that is not opaque; larger ones are most often drawings */
-    UNHURRIED_PHOTO_PIXELS = 1 << 20, /* which take some thirty milliseconds the slower way */
 };
 
 typedef struct search {
@@ -61,7 +60,7 @@ static tit_frame frame_of(const whole *w) {
     };
 }
 
-static bool add_photo(whole *w, bool has_time) {
+static bool add_photo(whole *w, tit_photo_pace pace) {
     const tit_view *v = w->view;
     if (v->deep != NULL) {
         return tit_add_deep_photo(&w->as_photo, w->pool, &(tit_deep_photo){.frame = frame_of(w), .deep = v->deep});
@@ -71,7 +70,7 @@ static bool add_photo(whole *w, bool has_time) {
         .width = v->width,
         .height = v->height,
         .has_alpha = w->has_alpha,
-        .has_time = has_time || (uint64_t)v->width * v->height <= UNHURRIED_PHOTO_PIXELS,
+        .pace = pace,
     };
     tit_photo photo = {0};
     const uint32_t group_dim = tit_photo_group_dim(&pixels);
@@ -126,11 +125,12 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
     const float shaded_from = 1.2F;
     const float open_to = has_alpha ? 2.0F : shaded_from;
     const bool is_small = (uint64_t)view->width * view->height <= UNHURRIED_PIXELS;
+    const tit_photo_pace pace = (way == TIT_WHOLE_FRAME) ? TIT_PHOTO_HURRIED : TIT_PHOTO_USUAL;
     if (way == TIT_WHOLE_ICON && all->map_cost > shaded_from) {
         tit_file frames = {0};
         candidate folded;
         bool fits = false;
-        if (!tit_add_folded(&frames, pool, view, is_small, &fits)) {
+        if (!tit_add_folded(&frames, pool, view, is_small ? TIT_PHOTO_UNHURRIED : TIT_PHOTO_USUAL, &fits)) {
             return false;
         }
         if (fits) {
@@ -139,11 +139,12 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
     }
     bool ok = true;
     if (way == TIT_WHOLE_BOTH || (all->map_cost >= open_from && all->map_cost <= open_to)) {
-        ok = add_photo(&w, has_alpha && is_small) && add_drawing(&w, tit_file_size(&w.as_photo));
+        ok = add_photo(&w, (has_alpha && is_small) ? TIT_PHOTO_UNHURRIED : pace) &&
+             add_drawing(&w, tit_file_size(&w.as_photo));
     } else if (all->map_cost > open_to) {
-        ok = add_photo(&w, false);
+        ok = add_photo(&w, pace);
     } else {
-        ok = add_drawing(&w, 0U) && (w.drawing_fits || add_photo(&w, false));
+        ok = add_drawing(&w, 0U) && (w.drawing_fits || add_photo(&w, pace));
     }
     candidate drawing;
     candidate photo;

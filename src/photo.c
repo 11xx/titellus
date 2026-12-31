@@ -4,7 +4,7 @@
 #include "memory.h"
 #include "photo_pairs.h"
 #include "photo_quick.h"
-#include "photo_weighted.h"
+#include "photo_contexts.h"
 
 enum {
     WEIGHTED_PIXELS = 1 << 18, /* up to here it takes a few milliseconds at most, and saves a tenth or more */
@@ -18,7 +18,7 @@ static uint64_t area_of(const tit_pixels *pixels) {
 }
 
 static bool is_weighted(const tit_pixels *pixels) {
-    return area_of(pixels) <= WEIGHTED_PIXELS || pixels->has_time;
+    return area_of(pixels) <= WEIGHTED_PIXELS || pixels->pace == TIT_PHOTO_UNHURRIED;
 }
 
 uint32_t tit_photo_group_dim(const tit_pixels *pixels) {
@@ -36,8 +36,9 @@ static uint64_t size_of(const tit_photo *photo) {
 
 static bool code(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim, bool plain) {
     assert((pixels->view != NULL) != (pixels->cells != NULL));
-    if (is_weighted(pixels)) {
-        return tit_photo_code_weighted(photo, pool, pixels, group_dim, plain);
+    const bool weighted = is_weighted(pixels);
+    if (weighted || (pixels->pace != TIT_PHOTO_HURRIED && !pixels->has_alpha)) {
+        return tit_photo_code_by_contexts(photo, pool, pixels, group_dim, !weighted, plain);
     }
     const tit_pairs_result pairs =
         pixels->has_alpha ? TIT_PAIRS_UNSUITED : tit_photo_code_pairs(photo, pool, pixels, group_dim, plain, false);

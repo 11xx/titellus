@@ -4,7 +4,7 @@
 #include "photo.h"
 
 /*
- * Codes large pictures in a seventh of the time that photo_weighted.h takes, for a tenth more bytes: with the levels of
+ * Codes large pictures in half the time that photo_contexts.h takes, for a tenth more bytes: with the levels of
  * photo_fixed.h, a plan that rests on a few rows of some groups, and prefix codes. The tree has more nodes than the
  * format allows some pictures of less than 1 << 14 pixels.
  */

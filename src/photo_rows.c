@@ -16,9 +16,9 @@ enum {
 };
 
 const int16_t tit_error_limits[TIT_ERROR_LEVELS - 1] = {0, 2, 4, 7, 11, 16, 23, 33, 47, 70, 110, 180, 300};
-const int16_t tit_miss_limits[TIT_ERROR_LEVELS - 1] = {0, 1, 2, 3, 5, 8, 12, 18, 27, 40, 60, 90, 140};
-const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1] = {0, 1, 3, 8, 20};
-const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1] = {0, 2, 6, 14, 30};
+const int16_t tit_miss_limits[TIT_ERROR_LEVELS - 1] = {0, 1, 2, 3, 5, 8, 11, 15, 31, 47, 63, 95, 143};
+const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1] = {0, 1, 3, 7, 15};
+const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1] = {0, 2, 6, 15, 31};
 
 /* A number below most, without order. */
 static uint32_t scatter(uint32_t i, uint32_t most) {
