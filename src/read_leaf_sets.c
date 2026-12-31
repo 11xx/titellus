@@ -38,6 +38,8 @@ static int32_t axis_of(int16_t property, bool *is_size) {
         return TIT_SET_UP;
     case TIT_LEFT_LESS_GUESS:
         return TIT_SET_LEFT_LESS_GUESS;
+    case TIT_WEIGHTED_ERROR:
+        return TIT_SET_WEIGHTED_ERROR;
     case TIT_GRADIENT:
         return TIT_SET_GRADIENT;
     case TIT_LEFT_SLOPE:
@@ -87,6 +89,9 @@ static bool add_question(maker *m, const tit_read_node *n) {
         return false;
     }
     limit_list *list = &m->values[axis];
+    if (axis == TIT_SET_WEIGHTED_ERROR && (n->value < -REACH || n->value >= REACH)) {
+        return false; /* errors may go beyond, where they are taken for the last ones within */
+    }
     if (is_size && n->value < 0) {
         return true;
     }
@@ -100,7 +105,7 @@ static bool add_questions(maker *m) {
         const tit_read_node *n = &m->tree->nodes[i];
         if (n->property == TIT_READ_LEAF) {
             leaves += 1U;
-            if (leaves > TIT_SET_LEAVES || n->multiplier != 1U || n->predictor == (uint8_t)TIT_PREDICT_WEIGHTED) {
+            if (leaves > TIT_SET_LEAVES || n->multiplier != 1U) {
                 return false;
             }
         } else if (!add_question(m, n)) {
@@ -114,9 +119,8 @@ static bool add_questions(maker *m) {
 static uint32_t number_leaves(maker *m) {
     const tit_read_node *nodes = m->tree->nodes;
     for (uint32_t i = m->tree->count; i-- > 0U;) {
-        m->leaves[i] = (nodes[i].property == TIT_READ_LEAF)
-                           ? 1U
-                           : m->leaves[nodes[i].next] + m->leaves[nodes[i].next + 1U];
+        m->leaves[i] =
+            (nodes[i].property == TIT_READ_LEAF) ? 1U : m->leaves[nodes[i].next] + m->leaves[nodes[i].next + 1U];
     }
     m->first_leaf[0] = 0;
     for (uint32_t i = 0; i < m->tree->count; ++i) {
@@ -226,7 +230,7 @@ static void fill_answers(const maker *m, uint32_t log_alphabet, tit_leaf_sets *s
 static const int8_t pair_axes[TIT_SET_PAIRS][2] = {
     {TIT_SET_LEFT, TIT_SET_OUTER_SLOPE},
     {TIT_SET_GRADIENT, TIT_SET_LEFT_SLOPE},
-    {TIT_SET_LEFT_LESS_GUESS, -1},
+    {TIT_SET_LEFT_LESS_GUESS, TIT_SET_WEIGHTED_ERROR},
     {TIT_SET_UP, TIT_SET_UPPER_SLOPE},
     {TIT_SET_UP_SLOPE, TIT_SET_RIGHT_SLOPE},
     {TIT_SET_BEFORE_VALUES, TIT_SET_BEFORE_VALUES + 1},
@@ -268,7 +272,8 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
     fill_stretches(m, TIT_ROW, &m->rows, s->rows);
     fill_stretches(m, TIT_COLUMN, &m->columns, s->columns);
     const uintptr_t behind = (uintptr_t)(s->columns + m->columns.count + 1U);
-    tit_leaf_set *next = (tit_leaf_set *)(void *)(memory + (behind + SET_BYTES - 1U) / SET_BYTES * SET_BYTES - (uintptr_t)memory);
+    tit_leaf_set *next =
+        (tit_leaf_set *)(void *)(memory + (behind + SET_BYTES - 1U) / SET_BYTES * SET_BYTES - (uintptr_t)memory);
     tit_leaf_set always = s->columns[0].set;
     if (m->columns.count > 0U) {
         always = full_set(m);

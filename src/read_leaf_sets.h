@@ -24,6 +24,7 @@ typedef enum tit_set_axis {
     TIT_SET_GRADIENT,
     TIT_SET_LEFT_SLOPE,
     TIT_SET_LEFT_LESS_GUESS,
+    TIT_SET_WEIGHTED_ERROR, /* kept within the reach */
     TIT_SET_UP,
     TIT_SET_UPPER_SLOPE,
     TIT_SET_UP_SLOPE,

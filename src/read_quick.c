@@ -166,7 +166,7 @@ TIT_NUMBER_INLINE uint16_t judge(const quick_plane *q, int32_t up_left, int32_t 
 
 /* The same for columns from from up to but without to. up_size is what a level of the sample above counts for. */
 TIT_NUMBER_INLINE void judge_above(const quick_plane *q, uint32_t up_size, const int32_t *up, uint32_t from,
-                                      uint32_t to) {
+                                   uint32_t to) {
     const tit_limit_list *limits = &q->cells.limits[TIT_AXIS_UP];
     const uint32_t last = q->width - 1U;
     uint16_t *above = q->above;
@@ -273,8 +273,7 @@ static span read_top_row(const quick_plane *q, const row_cells *cells, int32_t *
 }
 
 /* Reads a row below others whose leaves differ. */
-TIT_NUMBER_INLINE span read_row_mixed(const quick_plane *q, const row_cells *cells, int32_t *row,
-                                         const int32_t *up) {
+TIT_NUMBER_INLINE span read_row_mixed(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
     int32_t guesses[1U << PREDICTOR_BITS] = {0};
     const uint32_t width = q->width;
     tit_symbols *symbols = q->symbols;
@@ -316,8 +315,7 @@ TIT_NUMBER_INLINE span read_row_mixed(const quick_plane *q, const row_cells *cel
 }
 
 /* The same when all leaves predict alike, in a way that goes on as the row above does where changes are zero. */
-TIT_NUMBER_INLINE span read_row_alike(const quick_plane *q, const row_cells *cells, int32_t *row,
-                                         const int32_t *up) {
+TIT_NUMBER_INLINE span read_row_alike(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
     const bool selects = q->cells.selects;
     const uint32_t width = q->width;
     tit_symbols *symbols = q->symbols;
@@ -351,7 +349,8 @@ TIT_NUMBER_INLINE span read_row_alike(const quick_plane *q, const row_cells *cel
         } else {
             value = tit_symbols_copy(symbols);
         }
-        const int32_t guess = selects ? tit_select_near(c.left, up[x], c.up_left) : tit_gradient(c.left, up[x], c.up_left);
+        const int32_t guess =
+            selects ? tit_select_near(c.left, up[x], c.up_left) : tit_gradient(c.left, up[x], c.up_left);
         c.left = row[x] = tit_wrap_add(guess, tit_unpack_signed(value));
         c.up_left = up[x];
         changed.from = (changed.from == width) ? x : changed.from;

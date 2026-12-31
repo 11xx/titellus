@@ -39,7 +39,7 @@ TIT_NUMBER_INLINE int32_t tit_select_near(int32_t left, int32_t up, int32_t up_l
 
 /* The next number, whose code starts at first. False in front of a copy, whose token has been taken then. */
 TIT_NUMBER_INLINE bool tit_next_number(const tit_coding *coding, size_t first, uint32_t *state, tit_in *in,
-                                      uint32_t *value) {
+                                       uint32_t *value) {
     const uint32_t slot_bits = TIT_ANS_LOG_SCALE - (uint32_t)coding->codes.log_alphabet;
     tit_in_fill(in);
     const uint32_t place = *state & (TIT_ANS_SCALE - 1U);
