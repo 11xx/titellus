@@ -37,19 +37,34 @@ TIT_NUMBER_INLINE int32_t tit_select_near(int32_t left, int32_t up, int32_t up_l
     return (((down < 0) ? -down : down) < ((across < 0) ? -across : across)) ? left : up;
 }
 
+/* Codes that are packed, held in a loop. */
+typedef struct tit_packed_codes {
+    const uint32_t *slots;
+    const tit_quick_symbol *symbols;
+    uint32_t slot_bits;
+} tit_packed_codes;
+
+static inline tit_packed_codes tit_packed_codes_of(const tit_coding *coding) {
+    return (tit_packed_codes){
+        .slots = coding->quick_slots,
+        .symbols = coding->quick_symbols,
+        .slot_bits = TIT_ANS_LOG_SCALE - (uint32_t)coding->codes.log_alphabet,
+    };
+}
+
 /* The next number, whose code starts at first. False in front of a copy, whose token has been taken then. */
-TIT_NUMBER_INLINE bool tit_next_number(const tit_coding *coding, size_t first, uint32_t *state, tit_in *in,
+TIT_NUMBER_INLINE bool tit_take_number(const tit_packed_codes *codes, size_t first, uint32_t *state, tit_in *in,
                                        uint32_t *value) {
-    const uint32_t slot_bits = TIT_ANS_LOG_SCALE - (uint32_t)coding->codes.log_alphabet;
+    const uint32_t slot_bits = codes->slot_bits;
     tit_in_fill(in);
     const uint32_t place = *state & (TIT_ANS_SCALE - 1U);
     const uint32_t number = place >> slot_bits;
     const uint32_t within = place & ((1U << slot_bits) - 1U);
-    const uint32_t slot = coding->quick_slots[first + number];
+    const uint32_t slot = codes->slots[first + number];
     const bool is_own = within < (slot & UINT8_MAX);
     const uint32_t symbol = is_own ? number : (slot >> 8U & UINT8_MAX);
     const uint32_t offset = within + (is_own ? 0U : slot >> 16U);
-    const tit_quick_symbol *s = &coding->quick_symbols[first + symbol];
+    const tit_quick_symbol *s = &codes->symbols[first + symbol];
     const uint32_t freq = s->freq;
     const uint32_t next = (freq & (TIT_NUMBER_COPY - 1U)) * (*state >> TIT_ANS_LOG_SCALE) + offset;
     /* Both ways to go on are worked out before it is known which one is right. */
@@ -63,6 +78,12 @@ TIT_NUMBER_INLINE bool tit_next_number(const tit_coding *coding, size_t first, u
     *value = s->least + (uint32_t)((in->bits & ((UINT64_C(1) << extra) - 1U)) << s->shift);
     tit_in_drop(in, extra);
     return (freq & TIT_NUMBER_COPY) == 0U;
+}
+
+TIT_NUMBER_INLINE bool tit_next_number(const tit_coding *coding, size_t first, uint32_t *state, tit_in *in,
+                                       uint32_t *value) {
+    const tit_packed_codes codes = tit_packed_codes_of(coding);
+    return tit_take_number(&codes, first, state, in, value);
 }
 
 /* The copy whose token was taken last. */

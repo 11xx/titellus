@@ -292,18 +292,6 @@ static __attribute__((noinline)) void read_row_weighted_copies(plane_reader *r, 
     read_row(r, y, row, x, end, true, true);
 }
 
-static void read_part(plane_reader *r, uint32_t y, int32_t *row, uint32_t x, uint32_t end) {
-    const bool copies = r->symbols->codes->copies;
-    if (x >= end) {
-        return;
-    }
-    if (tit_tree_uses_weighted(r->tree)) {
-        (copies ? read_row_weighted_copies : read_row_weighted)(r, y, row, x, end);
-    } else {
-        (copies ? read_row_copies : read_row_plain)(r, y, row, x, end);
-    }
-}
-
 /* Whether all leaves turn a number into the same sample, so that a copied number needs no way through the tree. */
 static bool are_leaves_alike(const tit_read_tree *tree) {
     const tit_read_node *first = NULL;
@@ -365,8 +353,8 @@ static bool are_alike(const tit_plane *a, const tit_plane *b) {
     return a->width == b->width && a->height == b->height && a->shift_x == b->shift_x && a->shift_y == b->shift_y;
 }
 
-/* Fills in, for a row, the properties that ask about earlier planes of the same shape, the nearest one first. */
-static void set_before(plane_reader *r, const tit_modular *m, uint32_t plane, uint32_t y) {
+/* Fills in, for a part of a row, what is asked about earlier planes of the same shape, the nearest one first. */
+static void set_before(plane_reader *r, const tit_modular *m, uint32_t plane, uint32_t y, uint32_t from, uint32_t end) {
     uint32_t k = 0;
     for (uint32_t j = plane; j-- > 0U && k < r->before_count;) {
         const tit_plane *p = &m->planes[j];
@@ -374,7 +362,7 @@ static void set_before(plane_reader *r, const tit_modular *m, uint32_t plane, ui
             continue;
         }
         const int32_t *row = p->data + (size_t)y * p->stride;
-        for (uint32_t x = 0; x < p->width; ++x) {
+        for (uint32_t x = from; x < end; ++x) {
             const int64_t left = (x > 0U) ? row[x - 1U] : 0;
             const int64_t up = (y > 0U) ? *(row + x - p->stride) : left;
             const int64_t up_left = (x > 0U && y > 0U) ? *(row + x - 1 - p->stride) : left;
@@ -386,6 +374,22 @@ static void set_before(plane_reader *r, const tit_modular *m, uint32_t plane, ui
             to[3] = shorten(off);
         }
         k += TIT_BEFORE_PROPERTIES;
+    }
+}
+
+static void read_part(plane_reader *r, const tit_modular *m, uint32_t plane, uint32_t y, int32_t *row, uint32_t x,
+                      uint32_t end) {
+    const bool copies = r->symbols->codes->copies;
+    if (x >= end) {
+        return;
+    }
+    if (r->before_count > 0U) {
+        set_before(r, m, plane, y, x, end);
+    }
+    if (tit_tree_uses_weighted(r->tree)) {
+        (copies ? read_row_weighted_copies : read_row_weighted)(r, y, row, x, end);
+    } else {
+        (copies ? read_row_copies : read_row_plain)(r, y, row, x, end);
     }
 }
 
@@ -446,9 +450,6 @@ static titellus_status read_rows(tit_guard *guard, plane_reader *r, const tit_mo
     const bool is_flat = is_plane_flat(r, &value);
     int32_t *row = r->plane->data;
     for (uint32_t y = 0; y < r->plane->height; ++y) {
-        if (r->before_count > 0U) {
-            set_before(r, m, plane, y);
-        }
         if (is_flat) {
             fill_row(row, r->plane->width, value);
         } else if (has_runs) {
@@ -459,10 +460,10 @@ static titellus_status read_rows(tit_guard *guard, plane_reader *r, const tit_mo
             }
             uint32_t x = 0;
             if (r->by_sets != NULL) {
-                read_part(r, y, row, 0U, tit_set_reader_start(r->by_sets));
+                read_part(r, m, plane, y, row, 0U, tit_set_reader_start(r->by_sets));
                 x = tit_set_reader_row(r->by_sets, y, row);
             }
-            read_part(r, y, row, x, r->plane->width);
+            read_part(r, m, plane, y, row, x, r->plane->width);
         }
         if (tit_in_failed(r->in)) {
             return TITELLUS_DAMAGED;

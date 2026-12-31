@@ -10,10 +10,11 @@
  * put together before its row is read, and then only what the sample to the left decides is still open.
  */
 enum {
-    TIT_SET_WORDS = 4,
-    TIT_SET_LEAVES = 64 * TIT_SET_WORDS,
+    TIT_SET_MOST_WORDS = 16,
+    TIT_SET_LEAVES = 64 * TIT_SET_MOST_WORDS,
     TIT_SET_SAMPLE = 1024, /* no sample may be larger, without its sign, */
     TIT_SET_REACH = 4 * TIT_SET_SAMPLE, /* which keeps all that questions ask for within this */
+    TIT_SET_VALUES = 2 * TIT_SET_REACH + 1,
     TIT_SET_BEFORE = 3, /* earlier channels that questions may reach back to */
 };
 
@@ -33,14 +34,16 @@ typedef enum tit_set_axis {
     TIT_SET_AXES = TIT_SET_BEFORE_VALUES + 2 * TIT_SET_BEFORE,
 } tit_set_axis;
 
-typedef struct tit_leaf_set {
-    uint64_t of[TIT_SET_WORDS];
-} tit_leaf_set;
-
-/* Two values that share a table, with a set for each pair of their levels. */
-enum {
-    TIT_SET_PAIRS = 5 + TIT_SET_BEFORE,
-};
+/* Values that share a table, with a set for each pair of their levels. */
+typedef enum tit_set_pair {
+    TIT_PAIR_LEFT = 0, /* left, and outer slope */
+    TIT_PAIR_GRADIENT, /* gradient, and left slope */
+    TIT_PAIR_MISS, /* left less guess, and weighted error */
+    TIT_PAIR_UP, /* up, and upper slope */
+    TIT_PAIR_SLOPES, /* up slope, and right slope */
+    TIT_PAIR_BEFORE, /* value and miss of the gradient, one pair for each earlier channel */
+    TIT_SET_PAIRS = TIT_PAIR_BEFORE + TIT_SET_BEFORE,
+} tit_set_pair;
 
 typedef struct tit_leaf_answer {
     uint32_t first; /* where the slots of its code start */
@@ -49,27 +52,28 @@ typedef struct tit_leaf_answer {
     uint32_t code;
 } tit_leaf_answer;
 
-/* The rows, or the columns, up to and with the last one that a set holds for. */
+/* Rows or columns for which the same set holds. */
 typedef struct tit_set_stretch {
-    uint32_t last;
-    tit_leaf_set set;
+    uint32_t last; /* of them */
+    uint32_t place; /* of the set */
 } tit_set_stretch;
 
+/* All tables lie one behind the other, so that a loop needs a single pointer for them. */
 typedef struct tit_leaf_sets {
-    uint32_t words; /* of a set that are in use */
+    uint32_t words; /* of 64 bits in a set: 1, or a multiple of 4 */
     uint32_t predictors; /* a bit for each one */
-    uint32_t earlier; /* channels that are asked about */
-    bool uses[TIT_SET_PAIRS];
-    uint16_t *levels[TIT_SET_AXES]; /* for each value, from -TIT_SET_REACH on, where its sets start in their table */
-    tit_leaf_set *pairs[TIT_SET_PAIRS];
+    uint32_t earlier; /* channels that are asked about and there */
     tit_set_stretch *rows;
     tit_set_stretch *columns; /* or null when nothing asks for them */
     tit_leaf_answer answers[TIT_SET_LEAVES];
-    void *memory;
+    /* For each value, from -TIT_SET_REACH on, a number of words. Those of a pair together lead to its set. */
+    uint16_t levels[TIT_SET_AXES][TIT_SET_VALUES];
+    uint64_t *sets;
+    uint64_t room[];
 } tit_leaf_sets;
 
-/* sets stays null when the tree has too many leaves, or asks for something else. */
-titellus_status tit_leaf_sets_open(tit_guard *guard, const tit_read_tree *tree, uint32_t log_alphabet,
+/* sets stays null when the tree has too many leaves, or asks for something else. earlier channels are there. */
+titellus_status tit_leaf_sets_open(tit_guard *guard, const tit_read_tree *tree, uint32_t earlier, uint32_t log_alphabet,
                                    tit_leaf_sets **sets);
 void tit_leaf_sets_close(tit_guard *guard, tit_leaf_sets *sets);
 
