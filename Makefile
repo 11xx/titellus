@@ -116,15 +116,15 @@ search:
 	$(OUT)/damage/tests/search_write $(SEARCH_FIRST) $(SEARCH_SECONDS)
 
 # Lets clang's libFuzzer look for broken files that reach new code, for this many seconds. FUZZER=fuzz_play tries the
-# player, for which a few recordings should be put into the corpus first.
+# player, for which a few recordings should be put into the corpus first, and FUZZER=fuzz_jpeg the library for JPEG.
 FUZZ_SECONDS ?= 600
 FUZZER ?= fuzz_read
 fuzz:
-	@mkdir -p $(OUT)/fuzz/corpus
+	@mkdir -p $(OUT)/fuzz/corpus-$(FUZZER)
 	clang -std=c11 -O1 -g -Iinclude -Isrc -pthread -fsanitize=fuzzer $(SANITIZERS) tests/$(FUZZER).c \
-	    $(wildcard tests/make_*.c) tests/damage_case.c $(SOURCES) -o $(OUT)/fuzz/$(FUZZER)
+	    $(wildcard tests/make_*.c) tests/damage_case.c $(SOURCES) $(wildcard jpeg/*.c) -o $(OUT)/fuzz/$(FUZZER)
 	$(OUT)/fuzz/$(FUZZER) -max_len=40000 -timeout=20 -max_total_time=$(FUZZ_SECONDS) \
-	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus
+	    -artifact_prefix=$(OUT)/fuzz/ $(OUT)/fuzz/corpus-$(FUZZER)
 
 # Lets the readers that "make -C bench readers" builds compare 830 random pages. Another PAGES_FIRST gives other pages.
 PAGES_FIRST ?= 1
