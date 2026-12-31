@@ -11,6 +11,7 @@
 #include "ground.h"
 #include "layer.h"
 #include "layout.h"
+#include "learned.h"
 #include "long.h"
 #include "memory.h"
 #include "page.h"
@@ -193,8 +194,28 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, false);
 }
 
+static bool put_small(writer *w, bool has_alpha, tit_file *file) {
+    const bool is_translucent = has_alpha && !tit_is_opaque(w->pool, &w->view);
+    const tit_frame frame = {
+        .kind = TIT_FRAME_PICTURE,
+        .width = w->view.width,
+        .height = w->view.height,
+        .has_alpha = is_translucent,
+    };
+    tit_format format = *w->view.format;
+    format.has_alpha = is_translucent;
+    w->view.ignored = is_translucent ? 0U : UINT32_C(0xFF000000);
+    tit_file frames = {0};
+    return tit_add_learned(&frames, w->pool, &w->view, &frame) &&
+           tit_put_file_header(&w->front, w->pool, w->view.width, w->view.height, &format, &frames) &&
+           tit_add_bits(file, &w->front) && tit_add_parts(file, frames.parts, frames.count);
+}
+
 static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     const tit_view *v = &w->view;
+    if (v->deep == NULL && tit_is_for_learning(v->width, v->height)) {
+        return put_small(w, has_alpha, file);
+    }
     if ((uint64_t)v->width * v->height > LARGE_PIXELS) {
         tit_pool_widen(w->pool);
     }

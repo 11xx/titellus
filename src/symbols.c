@@ -302,7 +302,8 @@ bool tit_put_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_co
     tit_put(out, LOG_ALPHABET - 5U, 2U);
     const uint32_t distances = kind->has_copies ? kind->map[kind->contexts - 1U] : UINT32_MAX;
     for (uint32_t k = 0; k < codes->count; ++k) {
-        if (!tit_put_uint_config(out, (k == distances) ? tit_distance_config : kind->config, LOG_ALPHABET)) {
+        const tit_uint_config own = (kind->configs != NULL) ? kind->configs[k] : kind->config;
+        if (!tit_put_uint_config(out, (k == distances) ? tit_distance_config : own, LOG_ALPHABET)) {
             return false;
         }
     }

@@ -102,7 +102,8 @@ typedef struct tit_stream_kind {
     const uint8_t *map; /* the code for each context as the format counts them, copies' distances last */
     uint32_t contexts;
     bool has_copies;
-    tit_uint_config config; /* of all contexts but the distances */
+    tit_uint_config config; /* of all contexts but the distances, */
+    const tit_uint_config *configs; /* or one for each code, where this is not null */
 } tit_stream_kind;
 
 /* Appends what a reader needs before the first stream, and prepares the codes. */
