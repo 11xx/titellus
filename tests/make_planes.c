@@ -477,12 +477,13 @@ static void pick_tree(maker *m, make_tree_style style, make_tree *t) {
     if (style != MAKE_TREE_ANY && make_writer_tree(m, style, t)) {
         return;
     }
-    const uint32_t most = 1U + 2U * make_pick(m, make_chance(m, 2U) ? 4U : 48U);
+    const bool is_learned = make_chance(m, 4U); /* many leaves, none of which multiplies */
+    const uint32_t most = 1U + 2U * make_pick(m, is_learned ? 240U : make_chance(m, 2U) ? 4U : 48U);
     const uint32_t earlier = make_chance(m, 3U) ? 1U + make_pick(m, 3U) : 0U;
     /* Trees that only choose codes, as writers of text and drawings like them. */
     const bool is_plain = make_chance(m, 3U);
     const tit_predictor only = make_chance(m, 2U) ? TIT_PREDICT_SELECT : TIT_PREDICT_GRADIENT;
-    t->is_plain = is_plain;
+    t->is_plain = is_plain || is_learned;
     t->count = 1U;
     t->leaves = 0;
     for (uint32_t i = 0; i < t->count; ++i) {
