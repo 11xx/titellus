@@ -40,6 +40,7 @@ typedef struct builder {
     uint32_t huffman;
     uint32_t quants;
     uint32_t scans;
+    uint16_t known[TIJ_COMPONENTS][TIJ_COEFFICIENTS]; /* the bits of each coefficient that scans have brought */
     const encoder *run_code; /* of the run at hand */
     uint32_t run; /* empty blocks that are not written yet */
     uint32_t kept_count;
@@ -467,11 +468,35 @@ static void send_frame(builder *b, uint32_t marker) {
     send_segment(b, marker, segment, 10U + 3U * (size_t)j->component_count);
 }
 
+/*
+ * Whether a scan only brings bits that are new. No JPEG comes from here with others, and without this a short recipe
+ * could ask for the same picture a thousand times over.
+ */
+static bool brings_news(builder *b, const tij_scan *scan) {
+    const uint32_t first = b->is_progressive ? scan->first : 0U;
+    const uint32_t last = b->is_progressive ? scan->last : TIJ_COEFFICIENTS - 1U;
+    const uint32_t low = b->is_progressive ? scan->low : 0U;
+    const uint32_t bits = (b->is_progressive && scan->high > 0U) ? 1U << low : UINT32_C(0xFFFF) << low & 0xFFFFU;
+    for (uint32_t i = 0; i < scan->count; ++i) {
+        uint16_t *known = b->known[scan->parts[i].component];
+        for (uint32_t k = first; k <= last; ++k) {
+            if ((known[k] & bits) != 0U) {
+                return false;
+            }
+            known[k] = (uint16_t)(known[k] | bits);
+        }
+    }
+    return true;
+}
+
 static titellus_status send_scan(builder *b) {
     if (b->scans == b->jpeg->scan_count) {
         return TITELLUS_DAMAGED;
     }
     const tij_scan *scan = &b->jpeg->scans[b->scans++];
+    if (!brings_news(b, scan)) {
+        return TITELLUS_DAMAGED;
+    }
     uint8_t segment[8 + 2 * TIJ_COMPONENTS];
     segment[4] = scan->count;
     for (uint32_t i = 0; i < scan->count; ++i) {

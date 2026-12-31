@@ -6,6 +6,8 @@
 #include "../jpeg/ac_read.h"
 #include "../jpeg/brotli_read.h"
 #include "../jpeg/brotli_write.h"
+#include "../jpeg/jpeg_parse.h"
+#include "../jpeg/recipe.h"
 #include "check.h"
 #include "make_jpeg.h"
 #include "memory.h"
@@ -279,6 +281,71 @@ static bytes put_into(bytes jpeg, size_t at, const char *text, size_t size) {
     return to;
 }
 
+/* The file with another recipe, which is its first box behind the two that all files begin with. */
+static bytes with_recipe(bytes file, const tij_jpeg *jpeg) {
+    enum { AT = 32, HEADER = 8 };
+    const uint8_t *box = file.data + AT;
+    CHECK(memcmp(box + 4, "jbrd", 4) == 0);
+    const size_t end = AT + ((size_t)box[2] << 8U | box[3]);
+    tit_bits recipe = {0};
+    CHECK(tij_recipe_write(jpeg, &recipe) && recipe.len + HEADER < 1U << 16U);
+    bytes to = {.data = malloc(file.size + recipe.len), .size = AT + HEADER + recipe.len + file.size - end};
+    CHECK(to.data != NULL);
+    memcpy(to.data, file.data, AT + HEADER);
+    to.data[AT + 2] = (uint8_t)((recipe.len + HEADER) >> 8U);
+    to.data[AT + 3] = (uint8_t)(recipe.len + HEADER);
+    memcpy(to.data + AT + HEADER, recipe.data, recipe.len);
+    memcpy(to.data + AT + HEADER + recipe.len, file.data + end, file.size - end);
+    tit_drop(recipe.data);
+    return to;
+}
+
+/* A recipe that tells to write every scan again and again, which would make a large JPEG of a small file. */
+static void check_repeating_recipe(void) {
+    enum { MOST_SCANS = 64 };
+    for (uint32_t scans = 0; scans < MADE_SCAN_KINDS; ++scans) {
+        const jpeg_plan plan = {.width = 40,
+                                .height = 30,
+                                .components = 3,
+                                .across = 1,
+                                .down = 1,
+                                .scans = (made_scans)scans,
+                                .detail = 4};
+        bytes jpeg = {0};
+        jpeg.data = make_jpeg(&plan, 1U, &jpeg.size);
+        const bytes file = write_file(jpeg, 1U);
+        tit_guard guard;
+        tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+        tit_guard_start(&guard, UINT64_MAX);
+        tij_jpeg parts;
+        CHECK(tij_jpeg_parse(&guard, jpeg.data, jpeg.size, &parts) == TITELLUS_OK);
+        const bytes same = with_recipe(file, &parts);
+        CHECK(is_same(same, file));
+
+        tij_jpeg twice = parts;
+        tij_scan list[2 * MOST_SCANS];
+        uint8_t markers[4 * MOST_SCANS];
+        CHECK(parts.scan_count <= MOST_SCANS && parts.marker_count + parts.scan_count <= sizeof markers);
+        memcpy(list, parts.scans, parts.scan_count * sizeof *list);
+        memcpy(list + parts.scan_count, parts.scans, parts.scan_count * sizeof *list);
+        memcpy(markers, parts.markers, parts.marker_count - 1U);
+        memset(markers + parts.marker_count - 1U, TIJ_SCAN, parts.scan_count);
+        twice.marker_count += parts.scan_count;
+        twice.scan_count += parts.scan_count;
+        markers[twice.marker_count - 1U] = TIJ_END;
+        twice.scans = list;
+        twice.markers = markers;
+        const bytes other = with_recipe(file, &twice);
+        CHECK(try_restore(other) == TITELLUS_JPEG_DAMAGED);
+
+        tij_jpeg_close(&guard, &parts);
+        titellus_jpeg_free(file.data);
+        free(same.data);
+        free(other.data);
+        free(jpeg.data);
+    }
+}
+
 /* A progressive file has to send DC in scans of its own. */
 static void check_whole_scan(void) {
     const jpeg_plan plan = {.width = 33, .height = 19, .components = 3, .across = 1, .down = 1, .detail = 3};
@@ -470,6 +537,7 @@ int main(int count, char **arguments) {
     check_ends();
     check_refusals();
     check_repeated_scan();
+    check_repeating_recipe();
     check_intervals();
     check_whole_scan();
     check_missing_coefficients();

@@ -5,6 +5,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 ## Unreleased
 
 - `make install` and `make install-tool` go into `~/.local` when `PREFIX` is not set. It was `/usr/local`.
+- `libtitellus-jpeg` refuses files whose recipe writes the same part of a picture more than once. A few KiB could ask for gigabytes of JPEG.
 
 ## 0.1.0
 
