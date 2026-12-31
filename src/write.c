@@ -33,7 +33,7 @@ enum {
     FIRST_THREADS = 6, /* waking more is not worth it for a page with little on it */
     LARGE_PIXELS = 1 << 23, /* enough for all threads whatever is on them */
     ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
-    ICON_BYTES = 31, /* for 32 pixels that are not ground: letters take fewer */
+    ICON_BYTES = 30, /* for 32 pixels that are not ground: letters take fewer */
     PAGE_BYTES = 2048, /* that a page may take besides */
     TWO_WAY_PIXELS = 1 << 20, /* up to which there is time to write an opaque page in one piece too */
     PIXELS_OF_A_BYTE = 48, /* from which on a page is written so well that nothing takes less */
