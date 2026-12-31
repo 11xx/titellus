@@ -1,5 +1,6 @@
 #include "read_modular.h"
 
+#include "read_by_sets.h"
 #include "read_quick.h"
 #include "read_transform.h"
 
@@ -200,6 +201,7 @@ typedef struct plane_reader {
     uint32_t before_count; /* of them, for one sample */
     tit_predictor predictor; /* of all leaves, when they are alike */
     const tit_row_sink *sink; /* or null when the plane keeps its rows */
+    tit_set_reader *by_sets; /* or null */
     int32_t properties[TIT_PROPERTIES];
 } plane_reader;
 
@@ -244,11 +246,15 @@ static ALWAYS_INLINE int32_t read_sample(plane_reader *r, uint32_t x, const tit_
     return sample;
 }
 
-static ALWAYS_INLINE void read_row(plane_reader *r, uint32_t y, int32_t *row, bool weighted, bool copies) {
+/* Reads what is left of a row from column x on. */
+static ALWAYS_INLINE void read_row(plane_reader *r, uint32_t y, int32_t *row, uint32_t x, bool weighted, bool copies) {
     const tit_plane *p = r->plane;
     r->properties[TIT_ROW] = (int32_t)y;
     r->properties[TIT_GRADIENT] = 0;
-    uint32_t x = 0;
+    if (x > 0U) {
+        const tit_near before = tit_near_at(p, row, x - 1U, y);
+        r->properties[TIT_GRADIENT] = shorten(before.left + before.up - before.up_left);
+    }
     if (y > 1U && p->width > 4U) {
         for (; x < 2U; ++x) {
             const tit_near n = tit_near_at(p, row, x, y);
@@ -265,20 +271,20 @@ static ALWAYS_INLINE void read_row(plane_reader *r, uint32_t y, int32_t *row, bo
     }
 }
 
-static __attribute__((noinline)) void read_row_plain(plane_reader *r, uint32_t y, int32_t *row) {
-    read_row(r, y, row, false, false);
+static __attribute__((noinline)) void read_row_plain(plane_reader *r, uint32_t y, int32_t *row, uint32_t x) {
+    read_row(r, y, row, x, false, false);
 }
 
-static __attribute__((noinline)) void read_row_copies(plane_reader *r, uint32_t y, int32_t *row) {
-    read_row(r, y, row, false, true);
+static __attribute__((noinline)) void read_row_copies(plane_reader *r, uint32_t y, int32_t *row, uint32_t x) {
+    read_row(r, y, row, x, false, true);
 }
 
 static __attribute__((noinline)) void read_row_weighted(plane_reader *r, uint32_t y, int32_t *row) {
-    read_row(r, y, row, true, false);
+    read_row(r, y, row, 0U, true, false);
 }
 
 static __attribute__((noinline)) void read_row_weighted_copies(plane_reader *r, uint32_t y, int32_t *row) {
-    read_row(r, y, row, true, true);
+    read_row(r, y, row, 0U, true, true);
 }
 
 /* Whether all leaves turn a number into the same sample, so that a copied number needs no way through the tree. */
@@ -398,6 +404,19 @@ static int32_t *next_row(const plane_reader *r, int32_t *row) {
     return row;
 }
 
+/* Looks for a quicker way through a tree. */
+static titellus_status open_sets(tit_guard *guard, const tit_modular *m, uint32_t plane, const tit_coding *coding,
+                                    plane_reader *r) {
+    const tit_plane *earlier[TIT_SET_BEFORE];
+    uint32_t count = 0;
+    for (uint32_t j = plane; j-- > 0U && count < r->tree->earlier && count < TIT_SET_BEFORE;) {
+        if (are_alike(&m->planes[j], r->plane)) {
+            earlier[count++] = &m->planes[j];
+        }
+    }
+    return tit_set_reader_open(guard, r->plane, earlier, count, coding, r->tree, r->symbols, r->in, &r->by_sets);
+}
+
 static titellus_status read_rows(tit_guard *guard, plane_reader *r, const tit_modular *m, uint32_t plane) {
     const bool weighted = tit_tree_uses_weighted(r->tree);
     const bool copies = r->symbols->codes->copies;
@@ -423,10 +442,15 @@ static titellus_status read_rows(tit_guard *guard, plane_reader *r, const tit_mo
             } else {
                 read_row_weighted(r, y, row);
             }
-        } else if (copies) {
-            read_row_copies(r, y, row);
         } else {
-            read_row_plain(r, y, row);
+            const uint32_t x = (r->by_sets != NULL) ? tit_set_reader_row(r->by_sets, y, row) : 0U;
+            if (x < r->plane->width) {
+                if (copies) {
+                    read_row_copies(r, y, row, x);
+                } else {
+                    read_row_plain(r, y, row, x);
+                }
+            }
         }
         if (tit_in_failed(r->in)) {
             return TITELLUS_DAMAGED;
@@ -472,9 +496,13 @@ static titellus_status read_plane(tit_guard *guard, tit_in *in, const tit_modula
         r.before = tit_guard_calloc(guard, (size_t)r.before_count * r.plane->width, sizeof *r.before);
         status = (r.before == NULL) ? tit_guard_status(guard) : TITELLUS_OK;
     }
+    if (status == TITELLUS_OK && !tit_tree_uses_weighted(r.tree)) {
+        status = open_sets(guard, m, plane, coding, &r);
+    }
     if (status == TITELLUS_OK) {
         status = read_rows(guard, &r, m, plane);
     }
+    tit_set_reader_close(guard, r.by_sets);
     tit_guard_free(guard, r.before);
     tit_weighted_close(guard, &r.weighted);
     return status;

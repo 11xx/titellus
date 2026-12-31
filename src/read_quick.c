@@ -2,6 +2,7 @@
 
 #include "cpu.h"
 #include "read_cells.h"
+#include "read_number.h"
 
 enum {
     SLOPES = TIT_SLOPES,
@@ -10,11 +11,8 @@ enum {
     LEAST_SAMPLES = 256, /* that are worth making tables for */
     CANCEL_ROWS = 64,
     PREDICTOR_BITS = TIT_CELL_PREDICTOR_BITS,
-    IS_COPY = 1 << 15,
     AHEAD = 32, /* columns that are judged at once where runs may leave most of them out */
 };
-
-#define ALWAYS_INLINE inline __attribute__((always_inline))
 
 titellus_status tit_quick_pack(tit_guard *guard, tit_coding *coding) {
     const tit_codes *codes = &coding->codes;
@@ -47,7 +45,7 @@ titellus_status tit_quick_pack(tit_guard *guard, tit_coding *coding) {
         tit_quick_symbol *s = &coding->quick_symbols[i];
         s->least = token;
         if (codes->copies && token >= codes->first_length) {
-            s->freq |= (uint16_t)IS_COPY;
+            s->freq |= (uint16_t)TIT_NUMBER_COPY;
         } else if (token >= split) {
             const uint32_t order = tit_token_order(c, token);
             if (order > 31U) {
@@ -150,41 +148,24 @@ static void close_plane(tit_guard *guard, quick_plane *q) {
     tit_guard_free(guard, q->cells.of);
 }
 
-static ALWAYS_INLINE uint32_t level_of(const level_table *t, int32_t v) {
+TIT_NUMBER_INLINE uint32_t level_of(const level_table *t, int32_t v) {
     v = (v < t->least) ? t->least : v;
     v = (v > t->most) ? t->most : v;
     return t->of[(int64_t)v - t->least];
 }
 
-static ALWAYS_INLINE uint32_t slope_level(const int32_t *limits, int32_t slope) {
+TIT_NUMBER_INLINE uint32_t slope_level(const int32_t *limits, int32_t slope) {
     return ((slope > limits[0]) ? 1U : 0U) + ((slope > limits[1]) ? 1U : 0U);
 }
 
-/* Differences may leave the range of their type in broken files, and then wrap around. */
-static ALWAYS_INLINE int32_t add(int32_t a, int32_t b) {
-    return (int32_t)((uint32_t)a + (uint32_t)b);
-}
-
-static ALWAYS_INLINE int32_t subtract(int32_t a, int32_t b) {
-    return (int32_t)((uint32_t)a - (uint32_t)b);
-}
-
-static ALWAYS_INLINE int32_t gradient(int32_t left, int32_t up, int32_t up_left) {
-    const int32_t low = (left < up) ? left : up;
-    const int32_t high = (left < up) ? up : left;
-    const int32_t between = subtract(add(left, up), up_left);
-    const int32_t guess = (up_left <= low) ? high : between;
-    return (up_left >= high) ? low : guess;
-}
-
 /* What the samples above say about a cell. */
-static ALWAYS_INLINE uint16_t judge(const quick_plane *q, int32_t up_left, int32_t up, int32_t up_right) {
-    return (uint16_t)(slope_level(q->slope_limits[1], subtract(up_left, up)) * 3U +
-                      slope_level(q->slope_limits[2], subtract(up, up_right)) * 9U);
+TIT_NUMBER_INLINE uint16_t judge(const quick_plane *q, int32_t up_left, int32_t up, int32_t up_right) {
+    return (uint16_t)(slope_level(q->slope_limits[1], tit_wrap_subtract(up_left, up)) * 3U +
+                      slope_level(q->slope_limits[2], tit_wrap_subtract(up, up_right)) * 9U);
 }
 
 /* The same for columns from from up to but without to. up_size is what a level of the sample above counts for. */
-static ALWAYS_INLINE void judge_above(const quick_plane *q, uint32_t up_size, const int32_t *up, uint32_t from,
+TIT_NUMBER_INLINE void judge_above(const quick_plane *q, uint32_t up_size, const int32_t *up, uint32_t from,
                                       uint32_t to) {
     const tit_limit_list *limits = &q->cells.limits[TIT_AXIS_UP];
     const uint32_t last = q->width - 1U;
@@ -198,8 +179,8 @@ static ALWAYS_INLINE void judge_above(const quick_plane *q, uint32_t up_size, co
     const int32_t down[SLOPE_LIMITS] = {q->slope_limits[1][0], q->slope_limits[1][1]};
     const int32_t right[SLOPE_LIMITS] = {q->slope_limits[2][0], q->slope_limits[2][1]};
     for (; x < end; ++x) {
-        const int32_t up_slope = subtract(up[x - 1U], up[x]);
-        const int32_t right_slope = subtract(up[x], up[x + 1U]);
+        const int32_t up_slope = tit_wrap_subtract(up[x - 1U], up[x]);
+        const int32_t right_slope = tit_wrap_subtract(up[x], up[x + 1U]);
         const uint32_t up_level = ((up_slope > down[0]) ? 3U : 0U) + ((up_slope > down[1]) ? 3U : 0U);
         const uint32_t right_level = ((right_slope > right[0]) ? 9U : 0U) + ((right_slope > right[1]) ? 9U : 0U);
         above[x] = (uint16_t)(up_level + right_level);
@@ -216,52 +197,8 @@ static ALWAYS_INLINE void judge_above(const quick_plane *q, uint32_t up_size, co
     }
 }
 
-/* Left or up, whichever is nearer to the gradient. */
-static ALWAYS_INLINE int32_t select_near(int32_t left, int32_t up, int32_t up_left) {
-    const int64_t down = (int64_t)up - up_left;
-    const int64_t across = (int64_t)left - up_left;
-    return (((down < 0) ? -down : down) < ((across < 0) ? -across : across)) ? left : up;
-}
-
-/* The next number, whose code starts at first. False in front of a copy, whose token has been taken then. */
-static ALWAYS_INLINE bool next_number(const tit_coding *coding, size_t first, uint32_t *state, tit_in *in,
-                                      uint32_t *value) {
-    const uint32_t slot_bits = TIT_ANS_LOG_SCALE - (uint32_t)coding->codes.log_alphabet;
-    tit_in_fill(in);
-    const uint32_t place = *state & (TIT_ANS_SCALE - 1U);
-    const uint32_t number = place >> slot_bits;
-    const uint32_t within = place & ((1U << slot_bits) - 1U);
-    const uint32_t slot = coding->quick_slots[first + number];
-    const bool is_own = within < (slot & UINT8_MAX);
-    const uint32_t symbol = is_own ? number : (slot >> 8U & UINT8_MAX);
-    const uint32_t offset = within + (is_own ? 0U : slot >> 16U);
-    const tit_quick_symbol *s = &coding->quick_symbols[first + symbol];
-    const uint32_t freq = s->freq;
-    const uint32_t next = (freq & (IS_COPY - 1U)) * (*state >> TIT_ANS_LOG_SCALE) + offset;
-    /* Both ways to go on are worked out before it is known which one is right. */
-    const bool is_low = next < 1U << 16U;
-    const uint32_t longer = next << 16U | (uint32_t)(in->bits & UINT16_MAX);
-    const uint64_t later = in->bits >> 16U;
-    *state = is_low ? longer : next;
-    in->bits = is_low ? later : in->bits;
-    in->count -= is_low ? 16U : 0U;
-    const uint32_t extra = s->extra;
-    *value = s->least + (uint32_t)((in->bits & ((UINT64_C(1) << extra) - 1U)) << s->shift);
-    tit_in_drop(in, extra);
-    return (freq & IS_COPY) == 0U;
-}
-
-/* The copy whose token was taken last. */
-static ALWAYS_INLINE void start_copy(tit_symbols *symbols, uint32_t token, uint32_t *state, tit_in *in) {
-    tit_in there = *in; /* so that in itself stays in registers */
-    symbols->state = *state;
-    tit_symbols_start_copy(symbols, token, &there);
-    *state = symbols->state;
-    *in = there;
-}
-
 /* In the first row, the left sample stands for those above. */
-static ALWAYS_INLINE void judge_top(const quick_plane *q, uint32_t up_size, int32_t left, uint32_t x) {
+TIT_NUMBER_INLINE void judge_top(const quick_plane *q, uint32_t up_size, int32_t left, uint32_t x) {
     uint32_t level = 0;
     for (uint32_t i = 0; i < q->cells.limits[TIT_AXIS_UP].count; ++i) {
         level += (left > q->cells.limits[TIT_AXIS_UP].of[i]) ? 1U : 0U;
@@ -283,31 +220,31 @@ typedef struct cursor {
     int32_t up_left;
 } cursor;
 
-static ALWAYS_INLINE cursor open_cursor(const quick_plane *q, int32_t left) {
+TIT_NUMBER_INLINE cursor open_cursor(const quick_plane *q, int32_t left) {
     return (cursor){.in = *q->in, .state = q->symbols->state, .left = left, .up_left = left};
 }
 
-static ALWAYS_INLINE void close_cursor(const quick_plane *q, const cursor *c) {
+TIT_NUMBER_INLINE void close_cursor(const quick_plane *q, const cursor *c) {
     *q->in = c->in;
     q->symbols->state = c->state;
 }
 
 /* What the tree says about the next sample; above is what the row above decides. */
-static ALWAYS_INLINE uint64_t find_leaf(const quick_plane *q, const row_cells *cells, const cursor *c, uint32_t above) {
+TIT_NUMBER_INLINE uint64_t find_leaf(const quick_plane *q, const row_cells *cells, const cursor *c, uint32_t above) {
     const uint32_t left = (cells->left_size > 0U) ? slope_level(cells->left_limits, c->left) * cells->left_size
                                                   : level_of(&q->left, c->left);
-    return cells->of[left + above + slope_level(q->slope_limits[0], subtract(c->left, c->up_left))];
+    return cells->of[left + above + slope_level(q->slope_limits[0], tit_wrap_subtract(c->left, c->up_left))];
 }
 
 /*
  * What is added to a number, with its offset. guesses holds one for each predictor; that of 0 stays 0, and the nearer
  * neighbour is up to the caller.
  */
-static ALWAYS_INLINE int32_t guess_by(int32_t *guesses, uint64_t leaf, const cursor *c, int32_t up) {
+TIT_NUMBER_INLINE int32_t guess_by(int32_t *guesses, uint64_t leaf, const cursor *c, int32_t up) {
     guesses[TIT_PREDICT_LEFT] = c->left;
     guesses[TIT_PREDICT_UP] = up;
-    guesses[TIT_PREDICT_GRADIENT] = gradient(c->left, up, c->up_left);
-    return add(guesses[leaf & ((1U << PREDICTOR_BITS) - 1U)], (int32_t)(uint32_t)(leaf >> 32U));
+    guesses[TIT_PREDICT_GRADIENT] = tit_gradient(c->left, up, c->up_left);
+    return tit_wrap_add(guesses[leaf & ((1U << PREDICTOR_BITS) - 1U)], (int32_t)(uint32_t)(leaf >> 32U));
 }
 
 static span read_top_row(const quick_plane *q, const row_cells *cells, int32_t *row, const int32_t *up) {
@@ -320,23 +257,23 @@ static span read_top_row(const quick_plane *q, const row_cells *cells, int32_t *
         const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
         uint32_t value = 0;
         if (q->symbols->copy_left == 0U) {
-            if (next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
+            if (tit_next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
                 tit_symbols_put(q->symbols, value);
             } else {
-                start_copy(q->symbols, value, &c.state, &c.in);
+                tit_start_copy(q->symbols, value, &c.state, &c.in);
             }
         }
         if (q->symbols->copy_left > 0U) {
             value = tit_symbols_copy(q->symbols);
         }
-        c.left = c.up_left = row[x] = add(guess_by(guesses, leaf, &c, c.left), tit_unpack_signed(value));
+        c.left = c.up_left = row[x] = tit_wrap_add(guess_by(guesses, leaf, &c, c.left), tit_unpack_signed(value));
     }
     close_cursor(q, &c);
     return (span){.from = 0U, .to = q->width};
 }
 
 /* Reads a row below others whose leaves differ. */
-static ALWAYS_INLINE span read_row_mixed(const quick_plane *q, const row_cells *cells, int32_t *row,
+TIT_NUMBER_INLINE span read_row_mixed(const quick_plane *q, const row_cells *cells, int32_t *row,
                                          const int32_t *up) {
     int32_t guesses[1U << PREDICTOR_BITS] = {0};
     const uint32_t width = q->width;
@@ -352,25 +289,25 @@ static ALWAYS_INLINE span read_row_mixed(const quick_plane *q, const row_cells *
             bool is_number = true;
             for (; x < width; ++x) {
                 const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
-                is_number = next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value);
+                is_number = tit_next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value);
                 if (!is_number) {
                     break;
                 }
                 if (window != NULL) {
                     window[given++ & mask] = value;
                 }
-                c.left = row[x] = add(guess_by(guesses, leaf, &c, up[x]), tit_unpack_signed(value));
+                c.left = row[x] = tit_wrap_add(guess_by(guesses, leaf, &c, up[x]), tit_unpack_signed(value));
                 c.up_left = up[x];
             }
             symbols->given = given;
             if (!is_number) {
-                start_copy(symbols, value, &c.state, &c.in);
+                tit_start_copy(symbols, value, &c.state, &c.in);
             }
         }
         for (; x < width && symbols->copy_left > 0U; ++x) {
             const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
             const int32_t change = tit_unpack_signed(tit_symbols_copy(symbols));
-            c.left = row[x] = add(guess_by(guesses, leaf, &c, up[x]), change);
+            c.left = row[x] = tit_wrap_add(guess_by(guesses, leaf, &c, up[x]), change);
             c.up_left = up[x];
         }
     }
@@ -379,7 +316,7 @@ static ALWAYS_INLINE span read_row_mixed(const quick_plane *q, const row_cells *
 }
 
 /* The same when all leaves predict alike, in a way that goes on as the row above does where changes are zero. */
-static ALWAYS_INLINE span read_row_alike(const quick_plane *q, const row_cells *cells, int32_t *row,
+TIT_NUMBER_INLINE span read_row_alike(const quick_plane *q, const row_cells *cells, int32_t *row,
                                          const int32_t *up) {
     const bool selects = q->cells.selects;
     const uint32_t width = q->width;
@@ -405,17 +342,17 @@ static ALWAYS_INLINE span read_row_alike(const quick_plane *q, const row_cells *
                 judge_above(q, cells->up_size, up, x, judged);
             }
             const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
-            if (next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
+            if (tit_next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
                 tit_symbols_put(symbols, value);
             } else {
-                start_copy(symbols, value, &c.state, &c.in);
+                tit_start_copy(symbols, value, &c.state, &c.in);
                 continue;
             }
         } else {
             value = tit_symbols_copy(symbols);
         }
-        const int32_t guess = selects ? select_near(c.left, up[x], c.up_left) : gradient(c.left, up[x], c.up_left);
-        c.left = row[x] = add(guess, tit_unpack_signed(value));
+        const int32_t guess = selects ? tit_select_near(c.left, up[x], c.up_left) : tit_gradient(c.left, up[x], c.up_left);
+        c.left = row[x] = tit_wrap_add(guess, tit_unpack_signed(value));
         c.up_left = up[x];
         changed.from = (changed.from == width) ? x : changed.from;
         x += 1U;
@@ -443,7 +380,7 @@ static bool has_only_runs(const quick_plane *q) {
 }
 
 /* Goes on with value as long as the row above holds up, and tells the first column where that ends. */
-static ALWAYS_INLINE uint32_t fill_below(int32_t *row, uint32_t x, uint32_t end, int32_t up, int32_t value) {
+TIT_NUMBER_INLINE uint32_t fill_below(int32_t *row, uint32_t x, uint32_t end, int32_t up, int32_t value) {
     enum { STEP = 8 };
     for (; x + STEP <= end; x += STEP) {
         uint32_t any = 0;
@@ -482,14 +419,14 @@ static span begin_row(const quick_plane *q, const row_cells *cells, number_run *
             judge_top(q, cells->up_size, c.left, x);
             const uint64_t leaf = find_leaf(q, cells, &c, q->above[x]);
             uint32_t value;
-            if (!next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
-                start_copy(q->symbols, value, &c.state, &c.in);
+            if (!tit_next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
+                tit_start_copy(q->symbols, value, &c.state, &c.in);
                 r.left = q->symbols->copy_left;
                 continue;
             }
             r.value = value;
         }
-        c.left = c.up_left = add(c.left, tit_unpack_signed(r.value));
+        c.left = c.up_left = tit_wrap_add(c.left, tit_unpack_signed(r.value));
         row[x] = c.left;
         x += 1U;
     }
@@ -502,7 +439,7 @@ static span begin_row(const quick_plane *q, const row_cells *cells, number_run *
  * Turns a row into the next one where it stands, for planes with nothing but runs whose leaves predict alike. Only what
  * differs is visited, and the tree is asked only where a number is read.
  */
-static ALWAYS_INLINE span edit_row(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
+TIT_NUMBER_INLINE span edit_row(const quick_plane *q, const row_cells *cells, number_run *run, int32_t *row) {
     const tit_limit_list *limits = &q->cells.limits[TIT_AXIS_UP];
     const bool selects = q->cells.selects;
     const uint32_t width = q->width;
@@ -534,15 +471,15 @@ static ALWAYS_INLINE span edit_row(const quick_plane *q, const row_cells *cells,
             }
             const uint64_t leaf = find_leaf(q, cells, &c, level);
             uint32_t value;
-            if (!next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
-                start_copy(q->symbols, value, &c.state, &c.in);
+            if (!tit_next_number(q->coding, (uint32_t)leaf >> PREDICTOR_BITS, &c.state, &c.in, &value)) {
+                tit_start_copy(q->symbols, value, &c.state, &c.in);
                 r.left = q->symbols->copy_left;
                 continue;
             }
             r.value = value;
         }
-        const int32_t guess = selects ? select_near(c.left, up, c.up_left) : gradient(c.left, up, c.up_left);
-        c.left = add(guess, tit_unpack_signed(r.value));
+        const int32_t guess = selects ? tit_select_near(c.left, up, c.up_left) : tit_gradient(c.left, up, c.up_left);
+        c.left = tit_wrap_add(guess, tit_unpack_signed(r.value));
         c.up_left = up;
         if (c.left != up) {
             row[x] = c.left;
@@ -778,13 +715,13 @@ static titellus_status read_columns(const quick_plane *q, const tit_read_tree *t
             uint32_t value;
             if (s->copy_left > 0U) {
                 value = tit_symbols_copy(s);
-            } else if (next_number(q->coding, first, &c.state, &c.in, &value)) {
+            } else if (tit_next_number(q->coding, first, &c.state, &c.in, &value)) {
                 tit_symbols_put(s, value);
             } else {
-                start_copy(s, value, &c.state, &c.in);
+                tit_start_copy(s, value, &c.state, &c.in);
                 value = tit_symbols_copy(s);
             }
-            c.left = add(c.left, tit_unpack_signed(value));
+            c.left = tit_wrap_add(c.left, tit_unpack_signed(value));
             row[x] = c.left;
         }
     }
