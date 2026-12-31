@@ -11,6 +11,7 @@ static const float clearly_map = 0.5F; /* the cost of a region that is one beyon
 
 enum {
     FULL_MARKS = 1 << 15, /* on a page that gives all threads something to do */
+    MARGIN_SHARE = 32, /* one in so many pixels, at most, that a region may leave out and still fill the page */
 };
 
 static void scan_band(void *context, uint32_t worker, uint32_t index) {
@@ -89,7 +90,8 @@ static void free_bands(tit_page *p) {
 
 bool tit_page_is_filled(const tit_page *p) {
     const tit_region *r = p->regions.items;
-    return p->regions.count == 1U && r->width == p->view.width && r->height == p->view.height;
+    const uint64_t area = (uint64_t)p->view.width * p->view.height;
+    return p->regions.count == 1U && area - (uint64_t)r->width * r->height <= area / MARGIN_SHARE;
 }
 
 /* Of pixels that stand for others. False when memory runs out, and when there are too many for a page. */

@@ -4,6 +4,7 @@
 
 #include "check.h"
 #include "draw_page.h"
+#include "page.h"
 
 /*
  * Random pages are written and then read whole, by rows and in rectangles, in all layouts and with several numbers of
@@ -88,10 +89,28 @@ static void check_page(uint32_t seed, titellus_picture page) {
     free((void *)(uintptr_t)page.pixels);
 }
 
+/* A region fills a page if it leaves out one pixel in 32 at most, and only if there is no other. */
+static void check_filled(void) {
+    enum { SIDE = 640, LEFT_OUT = SIDE / 32 };
+    tit_region regions[2] = {{.width = SIDE, .height = SIDE}, {.width = 1, .height = 1}};
+    tit_page page = {.view = {.width = SIDE, .height = SIDE}, .regions = {.items = regions, .count = 1}};
+    CHECK(tit_page_is_filled(&page));
+    regions[0].width = SIDE - LEFT_OUT;
+    CHECK(tit_page_is_filled(&page));
+    regions[0].width = SIDE - LEFT_OUT - 1;
+    CHECK(!tit_page_is_filled(&page));
+    regions[0].width = SIDE - 1;
+    page.regions.count = 2;
+    CHECK(!tit_page_is_filled(&page));
+    page.regions.count = 0;
+    CHECK(!tit_page_is_filled(&page));
+}
+
 int main(int count, char **arguments) {
     const uint32_t first = (count > 1) ? (uint32_t)strtoul(arguments[1], NULL, 10) : 1U;
     const uint32_t pages = (count > 2) ? (uint32_t)strtoul(arguments[2], NULL, 10) : PAGES;
     const uint32_t most_side = (count > 3) ? (uint32_t)strtoul(arguments[3], NULL, 10) : MOST_SIDE;
+    check_filled();
     for (uint32_t i = 0; i < pages; ++i) {
         if (count > 1) {
             fprintf(stderr, "\r%u", first + i);

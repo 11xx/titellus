@@ -361,7 +361,8 @@ static bool read(tit_slice *s) {
         return false;
     }
     if (tit_page_is_filled(p)) {
-        return fill_with(s, p->regions.items);
+        const float cost = p->regions.items[0].map_cost;
+        return fill_with(s, &(tit_region){.width = p->view.width, .height = p->view.height, .map_cost = cost});
     }
     if (p->words.is_tangled || p->words.glyph_count >= UINT32_MAX / 2U) {
         return fill(s);

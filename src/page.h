@@ -28,7 +28,7 @@ typedef struct tit_page {
 /* False when memory runs out; free the page all the same. */
 bool tit_read_page(tit_page *page, bool may_have_grid);
 
-/* Whether a single region covers the picture. */
+/* Whether a single region covers the picture, but for a margin so narrow that it is not worth frames of its own. */
 bool tit_page_is_filled(const tit_page *page);
 void tit_free_page(tit_page *page);
 
