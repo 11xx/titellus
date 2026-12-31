@@ -7,6 +7,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 - `make install` and `make install-tool` go into `~/.local` when `PREFIX` is not set. It was `/usr/local`.
 - Pictures of up to 16,384 pixels are written with a tree of questions that is learned from their own pixels. Files of icons, small logos and thumbnails are about 18% smaller. Writing them takes about six times the work, most often a few milliseconds.
 - An opaque picture of up to 1,048,576 pixels that was taken for a page is also tried as one drawing and as one photograph, and the smallest is kept. Plots, maps and pictures of products gain most, up to half.
+- Photographs of up to 786,432 pixels (1024x768) that are the whole picture are coded the slower way that small ones already were. They are about 13% smaller, and take about three times the work to write and to read.
 - A photograph with a narrow margin is written in one piece. Its file is about 3% smaller and takes a seventh less work to write.
 - `libtitellus-jpeg` refuses files whose recipe writes the same part of a picture more than once. A few KiB could ask for gigabytes of JPEG.
 - `libtitellus-jpeg` limits the work that a file can ask for by its size and by that of its picture. A few KiB could keep it busy for minutes.

@@ -20,6 +20,7 @@ typedef struct whole {
 enum {
     ROWS_AT_ONCE = 64,
     UNHURRIED_PIXELS = 1 << 20, /* of a picture that is not opaque; larger ones are most often drawings */
+    UNHURRIED_PHOTO_PIXELS = 1024 * 768, /* which take some thirty milliseconds the slower way */
 };
 
 typedef struct search {
@@ -70,7 +71,7 @@ static bool add_photo(whole *w, bool has_time) {
         .width = v->width,
         .height = v->height,
         .has_alpha = w->has_alpha,
-        .has_time = has_time,
+        .has_time = has_time || (uint64_t)v->width * v->height <= UNHURRIED_PHOTO_PIXELS,
     };
     tit_photo photo = {0};
     const uint32_t group_dim = tit_photo_group_dim(&pixels);
