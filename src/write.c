@@ -219,7 +219,7 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_BY_COST);
 }
 
-static bool put_small(writer *w, bool has_alpha, tit_file *file) {
+static bool put_small(writer *w, bool has_alpha, tit_file *file, bool *repeats) {
     const bool is_translucent = has_alpha && !tit_is_opaque(w->pool, &w->view);
     const tit_frame frame = {
         .kind = TIT_FRAME_PICTURE,
@@ -231,16 +231,14 @@ static bool put_small(writer *w, bool has_alpha, tit_file *file) {
     format.has_alpha = is_translucent;
     w->view.ignored = is_translucent ? 0U : UINT32_C(0xFF000000);
     tit_file frames = {0};
-    return tit_add_learned(&frames, w->pool, &w->view, &frame) &&
-           tit_put_file_header(&w->front, w->pool, w->view.width, w->view.height, &format, &frames) &&
-           tit_add_bits(file, &w->front) && tit_add_parts(file, frames.parts, frames.count);
+    tit_bits front = {0};
+    return tit_add_learned(&frames, w->pool, &w->view, &frame, repeats) &&
+           tit_put_file_header(&front, w->pool, w->view.width, w->view.height, &format, &frames) &&
+           tit_add_bits(file, &front) && tit_add_parts(file, frames.parts, frames.count);
 }
 
-static bool put_all(writer *w, bool has_alpha, tit_file *file) {
+static bool put_large(writer *w, bool has_alpha, tit_file *file) {
     const tit_view *v = &w->view;
-    if (v->deep == NULL && tit_is_for_learning(v->width, v->height)) {
-        return put_small(w, has_alpha, file);
-    }
     if ((uint64_t)v->width * v->height > LARGE_PIXELS) {
         tit_pool_widen(w->pool);
     }
@@ -282,6 +280,22 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     }
     return tit_page_is_filled(&w->page) ? put_whole(w, file, w->page.regions.items, translucent, TIT_WHOLE_BY_COST)
                                         : put_picture(w, file, translucent);
+}
+
+static bool put_all(writer *w, bool has_alpha, tit_file *file) {
+    if (w->view.deep != NULL || !tit_is_for_learning(w->view.width, w->view.height)) {
+        return put_large(w, has_alpha, file);
+    }
+    const uint32_t ignored = w->view.ignored;
+    bool repeats = false;
+    bool ok = put_small(w, has_alpha, file, &repeats);
+    if (ok && repeats) {
+        tit_file copied = {0};
+        w->view.ignored = ignored;
+        ok = put_large(w, has_alpha, &copied);
+        *file = (tit_file_size(&copied) < tit_file_size(file)) ? copied : *file;
+    }
+    return ok;
 }
 
 /* A file that grows in memory. */

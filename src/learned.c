@@ -314,13 +314,47 @@ static bool load(const tit_view *view, uint32_t *pixels, tit_colours *colours) {
     return true;
 }
 
-bool tit_add_learned(tit_file *file, tit_pool *pool, const tit_view *view, const tit_frame *frame) {
+/*
+ * Whether much of the picture came before in it, but for flat stretches and what goes on from the row above. A tree
+ * tells such pixels one by one, and other ways copy them. False when memory runs out.
+ */
+static bool find_repeats(const uint32_t *pixels, uint32_t width, uint32_t height, bool *repeats) {
+    enum { STRETCH = 6, SLOT_BITS = 14 };
+    static const uint32_t mix[STRETCH] = {0x9E3779B1U, 0x85EBCA77U, 0xC2B2AE3DU, 0x27D4EB2FU, 0x165667B1U, 0x2545F491U};
+    uint32_t *seen = tit_new_zeroed(1U << SLOT_BITS, sizeof *seen);
+    uint32_t stretches = 0;
+    uint32_t known = 0;
+    for (uint32_t y = 0; seen != NULL && y < height; ++y) {
+        const uint32_t *row = pixels + (size_t)y * width;
+        for (uint32_t x = 0; x + STRETCH <= width; ++x) {
+            if (memcmp(row + x, row + x + 1U, (STRETCH - 1U) * sizeof *row) == 0 ||
+                (y > 0U && memcmp(row + x, row + x - width, STRETCH * sizeof *row) == 0)) {
+                continue;
+            }
+            uint32_t hash = 0;
+            for (uint32_t i = 0; i < STRETCH; ++i) {
+                hash = (hash << 5U | hash >> 27U) ^ row[x + i] * mix[i];
+            }
+            hash = (hash ^ hash >> 15U) * mix[0];
+            uint32_t *slot = &seen[hash >> (32U - SLOT_BITS)];
+            known += (*slot == (hash | 1U)) ? 1U : 0U;
+            stretches += 1U;
+            *slot = hash | 1U;
+        }
+    }
+    tit_drop(seen);
+    *repeats = known * 2U > stretches;
+    return seen != NULL;
+}
+
+bool tit_add_learned(tit_file *file, tit_pool *pool, const tit_view *view, const tit_frame *frame, bool *repeats) {
     const uint32_t area = view->width * view->height;
     planes best = {0};
     tit_learned_tree *tree = NULL;
     tit_colours colours;
     uint32_t *pixels = tit_new(area * sizeof *pixels);
-    bool ok = tit_colours_open(&colours) && pixels != NULL && load(view, pixels, &colours);
+    bool ok = tit_colours_open(&colours) && pixels != NULL && load(view, pixels, &colours) &&
+              find_repeats(pixels, view->width, view->height, repeats);
     const bool is_few = ok && (colours.count <= CLEARLY_FEW || colours.count <= area / PIXELS_OF_FEW);
     if (ok && (colours.count <= CLEARLY_MANY || colours.count <= area / PIXELS_OF_MANY)) {
         planes p = {.channels = tit_frame_channels(frame)};
