@@ -151,11 +151,17 @@ static bool may_be_whole(const writer *w, bool has_alpha, uint64_t sheets, uint6
     return !is_table && is_like_icon(w, size);
 }
 
-/* Puts the picture in one piece where that takes less than the file. */
+/* Puts the picture in one piece where that takes less than the file. A look at some rows says what suits it. */
 static bool try_whole(writer *w, tit_file *file, bool has_alpha) {
-    const float undecided = 1.1F; /* so that it is tried both as a drawing and as a photograph */
-    const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = undecided};
+    const float surely_drawing = 1.05F; /* the cost of a region up to which photographs never take less, */
+    const float surely_photo = 1.65F; /* and from which on drawings hardly ever do */
+    const float undecided = 1.1F; /* so that it is tried both ways */
+    tit_region all = {.width = w->view.width, .height = w->view.height};
     tit_file whole = {0};
+    if (!has_alpha && !tit_sort_region(&all, &w->view)) {
+        return false;
+    }
+    all.map_cost = (all.map_cost < surely_drawing) ? 0.0F : (all.map_cost < surely_photo) ? undecided : FLT_MAX;
     if (!put_whole(w, &whole, has_alpha ? NULL : &all, has_alpha, false)) {
         return false;
     }
