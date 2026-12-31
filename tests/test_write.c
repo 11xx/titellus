@@ -179,10 +179,13 @@ static void check_table(void) {
     titellus_free(file);
 }
 
-/* Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own. */
+/*
+ * Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own. And
+ * a table of heat in small tiles, which takes several times as much as a page.
+ */
 static void check_patterns(void) {
-    enum { SIDE = 512, APART = 16, ACROSS = 32, DOWN = 32, ODD = 17, DOTS = 0, RAMP, ROWS, KINDS };
-    static const size_t enough[KINDS] = {600, 14000, 40000};
+    enum { SIDE = 512, APART = 16, ACROSS = 32, DOWN = 32, ODD = 17, DOTS = 0, RAMP, ROWS, TILES, KINDS };
+    static const size_t enough[KINDS] = {600, 14000, 40000, 6000};
     static uint8_t rgba[SIDE][SIDE][4];
     for (uint32_t kind = 0; kind < KINDS; ++kind) {
         uint32_t random = 7U;
@@ -200,7 +203,9 @@ static void check_patterns(void) {
                 const uint8_t tiled = (uint8_t)((x % ODD + ODD * y + 1U) * 2654435761U >> 24U);
                 const uint8_t shade = (kind == DOTS) ? dot : (kind == RAMP) ? ramp : tiled;
                 const uint8_t pixel[4] = {shade, shade, shade, (kind == RAMP) ? 128U : 255U};
-                memcpy(rgba[y][x], pixel, sizeof pixel);
+                const uint8_t heat = (uint8_t)(y / 18U + ((x / 3U * 7919U + y / 9U * 104729U) * 2654435761U >> 28U));
+                const uint8_t hot[4] = {(uint8_t)(4U * heat), (uint8_t)(250U - 4U * heat), (uint8_t)(90U + heat), 255U};
+                memcpy(rgba[y][x], (kind == TILES) ? hot : pixel, sizeof pixel);
             }
         }
         const titellus_picture page = {

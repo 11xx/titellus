@@ -35,6 +35,8 @@ enum {
     ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
     ICON_BYTES = 31, /* for 32 pixels that are not ground: letters take fewer */
     PAGE_BYTES = 2048, /* that a page may take besides */
+    TWO_WAY_PIXELS = 1 << 20, /* up to which there is time to write an opaque page in one piece too */
+    PIXELS_OF_A_BYTE = 48, /* from which on a page is written so well that nothing takes less */
 };
 
 /* Everything about a picture that the parts of the writer hand to each other. */
@@ -139,6 +141,28 @@ static bool is_like_icon(const writer *w, uint64_t size) {
     return clear > in_regions / 8U || (is_costly && in_regions <= marks / 2U);
 }
 
+/* Whether a picture that takes so many bytes as a page, some of them for its sheets, may take less in one piece. */
+static bool may_be_whole(const writer *w, bool has_alpha, uint64_t sheets, uint64_t size) {
+    const uint64_t area = (uint64_t)w->view.width * w->view.height;
+    if (!has_alpha) {
+        return area <= TWO_WAY_PIXELS && size > area / PIXELS_OF_A_BYTE;
+    }
+    const bool is_table = w->page.is_ruled && sheets < size / 2U; /* its rules cost more than alpha */
+    return !is_table && is_like_icon(w, size);
+}
+
+/* Puts the picture in one piece where that takes less than the file. */
+static bool try_whole(writer *w, tit_file *file, bool has_alpha) {
+    const float undecided = 1.1F; /* so that it is tried both as a drawing and as a photograph */
+    const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = undecided};
+    tit_file whole = {0};
+    if (!put_whole(w, &whole, has_alpha ? NULL : &all, has_alpha, false)) {
+        return false;
+    }
+    *file = (tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;
+    return true;
+}
+
 static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     picture_work p = {.w = w, .has_alpha = has_alpha};
     bool ok = true;
@@ -157,12 +181,8 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     ok = ok && tit_put_file_header(&w->front, w->pool, w->view.width, w->view.height, &format, &p.sheets) &&
          tit_add_bits(file, &w->front) && tit_add_parts(file, p.sheets.parts, p.sheets.count) &&
          tit_add_indexed(file, &p.layer, (w->matches.place_count > 0U) ? &p.patches : NULL);
-    const size_t size = ok ? tit_file_size(file) : 0U;
-    const bool is_table = w->page.is_ruled && tit_file_size(&p.sheets) < size / 2U; /* its rules cost more than alpha */
-    if (ok && has_alpha && !is_table && is_like_icon(w, size)) {
-        tit_file whole = {0};
-        ok = put_whole(w, &whole, NULL, true, false);
-        *file = (ok && tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;
+    if (ok && may_be_whole(w, has_alpha, tit_file_size(&p.sheets), tit_file_size(file))) {
+        return try_whole(w, file, has_alpha);
     }
     return ok;
 }
