@@ -494,8 +494,8 @@ static bool list_patches(const tit_matches *m, const sheet *sheets, tit_patch *l
 }
 
 /*
- * Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. Learning takes
- * longer than all else, so it is for sheets that are a small part of their picture.
+ * Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. Learning
+ * takes longer than all else, so it is for sheets that are a small part of their picture.
  */
 static bool code_photos(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim, uint64_t area) {
     bool fits = false;
