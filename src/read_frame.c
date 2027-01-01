@@ -86,12 +86,24 @@ static bool are_groups_sound(const tit_read_frame *frame) {
     return true;
 }
 
-/* Whether all that is read here is a palette that takes long enough for another thread to begin with the groups. */
-static bool is_large_palette(const tit_read_frame *frame) {
-    enum { LEAST_LATE = 1 << 14 }; /* samples */
+/* Whether a sheet is all read here, since it is one group. */
+static bool is_small_sheet(const tit_read_frame *frame) {
+    return frame->header.keeps_itself && frame->here == frame->shared.count;
+}
+
+/*
+ * Whether all that is read here, a palette or a small sheet, takes long enough for other threads to begin with other
+ * groups meanwhile.
+ */
+static bool may_wait(const tit_read_frame *frame) {
+    enum { LEAST_LATE = 1 << 11 }; /* samples */
     const tit_modular *m = &frame->shared;
-    return frame->here == 1U && m->meta == 1U && m->transform_count == 1U &&
-           (uint64_t)m->planes[0].width * m->planes[0].height >= LEAST_LATE;
+    uint64_t samples = 0;
+    for (uint32_t i = 0; i < frame->here; ++i) {
+        samples += (uint64_t)m->planes[i].width * m->planes[i].height;
+    }
+    const bool is_palette = frame->here == 1U && m->meta == 1U && m->transform_count == 1U;
+    return (is_palette || is_small_sheet(frame)) && samples >= LEAST_LATE;
 }
 
 titellus_status tit_frame_read_late(const tit_frame_context *c, tit_read_frame *frame) {
@@ -127,7 +139,7 @@ static titellus_status open_shared(const tit_frame_context *c, tit_in *in, bool 
     frame->here = tit_modular_here(m, f->group_dim);
     frame->late = *in;
     frame->is_late = true;
-    status = (may_be_late && is_large_palette(frame)) ? TITELLUS_OK : tit_frame_read_late(c, frame);
+    status = (may_be_late && may_wait(frame)) ? TITELLUS_OK : tit_frame_read_late(c, frame);
     if (status != TITELLUS_OK) {
         return status;
     }
@@ -175,7 +187,7 @@ titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_heade
     if (status == TITELLUS_OK) {
         status = tit_lane_plan_open(c, frame, &frame->lanes);
     }
-    if (status == TITELLUS_OK && (frame->lanes == NULL || frame->lanes->numbers == NULL)) {
+    if (status == TITELLUS_OK && (frame->lanes == NULL || frame->lanes->numbers == NULL) && !is_small_sheet(frame)) {
         status = tit_frame_read_late(c, frame);
     }
     return (status == TITELLUS_OK && frame->lanes == NULL) ? tit_slope_lanes_open(c, frame, &frame->slopes) : status;
