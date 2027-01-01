@@ -42,6 +42,9 @@ titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_
 titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
                                uint32_t count);
 
+/* Brings groups that lanes have read to the sheet, and reads those that are not done the general way. */
+titellus_status tit_sheet_store(const tit_frame_context *context, tit_read_frame *sheet, tit_lane_batch *batch);
+
 /* For groups of palette numbers that are read in turns: where they go, what colours become, and what is done last. */
 void tit_sheet_aim(const tit_read_frame *sheet, const uint32_t *groups, uint32_t count, tit_number_target *targets);
 tit_tint_kind tit_sheet_tint_kind(const tit_read_frame *sheet);

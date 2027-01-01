@@ -322,16 +322,19 @@ titellus_status tit_sheet_finish(const tit_frame_context *context, tit_read_fram
 titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
                                uint32_t count) {
     tit_lane_batch b = {.count = count};
-    titellus_status status = TITELLUS_OK;
     if (sheet->lanes != NULL && tit_lane_plan_suits(sheet->lanes, count)) {
         memcpy(b.groups, groups, count * sizeof *groups);
-        status = tit_lanes_read(context, sheet, sheet->lanes, &b);
-        if (status == TITELLUS_OK) {
-            status = store_batch(context, sheet, &b);
-        }
+        titellus_status status = tit_lanes_read(context, sheet, sheet->lanes, &b);
+        status = (status == TITELLUS_OK) ? tit_sheet_store(context, sheet, &b) : status;
         tit_lanes_close(context->guard, &b);
+        return status;
     }
-    return (status == TITELLUS_OK) ? tit_sheet_finish(context, sheet, groups, count, b.done) : status;
+    return tit_sheet_finish(context, sheet, groups, count, b.done);
+}
+
+titellus_status tit_sheet_store(const tit_frame_context *context, tit_read_frame *sheet, tit_lane_batch *b) {
+    const titellus_status status = store_batch(context, sheet, b);
+    return (status == TITELLUS_OK) ? tit_sheet_finish(context, sheet, b->groups, b->count, b->done) : status;
 }
 
 bool tit_sheet_has(const tit_read_frame *sheet, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {

@@ -448,11 +448,19 @@ titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *
         return draw_by_slopes(direct, groups, parts, count);
     }
     tit_lane_batch b = {.count = count};
-    tit_lane_target targets[TIT_MOST_LANES];
     memcpy(b.groups, groups, count * sizeof *groups);
     titellus_status status = tit_lanes_read(direct->context, direct->frame, direct->frame->lanes, &b);
-    for (uint32_t i = 0; i < count; ++i) {
-        const tit_area whole = tit_area_of_group(&direct->frame->header, groups[i]);
+    if (status == TITELLUS_OK) {
+        status = tit_direct_store(direct, parts, &b);
+    }
+    tit_lanes_close(direct->context->guard, &b);
+    return status;
+}
+
+titellus_status tit_direct_store(const tit_direct *direct, const tit_area *parts, tit_lane_batch *b) {
+    tit_lane_target targets[TIT_MOST_LANES];
+    for (uint32_t i = 0; i < b->count; ++i) {
+        const tit_area whole = tit_area_of_group(&direct->frame->header, b->groups[i]);
         targets[i] = (tit_lane_target){
             .bytes = output_at(direct, parts[i]),
             .bytes_stride = direct->output->step_y,
@@ -463,10 +471,7 @@ titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *
         targets[i].part.top -= whole.top;
         memcpy(targets[i].planes, direct->planes, sizeof targets[i].planes);
     }
-    if (status == TITELLUS_OK) {
-        touch_parts(direct, parts, count);
-        tit_lanes_store(&b, tit_plane_count(&direct->context->kinds), targets);
-    }
-    tit_lanes_close(direct->context->guard, &b);
-    return (status == TITELLUS_OK) ? tit_direct_finish(direct, groups, parts, count, b.done) : status;
+    touch_parts(direct, parts, b->count);
+    tit_lanes_store(b, tit_plane_count(&direct->context->kinds), targets);
+    return tit_direct_finish(direct, b->groups, parts, b->count, b->done);
 }

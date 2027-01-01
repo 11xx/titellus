@@ -7,9 +7,11 @@
 #include "read_sheet.h"
 #include "read_slopes.h"
 #include "read_turns.h"
+#include "relay.h"
 
 enum {
     PIXELS_PER_THREAD = 1 << 15, /* on the general way */
+    PHOTO_ROWS = 32, /* of one channel that are read before the thread looks around */
 };
 
 /* What the kinds of groups cost, in nanoseconds for a hundred samples or bytes, and what a thread has to save. */
@@ -654,6 +656,7 @@ typedef struct batch {
 
 typedef struct batch_state {
     _Atomic bool is_done;
+    tit_lane_batch *photo; /* groups of a photograph that are read in parts, while they are */
 } batch_state;
 
 /* The groups of a frame that threads read in turns, each batch of them as a set. */
@@ -675,6 +678,7 @@ typedef struct direct_job {
     batch *batches;
     batch_state *states;
     frame_turns *turns; /* for each frame; those without a count are read batch by batch */
+    tit_relay relay; /* of the batches */
     uint32_t **places; /* for each sheet and group the number of its batch, once they are sorted */
     tit_touch **sheets; /* for each frame the memory of its ink by rows, where that is new, or null */
     uint32_t count;
@@ -934,8 +938,7 @@ static titellus_status open_turns(direct_job *job) {
         memcpy(kind.planes, job->direct->planes, sizeof kind.planes);
         kind = frame->header.keeps_itself ? tit_sheet_tint_kind(frame) : kind;
         const tit_turns_way way = {.context = t, .start = start_turn, .finish = finish_turn};
-        const uint32_t threads = (d->pool != NULL) ? tit_pool_threads(d->pool) : 1U;
-        t->turns = tit_turns_open(&d->context, frame, t->sets, t->count, threads, !d->is_tight, &kind, &way);
+        t->turns = tit_turns_open(&d->context, frame, t->sets, t->count, &kind, &way);
         if (t->turns == NULL) {
             return tit_guard_status(guard);
         }
@@ -943,8 +946,42 @@ static titellus_status open_turns(direct_job *job) {
     return TITELLUS_OK;
 }
 
-static void close_turns(direct_job *job) {
+/* Lets threads hand the first batches on to each other, for which these have their last order and know their turns. */
+static titellus_status open_relay(direct_job *job, uint32_t count) {
     const tit_drawing *d = job->drawing;
+    const titellus_status status = open_turns(job);
+    if (status != TITELLUS_OK) {
+        return status;
+    }
+    tit_relay_piece *pieces = tit_guard_calloc(d->context.guard, (size_t)count + 1U, sizeof *pieces);
+    if (pieces == NULL) {
+        return tit_guard_status(d->context.guard);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const batch *b = &job->batches[i];
+        pieces[i].left = b->cost + 1U;
+        pieces[i].kind = (job->turns[b->frame].turns != NULL) ? b->frame + 1U : 0U;
+    }
+    job->relay = (tit_relay){.pieces = pieces,
+                             .count = count,
+                             .threads = (d->pool != NULL) ? tit_pool_threads(d->pool) : 1U,
+                             .keeps = d->is_tight};
+    tit_relay_open(&job->relay);
+    return TITELLUS_OK;
+}
+
+static void close_relay(direct_job *job) {
+    const tit_drawing *d = job->drawing;
+    if (job->relay.pieces != NULL) {
+        for (uint32_t i = 0; i < job->relay.count; ++i) {
+            if (job->states[i].photo != NULL) {
+                tit_lanes_close(d->context.guard, job->states[i].photo);
+                tit_guard_free(d->context.guard, job->states[i].photo);
+            }
+        }
+        tit_relay_close(&job->relay);
+        tit_guard_free(d->context.guard, job->relay.pieces);
+    }
     for (uint32_t i = 0; job->turns != NULL && i < d->count; ++i) {
         tit_turns_close(job->turns[i].turns);
         tit_guard_free(d->context.guard, job->turns[i].sets);
@@ -977,32 +1014,114 @@ static titellus_status share_batches(direct_job *job, uint32_t to_sort, uint32_t
     return status;
 }
 
-static void draw_batch(void *context, uint32_t worker, uint32_t index) {
-    direct_job *job = context;
+/* Reads some rows of a batch that lanes read, and stores all of them when they are there. */
+static titellus_status go_on_with_photo(direct_job *job, uint32_t index, uint64_t *left) {
     const tit_drawing *d = job->drawing;
     const batch *b = &job->batches[index];
+    batch_state *state = &job->states[index];
     tit_read_frame *frame = &d->frames[b->frame];
-    (void)worker;
-    if (job->failed || tit_guard_status(d->context.guard) != TITELLUS_OK) {
-        return;
+    titellus_status status = TITELLUS_OK;
+    if (state->photo == NULL) {
+        state->photo = tit_guard_calloc(d->context.guard, 1U, sizeof *state->photo);
+        if (state->photo == NULL) {
+            return tit_guard_status(d->context.guard);
+        }
+        state->photo->count = b->count;
+        memcpy(state->photo->groups, b->groups, sizeof b->groups);
+        status = tit_lanes_begin(&d->context, frame, frame->lanes, state->photo);
     }
-    if (job->turns[b->frame].turns != NULL) {
-        tit_turns_help(job->turns[b->frame].turns);
-        return;
+    tit_lane_batch *photo = state->photo;
+    if (status == TITELLUS_OK && photo->left > 0U) {
+        status = tit_lanes_go_on(d->context.guard, photo, (job->relay.threads > 1U) ? PHOTO_ROWS : photo->left);
     }
-    titellus_status status;
+    *left = photo->left * (b->cost / (photo->height * tit_plane_count(&d->context.kinds) + 1U) + 1U);
+    if (status != TITELLUS_OK || *left > 0U) {
+        return status;
+    }
     if (frame->header.keeps_itself) {
         touch_sheet(job, b);
-        status = tit_sheet_read(&d->context, frame, b->groups, b->count);
+        status = tit_sheet_store(&d->context, frame, photo);
     } else {
         tit_area parts[TIT_MOST_LANES];
         find_parts(job, b, parts);
-        status = tit_direct_draw_photo(job->direct, b->groups, parts, b->count);
+        status = tit_direct_store(job->direct, parts, photo);
     }
-    if (status != TITELLUS_OK) {
-        tit_guard_fail(d->context.guard, status);
+    tit_lanes_close(d->context.guard, photo);
+    tit_guard_free(d->context.guard, photo);
+    state->photo = NULL;
+    return status;
+}
+
+static titellus_status read_batch(const direct_job *job, const batch *b) {
+    const tit_drawing *d = job->drawing;
+    if (d->frames[b->frame].header.keeps_itself) {
+        touch_sheet(job, b);
+        return tit_sheet_read(&d->context, &d->frames[b->frame], b->groups, b->count);
     }
-    job->states[index].is_done = true;
+    tit_area parts[TIT_MOST_LANES];
+    find_parts(job, b, parts);
+    return tit_direct_draw_photo(job->direct, b->groups, parts, b->count);
+}
+
+/* Reads the colours of a frame that has turns, unless another thread does. */
+static void prepare_turns(direct_job *job, uint32_t frame) {
+    if (job->turns[frame].turns != NULL && tit_turns_prepare(job->turns[frame].turns)) {
+        tit_relay_wake(&job->relay);
+    }
+}
+
+/* Goes on with one batch, or with two that have turns. */
+static titellus_status work_on(direct_job *job, const uint32_t *taken, uint32_t count) {
+    const batch *b = &job->batches[taken[0]];
+    const tit_read_frame *frame = &job->drawing->frames[b->frame];
+    tit_relay_piece *pieces = job->relay.pieces;
+    tit_turns *turns = job->turns[b->frame].turns;
+    if (turns != NULL) {
+        prepare_turns(job, b->frame);
+        uint32_t sets[TIT_RELAY_PAIR];
+        tit_turns_rest rest[TIT_RELAY_PAIR];
+        for (uint32_t i = 0; i < count; ++i) {
+            sets[i] = job->batches[taken[i]].set;
+        }
+        const titellus_status status = tit_turns_go_on(turns, sets, count, rest);
+        for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
+            pieces[taken[i]].left = rest[i].parts * (job->batches[taken[i]].cost / TIT_TURN_PARTS + 1U);
+            pieces[taken[i]].gate = rest[i].waits ? tit_turns_gate(turns) : NULL;
+        }
+        return status;
+    }
+    titellus_status status;
+    if (frame->lanes != NULL && tit_lane_plan_suits(frame->lanes, b->count)) {
+        status = go_on_with_photo(job, taken[0], &pieces[taken[0]].left);
+    } else {
+        status = read_batch(job, b);
+        pieces[taken[0]].left = 0;
+    }
+    job->states[taken[0]].is_done = pieces[taken[0]].left == 0U;
+    return status;
+}
+
+/* Works on the batches up to this one until there is nothing left for this thread. */
+static void draw_batch(void *context, uint32_t worker, uint32_t index) {
+    direct_job *job = context;
+    const tit_drawing *d = job->drawing;
+    tit_guard *guard = d->context.guard;
+    (void)worker;
+    for (uint32_t i = 0; i < d->count && !d->is_tight; ++i) { /* which keeps the colours of all frames at a time */
+        prepare_turns(job, i);
+    }
+    uint32_t taken[TIT_RELAY_PAIR];
+    for (uint32_t count = tit_relay_take(&job->relay, index, taken, 0U); count > 0U;
+         count = tit_relay_take(&job->relay, index, taken, count)) {
+        const titellus_status status = job->failed ? TITELLUS_OK : work_on(job, taken, count);
+        if (status != TITELLUS_OK) {
+            tit_guard_fail(guard, status);
+        }
+        if (job->failed || tit_guard_status(guard) != TITELLUS_OK) {
+            tit_relay_end(&job->relay);
+        }
+        tit_relay_give(&job->relay, taken, count);
+    }
 }
 
 /* Lets threads share out the clearing of a sheet's memory, unless some of its groups have been read already. */
@@ -1130,7 +1249,7 @@ static titellus_status draw_batches(direct_job *job) {
     }
     if (d->frames[last].lanes != NULL || d->frames[last].slopes != NULL) {
         status = share_batches(job, job->count, job->count);
-        status = (status == TITELLUS_OK) ? open_turns(job) : status;
+        status = (status == TITELLUS_OK) ? open_relay(job, job->count) : status;
         job->direct->touch = d->touch;
         if (status == TITELLUS_OK && d->pool != NULL && d->context.guard->is_brief) {
             tit_pool_run_last(d->pool, job->count, draw_batch, job);
@@ -1141,7 +1260,7 @@ static titellus_status draw_batches(direct_job *job) {
     /* How much of the ground is there at once depends on the order in which its groups are read. */
     status = share_batches(job, sheets, d->is_tight ? 1U : UINT32_MAX);
     job->sheet_batches = sheets;
-    status = (status == TITELLUS_OK) ? open_turns(job) : status;
+    status = (status == TITELLUS_OK) ? open_relay(job, sheets) : status;
     if (status == TITELLUS_OK) {
         status = place_groups(job, sheets);
     }
@@ -1233,7 +1352,7 @@ static titellus_status draw_shortly(tit_drawing *d, const need *needs, const tit
         }
         tit_guard_free(d->context.guard, job.sheets);
         tit_guard_free(d->context.guard, job.places);
-        close_turns(&job);
+        close_relay(&job);
         tit_guard_free(d->context.guard, job.batches);
         tit_guard_free(d->context.guard, job.states);
         *done = !job.failed;

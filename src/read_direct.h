@@ -66,6 +66,9 @@ void tit_direct_aim(const tit_direct *direct, const uint32_t *groups, const tit_
 titellus_status tit_direct_finish(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,
                                   uint32_t count, const bool *done);
 
+/* Writes the pixels of parts of groups that lanes have read, and reads those that are not done the general way. */
+titellus_status tit_direct_store(const tit_direct *direct, const tit_area *parts, tit_lane_batch *batch);
+
 /* Writes the pixels of parts of up to TIT_MOST_LANES groups of a photograph. */
 titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,
                                       uint32_t count);

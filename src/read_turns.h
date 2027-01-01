@@ -1,15 +1,19 @@
 #ifndef TIT_READ_TURNS_H
 #define TIT_READ_TURNS_H
 
+#include <stdatomic.h>
+
 #include "read_lanes.h"
 #include "read_numbers.h"
 
 /*
- * Threads that read the groups of a frame of palette numbers in turns. Eight groups go side by side in a set, and there
- * are seldom as many sets as threads, or twice as many: whoever had none to read would wait for the rest of them. So a
- * thread lays its set aside after some rows, and goes on with the one of which the most is left.
+ * Groups of palette numbers that threads read in turns. Eight go side by side in a set, and there are seldom as many
+ * sets as threads, or twice as many: whoever had none to read would wait for the rest of them. So a thread can lay a set
+ * aside after some rows, and another one goes on with it. Which thread reads which set is up to the caller.
  */
 typedef struct tit_turns tit_turns;
+
+enum { TIT_TURN_PARTS = 1024 /* that a whole set counts as */ };
 
 /* What the sets are part of. Each function is called once for a set. */
 typedef struct tit_turns_way {
@@ -26,18 +30,26 @@ typedef struct tit_turns_set {
     uint32_t count;
 } tit_turns_set;
 
-/*
- * sets holds so many sets. Without evens, each is read to its end before the next one is opened, which takes the least
- * memory. Null when memory runs out.
- */
+/* sets holds so many sets. Null when memory runs out. */
 tit_turns *tit_turns_open(const tit_frame_context *c, tit_read_frame *frame, const tit_turns_set *sets, uint32_t count,
-                          uint32_t threads, bool evens, const tit_tint_kind *kind, const tit_turns_way *way);
+                          const tit_tint_kind *kind, const tit_turns_way *way);
 void tit_turns_close(tit_turns *turns);
 
 /*
- * Reads until no set is left that no other thread is at, or something fails. When all threads that were in here have
- * left again, either all sets are done or the guard has noted a failure.
+ * Reads and mixes the colours that all groups share, or pick from, unless a thread has begun to do so before. Each
+ * thread has to call this before it reads a set. True when sets that wait for the colours may go on.
  */
-void tit_turns_help(tit_turns *turns);
+bool tit_turns_prepare(tit_turns *turns);
+
+/* What is left of a set. One that waits has been read, and has to rest until the gate is open. */
+typedef struct tit_turns_rest {
+    uint32_t parts;
+    bool waits;
+} tit_turns_rest;
+
+const _Atomic bool *tit_turns_gate(const tit_turns *turns);
+
+/* Takes one set or two some rows further. No other thread may be at them. */
+titellus_status tit_turns_go_on(tit_turns *turns, const uint32_t *sets, uint32_t count, tit_turns_rest *rest);
 
 #endif
