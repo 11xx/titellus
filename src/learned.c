@@ -263,13 +263,14 @@ static bool find_repeats(const uint32_t *pixels, uint32_t width, uint32_t height
     uint32_t known = 0;
     for (uint32_t y = 0; seen != NULL && y < height; ++y) {
         const uint32_t *row = pixels + (size_t)y * width;
+        const uint32_t *above = (y > 0U) ? row - width : row;
         uint32_t sum = 0; /* of a stretch, each pixel of which counts mix times as much as the next */
         uint32_t even = 0; /* pixels up to this one that are all alike, */
         uint32_t known_above = 0; /* and that are like those above */
         for (uint32_t x = 0; x < width; ++x) {
             sum = (sum - ((x >= STRETCH) ? row[x - STRETCH] * leaving : 0U)) * mix + row[x];
             even = (x > 0U && row[x] == row[x - 1U]) ? even + 1U : 1U;
-            known_above = (y > 0U && row[x] == row[(size_t)x - width]) ? known_above + 1U : 0U;
+            known_above = (y > 0U && row[x] == above[x]) ? known_above + 1U : 0U;
             if (x + 1U < STRETCH || even >= STRETCH || known_above >= STRETCH) {
                 continue;
             }
