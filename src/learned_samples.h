@@ -48,7 +48,7 @@ typedef struct tit_learned_samples {
     float share; /* so many samples of the planes there are for each of these */
     uint32_t properties; /* a bit for each one that may be asked about, and in the end for each one with cuts */
     uint16_t *numbers; /* those of the first predictor first; signs are folded in */
-    int16_t *values; /* of the properties, those of the first one first, until these are cut */
+    int16_t *values; /* of the properties that may be asked about, the first one first, until these are cut */
     tit_learned_record *records;
     int16_t cuts[TIT_LEARNED_PROPERTIES][TIT_LEARNED_CUTS]; /* from the least one up */
     uint8_t cut_counts[TIT_LEARNED_PROPERTIES];

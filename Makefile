@@ -83,7 +83,7 @@ $(OUT)/tests/%: tests/%.c $(OUT)/tests/parts.a $(OUT)/libtitellus-convert.a $(OU
 
 # This test makes requests for memory fail. Linkers on macOS cannot put it in between.
 WRAPPED = malloc calloc realloc aligned_alloc
-$(OUT)/tests/test_no_memory: FLAGS += $(WRAPPED:%=-Wl,--wrap=%)
+$(OUT)/tests/test_no_memory: private FLAGS += $(WRAPPED:%=-Wl,--wrap=%)
 ifeq ($(shell uname),Darwin)
 TESTS := $(filter-out %/test_no_memory,$(TESTS))
 endif

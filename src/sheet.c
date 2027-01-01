@@ -30,6 +30,7 @@ enum {
     DENSE_SHEET = 6,
     LOW_SHEET = 256, /* rows of letters that are in groups as wide as the sheet */
     LINE_ROWS = 16, /* of a sheet, for each of which one more may be there so that letters do not lie across lines */
+    LEARNED_SHARE = 8, /* pixels of the picture for each one on a sheet that a tree is learned for */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
 
@@ -492,17 +493,22 @@ static bool list_patches(const tit_matches *m, const sheet *sheets, tit_patch *l
     return true;
 }
 
-/* Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. */
-static bool code_photos(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim) {
+/*
+ * Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. Learning
+ * takes longer than all else, so it is for sheets that are a small part of their picture.
+ */
+static bool code_photos(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim, uint64_t area) {
     bool fits = false;
-    if (!tit_learned_groups_code(photo, pool, pixels, group_dim, &fits)) {
+    const bool is_small = (uint64_t)pixels->width * pixels->height * LEARNED_SHARE <= area;
+    if (is_small && !tit_learned_groups_code(photo, pool, pixels, group_dim, &fits)) {
         return false;
     }
     return fits || tit_photo_code(photo, pool, pixels, group_dim);
 }
 
 static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, const uint32_t *cells,
-                       const tit_deep *deep) {
+                       const tit_view *view) {
+    const tit_deep *deep = view->deep;
     if (deep != NULL) {
         return tit_add_deep_photo(file, pool, &(tit_deep_photo){.frame = *frame, .deep = deep, .cells = cells});
     }
@@ -522,7 +528,7 @@ static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, c
     tit_photo photo = {0};
     tit_frame whole = *frame;
     whole.group_dim = tit_photo_group_dim(&pixels);
-    bool ok = code_photos(&photo, pool, &pixels, whole.group_dim);
+    bool ok = code_photos(&photo, pool, &pixels, whole.group_dim, (uint64_t)view->width * view->height);
     tit_drop(rows);
     if (ok) {
         whole.shared = photo.shared;
@@ -635,7 +641,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
     bool ok = kind != TIT_MAPS || put_drawings(w, s, &frame, &cells, &fits);
     if (ok && !fits) {
         cells = (cells == NULL) ? place_cells(s, w->pool) : cells;
-        ok = cells != NULL && add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view->deep);
+        ok = cells != NULL && add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view);
     }
     tit_drop(cells);
     return ok;

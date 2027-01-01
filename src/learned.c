@@ -21,6 +21,7 @@ enum {
     NUMBER_BITS = 16, /* of a colour's number behind its key */
     MOST_SAMPLES = 1 << 15, /* to learn from */
 };
+static const float PALETTE_BITS = 7.0F; /* for each channel of a colour */
 /* The questions that may be asked: those left out save nothing here, and each takes time to try. */
 static const uint32_t asked = 1U << TIT_ROW | 1U << TIT_UP | 1U << TIT_LEFT | 1U << TIT_GRADIENT |
                               1U << TIT_LEFT_SLOPE | 1U << TIT_UP_SLOPE | 1U << TIT_RIGHT_SLOPE |
@@ -35,6 +36,7 @@ typedef struct planes {
     uint32_t colours; /* of the palette in the first plane, or 0 */
     uint32_t channels;
     uint32_t type; /* of the transform, without a palette */
+    float bits; /* that the planes take, by a first look */
 } planes;
 
 bool tit_is_for_learning(uint32_t width, uint32_t height) {
@@ -70,11 +72,14 @@ static bool make_channels(planes *p, const uint32_t *pixels, uint32_t width, uin
             return false;
         }
     }
-    p->type = tit_choose_transform(pixels, width, height, p->samples);
+    if (!tit_choose_transform(pixels, width, height, p->samples, &p->type, &p->bits)) {
+        return false;
+    }
     tit_transform_colours(pixels, count, p->type, false, p->samples);
     for (uint32_t i = 0; p->channels > 3U && i < count; ++i) {
         p->samples[3][i] = (int16_t)(pixels[i] >> 24U);
     }
+    p->bits += (p->channels > 3U) ? tit_price_plane(p->samples[3], width, height, 1U) : 0.0F;
     return true;
 }
 
@@ -105,6 +110,8 @@ static bool make_places(planes *p, const uint32_t *pixels, uint32_t width, uint3
         p->samples[1][i] = (int16_t)place_of[tit_colours_find(colours, pixels[i])];
     }
     p->colours = count;
+    p->bits = (float)count * (float)p->channels * PALETTE_BITS;
+    p->bits += ok ? tit_price_plane(p->samples[1], width, height, 1U) : 0.0F;
     tit_drop(keys);
     tit_drop(place_of);
     return ok;
@@ -230,23 +237,6 @@ static bool put_section(tit_bits *out, tit_pool *pool, const planes *p, tit_lear
     return ok;
 }
 
-/* Learns a tree for a way to see the picture, and keeps it if it takes less than the one before. */
-static bool keep_better(planes *best, tit_learned_tree **best_tree, planes *p, bool is_made, tit_pool *pool) {
-    tit_learned_tree *tree = is_made ? learn(p, pool) : NULL;
-    const bool ok = tree != NULL;
-    if (ok && (*best_tree == NULL || tree->bits < (*best_tree)->bits)) {
-        const planes other = *best;
-        tit_learned_tree *other_tree = *best_tree;
-        *best = *p;
-        *best_tree = tree;
-        *p = other;
-        tree = other_tree;
-    }
-    close_planes(p);
-    tit_learned_tree_close(tree);
-    return ok;
-}
-
 static bool load(const tit_view *view, uint32_t *pixels, tit_colours *colours) {
     for (uint32_t y = 0; y < view->height; ++y) {
         uint32_t *row = pixels + (size_t)y * view->width;
@@ -266,22 +256,25 @@ static bool load(const tit_view *view, uint32_t *pixels, tit_colours *colours) {
  */
 static bool find_repeats(const uint32_t *pixels, uint32_t width, uint32_t height, bool *repeats) {
     enum { STRETCH = 6, SLOT_BITS = 14 };
-    static const uint32_t mix[STRETCH] = {0x9E3779B1U, 0x85EBCA77U, 0xC2B2AE3DU, 0x27D4EB2FU, 0x165667B1U, 0x2545F491U};
+    static const uint32_t mix = 0x9E3779B1U;
+    const uint32_t leaving = mix * mix * mix * mix * mix; /* what the first pixel of a stretch counts */
     uint32_t *seen = tit_new_zeroed(1U << SLOT_BITS, sizeof *seen);
     uint32_t stretches = 0;
     uint32_t known = 0;
     for (uint32_t y = 0; seen != NULL && y < height; ++y) {
         const uint32_t *row = pixels + (size_t)y * width;
-        for (uint32_t x = 0; x + STRETCH <= width; ++x) {
-            if (memcmp(row + x, row + x + 1U, (STRETCH - 1U) * sizeof *row) == 0 ||
-                (y > 0U && memcmp(row + x, row + x - width, STRETCH * sizeof *row) == 0)) {
+        const uint32_t *above = (y > 0U) ? row - width : row;
+        uint32_t sum = 0; /* of a stretch, each pixel of which counts mix times as much as the next */
+        uint32_t even = 0; /* pixels up to this one that are all alike, */
+        uint32_t known_above = 0; /* and that are like those above */
+        for (uint32_t x = 0; x < width; ++x) {
+            sum = (sum - ((x >= STRETCH) ? row[x - STRETCH] * leaving : 0U)) * mix + row[x];
+            even = (x > 0U && row[x] == row[x - 1U]) ? even + 1U : 1U;
+            known_above = (y > 0U && row[x] == above[x]) ? known_above + 1U : 0U;
+            if (x + 1U < STRETCH || even >= STRETCH || known_above >= STRETCH) {
                 continue;
             }
-            uint32_t hash = 0;
-            for (uint32_t i = 0; i < STRETCH; ++i) {
-                hash = (hash << 5U | hash >> 27U) ^ row[x + i] * mix[i];
-            }
-            hash = (hash ^ hash >> 15U) * mix[0];
+            const uint32_t hash = (sum ^ sum >> 15U) * mix;
             uint32_t *slot = &seen[hash >> (32U - SLOT_BITS)];
             known += (*slot == (hash | 1U)) ? 1U : 0U;
             stretches += 1U;
@@ -289,31 +282,42 @@ static bool find_repeats(const uint32_t *pixels, uint32_t width, uint32_t height
         }
     }
     tit_drop(seen);
-    *repeats = known * 2U > stretches;
+    *repeats = known * 3U > stretches * 2U;
     return seen != NULL;
 }
 
-bool tit_add_learned(tit_file *file, tit_pool *pool, const tit_view *view, const tit_frame *frame, bool *repeats) {
+/*
+ * Makes the planes that the picture is written as: a palette and places in it, or channels. Where the number of colours
+ * leaves it open, both are made, and a first look at them decides.
+ */
+static bool make_planes(planes *p, const uint32_t *pixels, const tit_view *view, tit_colours *colours) {
     const uint32_t area = view->width * view->height;
-    planes best = {0};
-    tit_learned_tree *tree = NULL;
+    const bool is_few = colours->count <= CLEARLY_FEW || colours->count <= area / PIXELS_OF_FEW;
+    const bool is_many = colours->count > CLEARLY_MANY && colours->count > area / PIXELS_OF_MANY;
+    planes other = {.channels = p->channels};
+    bool ok = is_few || make_channels(p, pixels, view->width, view->height);
+    if (ok && !is_many) {
+        ok = make_places(&other, pixels, view->width, view->height, colours);
+        if (is_few || other.bits < p->bits) {
+            const planes channels = *p;
+            *p = other;
+            other = channels;
+        }
+    }
+    close_planes(&other);
+    return ok;
+}
+
+bool tit_add_learned(tit_file *file, tit_pool *pool, const tit_view *view, const tit_frame *frame, bool *repeats) {
+    planes p = {.channels = tit_frame_channels(frame)};
     tit_colours colours;
-    uint32_t *pixels = tit_new(area * sizeof *pixels);
-    bool ok = tit_colours_open(&colours) && pixels != NULL && load(view, pixels, &colours) &&
-              find_repeats(pixels, view->width, view->height, repeats);
-    const bool is_few = ok && (colours.count <= CLEARLY_FEW || colours.count <= area / PIXELS_OF_FEW);
-    if (ok && (colours.count <= CLEARLY_MANY || colours.count <= area / PIXELS_OF_MANY)) {
-        planes p = {.channels = tit_frame_channels(frame)};
-        const bool is_made = make_places(&p, pixels, view->width, view->height, &colours);
-        ok = keep_better(&best, &tree, &p, is_made, pool);
-    }
-    if (ok && !is_few) {
-        planes p = {.channels = tit_frame_channels(frame)};
-        const bool is_made = make_channels(&p, pixels, view->width, view->height);
-        ok = keep_better(&best, &tree, &p, is_made, pool);
-    }
+    uint32_t *pixels = tit_new((size_t)view->width * view->height * sizeof *pixels);
+    const bool is_made = tit_colours_open(&colours) && pixels != NULL && load(view, pixels, &colours) &&
+                         find_repeats(pixels, view->width, view->height, repeats) &&
+                         make_planes(&p, pixels, view, &colours);
+    tit_learned_tree *tree = is_made ? learn(&p, pool) : NULL;
     tit_bits section = {0};
-    ok = ok && put_section(&section, pool, &best, tree);
+    bool ok = tree != NULL && put_section(&section, pool, &p, tree);
     if (ok) {
         const tit_section group = {section.data, section.len};
         tit_frame whole = *frame;
@@ -321,7 +325,7 @@ bool tit_add_learned(tit_file *file, tit_pool *pool, const tit_view *view, const
         whole.groups = &group;
         ok = tit_add_frame(file, &whole);
     }
-    close_planes(&best);
+    close_planes(&p);
     tit_learned_tree_close(tree);
     tit_colours_close(&colours);
     tit_drop(pixels);

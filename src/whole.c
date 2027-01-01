@@ -125,7 +125,7 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
     const float shaded_from = 1.2F;
     const float open_to = has_alpha ? 2.0F : shaded_from;
     const bool is_small = (uint64_t)view->width * view->height <= UNHURRIED_PIXELS;
-    const tit_photo_pace pace = (way == TIT_WHOLE_FRAME) ? TIT_PHOTO_HURRIED : TIT_PHOTO_USUAL;
+    const tit_photo_pace pace = (way == TIT_WHOLE_HURRIED) ? TIT_PHOTO_HURRIED : TIT_PHOTO_USUAL;
     if (way == TIT_WHOLE_ICON && all->map_cost > shaded_from) {
         tit_file frames = {0};
         candidate folded;

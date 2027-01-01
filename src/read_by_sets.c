@@ -14,7 +14,7 @@ enum {
     SAMPLE = TIT_SET_SAMPLE,
     LARGEST_ERROR = 1 << 20, /* of the weighted predictor, so that its sums fit into 32 bits */
     EDGE = 2, /* columns at both ends of a row where the weighted predictor lacks neighbours */
-    LEAST_SAMPLES = 1024, /* of a plane that is worth making tables for, */
+    LEAST_SAMPLES = 1 << 14, /* of a plane that is worth touching the memory of its tables for, */
     LEAST_NODE_SAMPLES = 4, /* and as many for each node of the tree */
     GUESSES = 16,
     PLAIN_ABOVE = 4, /* values of the row above */
