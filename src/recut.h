@@ -13,7 +13,7 @@
 /* How many places more there are when the pieces of a kind are cut every so many rows. */
 uint64_t tit_recut_places(const tit_matches *m, tit_sheet_kind kind, uint32_t rows);
 
-/* Cuts them. False when memory runs out, with nothing changed. */
-bool tit_recut(tit_matches *m, tit_sheet_kind kind, uint32_t rows);
+/* Gives new lists with the parts, and keeps the old ones. Pieces of other kinds are the same in both. */
+bool tit_recut(tit_matches *parts, const tit_matches *m, tit_sheet_kind kind, uint32_t rows);
 
 #endif

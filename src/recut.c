@@ -90,7 +90,7 @@ static void cut_places(const recut *r, const tit_matches *m) {
     }
 }
 
-bool tit_recut(tit_matches *m, tit_sheet_kind kind, uint32_t rows) {
+bool tit_recut(tit_matches *parts, const tit_matches *m, tit_sheet_kind kind, uint32_t rows) {
     recut r = {
         .second = tit_new((m->piece_count + 1U) * sizeof *r.second),
         .first = tit_new((m->cut_count + 1U) * sizeof *r.first),
@@ -112,8 +112,7 @@ bool tit_recut(tit_matches *m, tit_sheet_kind kind, uint32_t rows) {
         cut_pieces(&r, m, kind, rows);
         cut_cuts(&r, m, rows);
         cut_places(&r, m);
-        tit_free_matches(m);
-        *m = r.to;
+        *parts = r.to;
     } else {
         tit_free_matches(&r.to);
     }
