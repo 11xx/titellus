@@ -2,7 +2,7 @@
 
 titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two numbers together are the major version: one of them grows when a program that uses the library may have to be changed. The third grows when something is added, and a fourth may follow for repairs alone. There is no stable ABI yet, so programs have to be built again for each version.
 
-## Unreleased
+## 0.1.1
 
 - Writing and reading use the vector code on 64-bit ARM as well. On a Raspberry Pi 4 with one thread, pages and photographs are written in about three fifths of the time that the same version needs without it, and read in about half. Small pictures, as the web has them, take about two thirds of the time. Files are the same as those written on x86.
 - Drawings open 3 to 6% faster with one thread: the tokens of a file are numbered without a gap, so that the tables of readers take half the memory. Files are as large as before or a few bytes smaller.
