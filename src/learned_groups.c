@@ -205,7 +205,6 @@ static bool learn(groups_job *job, tit_pool *pool) {
     return job->tree != NULL;
 }
 
-/* Finds leaves and numbers of a group, and counts them. */
 /* Opens what a thread needs to number groups. What an earlier try found no memory for may still be missing. */
 static bool open_walks(const groups_job *job, learned_worker *w) {
     if (w->counts == NULL) {
@@ -221,6 +220,7 @@ static bool open_walks(const groups_job *job, learned_worker *w) {
     return ok;
 }
 
+/* Finds leaves and numbers of a group, and counts them. */
 static void number_group(void *context, uint32_t worker, uint32_t index) {
     groups_job *job = context;
     learned_worker *w = open_worker(job, worker);
