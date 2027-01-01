@@ -24,7 +24,7 @@ enum {
     PART = 1 << 18, /* what a worker takes of a page at a time */
     STEP = 1 << 12, /* sizes of larger blocks are rounded up to */
     TOUCHED_PAGES = 8, /* of a large block, by the thread that asks for it */
-    READY_PAGES = 4, /* at most, that have been touched before anything asks for them */
+    READY_PAGES = 1, /* at most, that have been touched before anything asks for them */
 };
 
 #define NO_CLASS UINT32_MAX /* of a block that comes from malloc */
@@ -246,6 +246,16 @@ static size_t room_between(const uint8_t *at, const uint8_t *end) {
     return (at != NULL) ? (size_t)(end - at) : 0U;
 }
 
+/* Lets parts be taken from behind a block that does not fill its last page, if that is more than there is for them. */
+static void keep_rest(tit_heap *heap, uint8_t *pages, size_t size) {
+    const size_t used = (size + UNIT - 1U) & ~((size_t)UNIT - 1U);
+    const size_t whole = (size + PAGE - 1U) & ~((size_t)PAGE - 1U);
+    if (pages != NULL && whole - used > room_between(heap->at, heap->end)) {
+        heap->at = pages + used;
+        heap->end = pages + whole;
+    }
+}
+
 /* Takes a part of a page. If the one in use has no room for it, the one with more room left is used from then on. */
 static uint8_t *take_part(tit_heap *heap, size_t size) {
     pthread_mutex_lock(&heap->lock);
@@ -316,13 +326,25 @@ static block *block_of(void *memory) {
     return (block *)(void *)((uint8_t *)memory - UNIT);
 }
 
+/* A free block that is large enough and not much larger, or null. */
+static block *take_free(tit_heap_worker *w, uint32_t size_class) {
+    const uint32_t last = (size_class < CLASSES - STEPS) ? size_class + STEPS : CLASSES - 1U;
+    for (uint32_t i = size_class; i <= last; ++i) {
+        block *b = w->free_blocks[i];
+        if (b != NULL) {
+            w->free_blocks[i] = b->next;
+            return b;
+        }
+    }
+    return NULL;
+}
+
 /* A block that is free, or a new one, which is_new tells. */
 static void *take(tit_heap_worker *w, size_t size, bool touches, bool *is_new) {
     const uint32_t size_class = class_of(&size);
-    block *b = w->free_blocks[size_class];
+    block *b = take_free(w, size_class);
     *is_new = b == NULL;
     if (b != NULL) {
-        w->free_blocks[size_class] = b->next;
         return memory_of(b);
     }
     const size_t whole = size + UNIT;
@@ -331,6 +353,7 @@ static void *take(tit_heap_worker *w, size_t size, bool touches, bool *is_new) {
         pthread_mutex_lock(&w->heap->lock);
         size_t touched = 0;
         uint8_t *pages = reserve(w->heap, whole, &touched);
+        keep_rest(w->heap, pages, whole);
         pthread_mutex_unlock(&w->heap->lock);
         touch(pages, touched, touches ? whole : UNIT);
         b = (block *)(void *)pages;
