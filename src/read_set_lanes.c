@@ -470,7 +470,6 @@ static row_reader find_reader(const row_view *v) {
 }
 
 static row_view open_view(const set_channel *c) {
-    const uint32_t beside_slope = 1U << TIT_PAIR_LEFT | 1U << TIT_PAIR_MISS;
     if (c->parts != NULL) {
         const tit_leaf_parts *p = c->parts;
         return (row_view){.of = {p->levels, p->sets_of, c->answers, p},
@@ -485,7 +484,7 @@ static row_view open_view(const set_channel *c) {
                       .row = s->rows,
                       .columns = s->columns,
                       .earlier = s->earlier,
-                      .asks_left = (s->asked & beside_slope) != 0U,
+                      .asks_left = tit_sets_ask_left(s),
                       .kind = (s->words == 1U) ? ONE_WORD : ONE_VECTOR};
 }
 
