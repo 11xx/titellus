@@ -86,49 +86,56 @@ Codecs that only write files (rotulus and l1c) write them there, and the cost co
 
 ## Results
 
-On 50 pictures that the tuning never saw (screens, documents, long pages, maps and photographs), everything in memory, geometric means as multiples of titellus on one thread, which writes such a picture in 12 ms and reads it in 5 ms:
+The pictures are 50 that the tuning never saw: screens, documents, web pages, long pages, maps, diagrams and photographs. The machine is a quiet Intel Core i7-6700 from 2015 with four cores, eight threads and AVX2, and the compiler GCC 16. Everything stays in memory, and the fast programs took 15 rounds.
 
-| Program | Size | Writing | Reading |
-|---|---|---|---|
-| **titellus**, one thread | 1 | 1 | 1 |
-| **titellus**, eight threads | 1 | 0.44 | 0.49 |
-| jixel, slow, eight threads | 0.95 | 240 | 13.7 |
-| libwebp, level 6 | 1.26 | 21 | 2.1 |
-| libjxl, effort 7, eight threads | 2.1 | 22 | 12.8 |
-| zpng | 2.3 | 1.12 | 1.36 |
-| libpng, level 6 | 3.0 | 5.7 | 1.95 |
-| libjxl, effort 1, eight threads | 3.1 | 0.39 | 1.48 |
-| fast-lossless, eight threads | 3.1 | 0.21 | 1.47 |
-| qoir | 3.4 | 0.65 | 1.00 |
-| tcom | 3.6 | 0.28 | 0.66 |
-| fpnge, level 1 | 5.9 | 0.16 | 1.33 |
+The table gives geometric means over the pictures: of the size in kB, and of the median time in milliseconds to save a picture, to open it, and for both together.
 
-These programs took turns on a shared machine, so the ratios count more than the times, and the two slowest were timed once each. libwebp cannot write two of the long pages. An earlier run of an older titellus had 85 entries to compare with, programs at each of their levels and numbers of threads. None was as small and as fast to write at once, and only jixel made smaller files.
+| Program | Size | Save | Open | Both |
+|---|---|---|---|---|
+| **titellus**, one thread | 190 | 18.6 | 11.3 | 30.4 |
+| **titellus**, four threads | 190 | 9.4 | 7.0 | 16.6 |
+| **titellus**, eight threads | 190 | 9.5 | 7.2 | 16.8 |
+| jixel, extra slow, eight threads | 191 | 6991 | 117 | 7139 |
+| jixel, slow, eight threads | 191 | 5266 | 120 | 5435 |
+| libwebp, level 6 | 254 | 349 | 16.3 | 367 |
+| libjxl, effort 7, four threads | 426 | 436 | 94 | 531 |
+| zpng | 461 | 22.1 | 14.9 | 37.2 |
+| libpng, level 6, zlib-ng | 611 | 91.0 | 17.2 | 109 |
+| fast-lossless, one thread | 630 | 9.6 | 50.8 | 60.6 |
+| fast-lossless, eight threads | 630 | 4.6 | 23.0 | 27.7 |
+| libjxl, effort 1, eight threads | 630 | 6.3 | 22.8 | 29.3 |
+| qoir | 679 | 12.8 | 10.0 | 23.0 |
+| tcom | 730 | 4.7 | 7.4 | 12.4 |
+| fpnge, level 1 | 1193 | 3.2 | 12.0 | 15.2 |
 
-Text gains the most: for code in editors and terminals, the files of the faster programs, zpng and libpng are 5 to 16 times as large. Photographs gain little: there the files of the same programs are 12 to 65 percent larger. jixel makes photographs, maps and diagrams 15 to 26 percent smaller than titellus does, and libjxl at effort 7 makes photographs and maps about 11 percent smaller.
+Every program saves and opens in a new process, as "What is measured" says. jixel and libjxl at effort 7 were timed once for each picture, jixel without the limit of 30 seconds, libwebp twice, zpng and libpng three times. libjxl at effort 7 takes longer with eight threads than with four on this processor, 788 ms. libwebp cannot write two of the long pages, so its line is for the other 48, on which titellus takes 191 kB and 14.7 ms.
 
-The graph of the README adds the time to save a picture and the time to open it, picture by picture, and shows the sizes in kB: 201 kB is the geometric mean of the files of titellus. In milliseconds for both together: tcom 6.9, titellus on eight threads 7.8, fpnge 8.9, fast-lossless 10.3, libjxl at effort 1 12.4, qoir 12.9, titellus on one thread 17.2, zpng 20.3, libpng 77, libwebp 242, libjxl at effort 7 346 and jixel 3030.
+Of the JPEG XL writers, titellus takes the least time for both on 46 of the 50. On the other four, a document, two interfaces and a web page, fast-lossless is faster. That happens more often with small pictures: of 52 others from web pages, 21 kB in the mean, fast-lossless is faster on 19. Over all 52 titellus takes 5.0 ms against 6.8, and its files are 37% smaller. Two formats that are not JPEG XL, tcom and the PNG files of fpnge, take less time over all, and four and six times the space.
 
-On seven of these pictures that are photographs, titellus on eight threads takes 6.6 ms for both, less than all others here. fast-lossless takes 11.5 ms and its files are 12 percent larger, libpng 156 ms and 33 percent.
+In the mean the files of titellus take 190.3 kB, those of jixel 190.6 at its slowest setting and 191.4 at the one before. Single pictures differ more. Text gains the most with titellus: on code in editors and terminals the files of jixel (slow) are 32% larger, on documents 26%, on long pages 18%, and those of the faster programs, zpng and libpng are 5 to 17 times as large. On photographs and web pages jixel's files are 10% smaller, on maps and diagrams 15%. libjxl at effort 7 makes photographs 5% and maps 3% smaller.
 
-Four of them are long pages. Sizes in kB, and the time to save and open in milliseconds:
+On seven of these pictures that are photographs, titellus takes 16.9 ms for both on eight threads, less than all others here. fast-lossless takes 29.0 ms and its files are 18% larger, libpng takes 207 ms and its files are 41% larger.
+
+Four of the 50 pictures are long pages. Sizes in kB, and the time to save and open in milliseconds, for fast-lossless with the better of four and eight threads:
 
 | Page | **titellus**, eight threads | jixel, slow | fast-lossless | libpng, level 6 |
 |---|---|---|---|---|
-| text, 1200 x 18,825 | 187, 20 | 262, 7006 | 2655, 33 | 2332, 343 |
-| photographs, 1600 x 12,191 | 7526, 39 | 6786, 26,676 | 9625, 42 | 11,288, 581 |
-| text with pictures, 1440 x 16,000 | 1714, 40 | 1408, 14,527 | 4618, 48 | 3732, 485 |
-| text, 1920 x 20,958 | 181, 27 | 279, 17,953 | 1995, 54 | 2314, 564 |
+| text, 1200 x 18,825 | 177, 43 | 262, 12,951 | 2655, 94 | 2332, 464 |
+| photographs, 1600 x 12,191 | 7217, 91 | 6786, 67,320 | 9625, 118 | 11,288, 798 |
+| text with pictures, 1440 x 16,000 | 1631, 63 | 1408, 33,158 | 4618, 109 | 3732, 636 |
+| text, 1920 x 20,958 | 174, 52 | 279, 40,216 | 1995, 151 | 2314, 789 |
+
+On a Raspberry Pi 4 with one thread, and one process for all rounds, 25 pages, drawings and photographs take 158 ms to save and open against 246 ms with fast-lossless, at a quarter of the size. 37 small pictures from web pages take 34 ms against 15, at three fifths of the size. The tuning did see these pictures. The files are the same as those written on x86.
 
 Recordings of real programs on a display of 1920 by 1080 pixels, five seconds each at 60 frames a second, in kB. The two on the left are exact; the other two lose detail, and keep colours at half the resolution (quality is the option `-crf`):
 
 | On the screen | **titellus** | x264, lossless | x264, quality 23 | SVT-AV1, quality 30 |
 |---|---|---|---|---|
-| a build in a terminal | 122 | 4686 | 933 | 663 |
-| an editor | 75 | 634 | 179 | 332 |
-| a browser that scrolls | 642 | 3308 | 750 | 1262 |
-| windows that move | 348 | 1452 | 278 | 381 |
-| a film, over most of it | 133,473 | 121,829 | 550 | 1050 |
+| a build in a terminal | 119 | 4686 | 933 | 663 |
+| an editor | 71 | 634 | 179 | 332 |
+| a browser that scrolls | 617 | 3308 | 750 | 1262 |
+| windows that move | 331 | 1452 | 278 | 381 |
+| a film, over most of it | 126,191 | 121,829 | 550 | 1050 |
 
 So what programs draw is often smaller without loss than with it, and a frame is written in a few milliseconds. A film is for video codecs: they find motion, which titellus does not look for, and throw most of the picture away.
 

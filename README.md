@@ -11,20 +11,22 @@ The fastest lossless JPEG XL library, made for screenshots and long pages.
 
 titellus stores each letter on a page once, and after that only where it goes. Photos, maps and diagrams on the page are found and compressed in their own way. You get a normal `.jxl` file, and every pixel comes back exactly.
 
-## Fastest, and almost the smallest
+## File size and speed
 
 <p align="center"><picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/speed-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/speed-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
-  <img src="docs/images/speed-light.svg" width="840" alt="File size against time for eleven programs. titellus sits alone in the small and fast corner, at 201 kB and 8 milliseconds. jixel makes 191 kB but takes 3 seconds. fast-lossless takes 10 milliseconds but makes 630 kB.">
+  <img src="docs/images/speed-light.svg" width="840" alt="Average file size and time to save and open a picture. titellus takes 17 ms for 190 kB, or 30 ms on one thread. jixel takes 5.4 seconds for 191 kB. The next fastest JPEG XL program, fast-lossless, takes 28 ms for 630 kB. Only tcom (12 ms, 730 kB) and fpnge (15 ms, 1,193 kB) are faster than titellus.">
 </picture></p>
 
-No other JPEG XL program we timed saves a picture and opens it again this quickly. fast-lossless comes closest. It saves faster, in 2.5 ms instead of 5.2, but its files are three times the size and take three times as long to open.
+On a four-core desktop from 2015, titellus takes 17 milliseconds on average to save a picture and open it again. Only jixel makes files as small (about 190 kB), and it takes over five seconds.
 
-jixel's files are 5% smaller, but take 3 seconds instead of 8 milliseconds.
+Of the JPEG XL programs we timed, titellus was fastest on 46 of 50 pictures, from screenshots to photos. fast-lossless saves in half the time, but its files are over three times the size and take three times as long to open. It often wins on small pictures from web pages.
 
-These are averages over 50 screens, documents, maps and photos. Code and terminals shrink the most. Photos shrink less, but titellus is still the fastest there, and PNG files are a third larger. [All the numbers](bench/README.md#results).
+Two other formats are a little faster overall, but tcom's files take four times the space and fpnge's PNGs take six times as much.
+
+jixel's files are larger on code and documents, but 10% smaller on photos and web pages and 15% smaller on maps and diagrams. On photos, titellus is the fastest of all. PNG files from libpng are 41% larger than ours. [All the numbers](bench/README.md#results).
 
 ## Long captures
 
@@ -32,12 +34,12 @@ These are averages over 50 screens, documents, maps and photos. Code and termina
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/long-page-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/long-page-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/long-page-dark.svg">
-  <img src="docs/images/long-page-light.svg" width="840" alt="One page of text, file size and time to save and open. titellus: 181 kB, 27 ms. jixel: 279 kB, 18 s. zpng: 1,152 kB, 153 ms. libjxl at effort 7: 1,573 kB, 2.4 s. fast-lossless: 1,995 kB, 54 ms. libpng: 2,314 kB, 564 ms.">
+  <img src="docs/images/long-page-light.svg" width="840" alt="One page of text, file size and time to save and open. titellus: 174 kB, 52 ms. jixel: 279 kB, 40 s. zpng: 1,152 kB, 166 ms. libjxl at effort 7: 1,573 kB, 4.5 s. fast-lossless: 1,995 kB, 151 ms. libpng: 2,314 kB, 789 ms.">
 </picture></p>
 
-This page of text is 20,958 pixels tall. titellus makes the smallest file and is done in 27 milliseconds. On pages full of photos, jixel's files are smaller.
+This page of text is 20,958 pixels tall. titellus saves it and opens it again in 52 milliseconds. At 174 kB, its file is the smallest. On pages full of photos, jixel's files are smaller.
 
-Pages are saved while they are still coming in, so even one 200,000 pixels tall needs only about 256 MiB of memory. You can open any part of a page without loading the rest.
+Pages are saved while they are still coming in, so even one 200,000 pixels tall needs less than 256 MiB of memory. You can open any part of a page without loading the rest.
 
 [rotulus](https://github.com/11xx/rotulus) uses titellus for Wayland screenshots that grow as you scroll.
 
@@ -47,12 +49,12 @@ Pages are saved while they are still coming in, so even one 200,000 pixels tall 
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/recordings-narrow-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/images/recordings-narrow-light.svg">
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/recordings-dark.svg">
-  <img src="docs/images/recordings-light.svg" width="840" alt="Five seconds of recording in kB, for titellus, H.264 and AV1. Terminal: 122, 933, 663. Editor: 75, 179, 332. Browser: 642, 750, 1,262. Moving windows: 348, 278, 381. Film: 133,473, 550, 1,050.">
+  <img src="docs/images/recordings-light.svg" width="840" alt="Five seconds of recording in kB, for lossless titellus, lossy H.264 and lossy AV1. Terminal: 119, 933 and 663. Editor: 71, 179 and 332. Browser: 617, 750 and 1,262. Moving windows: 331, 278 and 381. Film: 126,191, 550 and 1,050.">
 </picture></p>
 
 Five seconds of a 1080p screen at 60 frames a second. titellus keeps every pixel. H.264 (crf 23) and AV1 (crf 30) don't, and for text and windows their files are still bigger most of the time.
 
-But don't record films or camera footage with it. Five seconds take 133 MB, and lossless H.264 isn't much better at 122 MB. Use a normal video codec for those.
+But don't record films or camera footage with it. Five seconds of film take 126 MB, about as much as lossless H.264 at 122 MB. Use a normal video codec for those.
 
 ## Install
 
@@ -72,8 +74,7 @@ Two smaller libraries come with it. One turns `.jxl` files into PNG for programs
 This is version 0.1. Its files are checked pixel by pixel in libjxl, jxl-oxide and jxl-rs.
 
 - It is lossless only, and won't open lossy JPEG XL files.
-- Nobody has reviewed or fuzzed the JPEG library yet. Don't give it files you don't trust.
-- The code for long pages and recordings is tested, but parts of it haven't had a second review.
+- Don't open files from people you don't trust. The JPEG library and parts of the code that opens files haven't been fully reviewed.
 
 ## Licence
 

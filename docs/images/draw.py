@@ -33,28 +33,28 @@ LETTERS = (
 
 # Name, size in kB, milliseconds to save and open, whether it writes JPEG XL, and where its label stands.
 PROGRAMS = [
-    ("jixel", 191, 3030, True, "below"),
-    ("libwebp", 254, 242, False, "above"),
-    ("libjxl, effort 7", 426, 346, True, "above"),
-    ("zpng", 461, 20.3, False, "right"),
-    ("libpng", 611, 77.2, False, "right"),
-    ("fast-lossless", 630, 10.27, True, "below"),
-    ("libjxl, effort 1", 630, 12.37, True, "right"),
-    ("qoir", 679, 12.85, False, "upper right"),
-    ("tcom", 730, 6.9, False, "above"),
-    ("fpnge", 1193, 8.85, False, "right"),
+    ("jixel", 191, 5435, True, "below"),
+    ("libwebp", 254, 367, False, "above"),
+    ("libjxl, effort 7", 426, 531, True, "above"),
+    ("zpng", 461, 37.2, False, "right"),
+    ("libpng", 611, 108.7, False, "right"),
+    ("fast-lossless", 630, 27.7, True, "below"),
+    ("libjxl, effort 1", 630, 29.3, True, "right"),
+    ("qoir", 679, 23.0, False, "upper right"),
+    ("tcom", 730, 12.4, False, "above"),
+    ("fpnge", 1193, 15.2, False, "right"),
 ]
-TITELLUS = (201, 7.83)
-TITELLUS_ONE_THREAD = 17.16
+TITELLUS = (190, 16.8)
+TITELLUS_ONE_THREAD = 30.4
 LABELS = {"above": (0, -14, "middle"), "below": (0, 25, "middle"), "right": (12, 5, "start"),
           "upper right": (11, -7, "start")}
 
-LONG_PAGE = [("titellus", 181, "27 ms"), ("jixel", 279, "18 s"), ("zpng", 1152, "153 ms"),
-             ("libjxl, effort 7", 1573, "2.4 s"), ("fast-lossless", 1995, "54 ms"), ("libpng", 2314, "564 ms")]
+LONG_PAGE = [("titellus", 174, "52 ms"), ("jixel", 279, "40 s"), ("zpng", 1152, "166 ms"),
+             ("libjxl, effort 7", 1573, "4.5 s"), ("fast-lossless", 1995, "151 ms"), ("libpng", 2314, "789 ms")]
 
 # In kB: titellus, H.264 at quality 23 and AV1 at quality 30.
-RECORDINGS = [("Terminal", 122, 933, 663), ("Editor", 75, 179, 332), ("Browser", 642, 750, 1262),
-              ("Moving windows", 348, 278, 381), ("Film", 133473, 550, 1050)]
+RECORDINGS = [("Terminal", 119, 933, 663), ("Editor", 71, 179, 332), ("Browser", 617, 750, 1262),
+              ("Moving windows", 331, 278, 381), ("Film", 126191, 550, 1050)]
 RECORDINGS_END = 1262
 
 
@@ -180,7 +180,7 @@ def draw_speed(theme, narrow, serif, regular, bold):
     colour = picture.colour
 
     def across(ms):
-        return left + math.log(ms / 4) / math.log(5000 / 4) * (width - left - right)
+        return left + math.log(ms / 9) / math.log(7500 / 9) * (width - left - right)
 
     def down(kb):
         return height - bottom - kb / 1280 * (height - top - bottom)
@@ -221,7 +221,7 @@ def draw_speed(theme, narrow, serif, regular, bold):
         if anchor == "middle":   # keep the name inside the picture
             half = regular.width(name, label) / 2
             lx = min(max(lx, left + half + 2), width - right - half)
-        picture.text(regular, name, lx, py + dy, label, colour["ink"], anchor)
+        picture.text(regular, name.replace(", effort", "") if narrow else name, lx, py + dy, label, colour["ink"], anchor)
     one = across(TITELLUS_ONE_THREAD)
     picture.add(f'<circle cx="{one:.1f}" cy="{y:.1f}" r="5.5" fill="{colour["red"]}"/>')
     picture.text(regular, "on one thread", one + 11, y + (15 if narrow else 5), small, colour["quiet"])
