@@ -32,24 +32,30 @@ void tit_align(tit_bits *w) {
     tit_flush(w);
 }
 
+void tit_put_bytes(tit_bits *w, const uint8_t *from, size_t bytes) {
+    size_t i = 0;
+    for (; i + sizeof(uint64_t) <= bytes; i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, from + i, sizeof word);
+        const uint64_t moved = w->bits | word << w->count;
+        memcpy(w->data + w->len, &moved, sizeof moved);
+        w->len += sizeof moved;
+        w->bits = word >> (63U - w->count) >> 1U;
+    }
+    for (; i < bytes; ++i) {
+        tit_put(w, from[i], 8U);
+    }
+}
+
 bool tit_put_bits(tit_bits *w, const tit_bits *more) {
     if (!tit_bits_reserve(w, more->len + TIT_BITS_SLACK)) {
         return false;
     }
-    size_t at = 0;
     if (w->count == 0U && more->len > 0U) {
         memcpy(w->data + w->len, more->data, more->len);
         w->len += more->len;
-        at = more->len;
-    }
-    for (; at + sizeof(uint64_t) <= more->len; at += sizeof(uint64_t)) {
-        uint64_t word;
-        memcpy(&word, more->data + at, sizeof word);
-        tit_put(w, word & UINT32_MAX, 32U);
-        tit_put(w, word >> 32U, 32U);
-    }
-    for (; at < more->len; ++at) {
-        tit_put(w, more->data[at], 8U);
+    } else {
+        tit_put_bytes(w, more->data, more->len);
     }
     tit_put(w, more->bits, more->count);
     return true;
