@@ -13,6 +13,7 @@ enum {
     STRIP = 16, /* rows done at once; their numbers for all lanes fit the second cache */
     AT_ONCE = 32, /* samples */
     NIBBLE = 16, /* what a shuffle looks up */
+    LEAST_MOST_LANES = 11, /* in use, from which on sixteen are quicker than eight */
 };
 
 /* A level for a size below 16, and one for the upper four bits of a larger size. Limits above 15 end such a run. */
@@ -25,18 +26,20 @@ typedef struct level_table {
 typedef struct light_batch {
     uint32_t first; /* in the list of groups */
     uint32_t count;
+    uint32_t lanes;
 } light_batch;
 
 typedef struct light_writer {
     const tit_light_photo *photo;
     tit_bits *out;
-    tit_lane_codes lanes;
+    tit_lane_codes codes;
     level_table misses;
     level_table befores;
     level_table slopes;
     uint32_t *order; /* groups, those of one size side by side */
     light_batch *batches;
     uint32_t batch_count;
+    uint32_t lanes; /* at most */
     void **rooms; /* one for each thread, or null */
     _Atomic bool failed;
 } light_writer;
@@ -65,10 +68,10 @@ static size_t row_stride(uint32_t width) {
     return width + 2U * (size_t)TIT_PHOTO_PADDING;
 }
 
-static size_t room_for(uint32_t width, uint32_t height, uint32_t channels) {
-    return strip_numbers(width) * TIT_STREAM_LANES * sizeof(tit_packed) +
+static size_t room_for(uint32_t width, uint32_t height, uint32_t channels, uint32_t lanes) {
+    return strip_numbers(width) * lanes * sizeof(tit_packed) +
            row_stride(width) * (STRIP + 1U) * TIT_PHOTO_CHANNELS * sizeof(int16_t) +
-           tit_stream_room((size_t)width * height * channels) * TIT_STREAM_LANES;
+           tit_stream_room((size_t)width * height * channels) * lanes;
 }
 
 TIT_AVX2 static inline __m256i load(const int16_t *from) {
@@ -221,19 +224,19 @@ TIT_AVX2 static void pack_strip(const light_writer *w, const tit_photo_group *g,
 
 static bool write_groups(const light_writer *w, void *room, const light_batch *batch) {
     const uint32_t *order = w->order + batch->first;
-    tit_photo_group groups[TIT_STREAM_LANES];
+    tit_photo_group groups[TIT_MOST_STREAM_LANES];
     for (uint32_t i = 0; i < batch->count; ++i) {
         groups[i] = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, order[i]);
         groups[i].transform = w->photo->transforms[order[i]];
     }
     const uint32_t width = groups[0].width;
     tit_packed *numbers = room;
-    int16_t *rows = (int16_t *)room + strip_numbers(width) * TIT_STREAM_LANES;
+    int16_t *rows = (int16_t *)room + strip_numbers(width) * batch->lanes;
     uint8_t *streams = (uint8_t *)(rows + row_stride(width) * (STRIP + 1U) * TIT_PHOTO_CHANNELS);
     const size_t each = tit_stream_room((size_t)width * groups[0].height * groups[0].channels);
-    const tit_packed *from[TIT_STREAM_LANES];
-    tit_backward ends[TIT_STREAM_LANES];
-    for (uint32_t i = 0; i < TIT_STREAM_LANES; ++i) {
+    const tit_packed *from[TIT_MOST_STREAM_LANES];
+    tit_backward ends[TIT_MOST_STREAM_LANES];
+    for (uint32_t i = 0; i < batch->lanes; ++i) {
         from[i] = numbers + ((i < batch->count) ? i : 0U) * strip_numbers(width); /* spare lanes repeat the first */
         ends[i] = (tit_backward){.at = streams + (i + 1U) * each, .state = TIT_ANS_INITIAL};
     }
@@ -243,7 +246,8 @@ static bool write_groups(const light_writer *w, void *room, const light_batch *b
             for (uint32_t i = 0; i < batch->count; ++i) {
                 pack_strip(w, &groups[i], c, first, end, rows, numbers + i * strip_numbers(width));
             }
-            tit_lanes_put(&w->lanes, w->photo->codes, from, (size_t)width * (end - first), ends);
+            tit_lanes_put(&w->codes, w->photo->codes, from, batch->lanes > TIT_STREAM_LANES,
+                          (size_t)width * (end - first), ends);
             end = first;
         }
     }
@@ -258,7 +262,7 @@ static void write_batch(void *context, uint32_t worker, uint32_t index) {
     light_writer *w = context;
     if (w->rooms[worker] == NULL) {
         const tit_photo_group g = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, 0U);
-        w->rooms[worker] = tit_new(room_for(g.width, g.height, g.channels));
+        w->rooms[worker] = tit_new(room_for(g.width, g.height, g.channels, w->lanes));
     }
     if (w->rooms[worker] == NULL || !write_groups(w, w->rooms[worker], &w->batches[index])) {
         atomic_store(&w->failed, true);
@@ -279,10 +283,12 @@ static void make_batches(light_writer *w, uint32_t groups) {
                 w->order[count++] = i;
             }
         }
-        for (uint32_t first = start; first < count; first += TIT_STREAM_LANES) {
+        for (uint32_t first = start; first < count;) {
             const uint32_t left = count - first;
-            w->batches[w->batch_count++] =
-                (light_batch){.first = first, .count = (left < TIT_STREAM_LANES) ? left : TIT_STREAM_LANES};
+            const uint32_t lanes = (left < LEAST_MOST_LANES) ? TIT_STREAM_LANES : w->lanes;
+            const light_batch batch = {.first = first, .count = (left < lanes) ? left : lanes, .lanes = lanes};
+            w->batches[w->batch_count++] = batch;
+            first += batch.count;
         }
     }
 }
@@ -297,12 +303,13 @@ bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out
     }
     w->photo = photo;
     w->out = out;
+    w->lanes = (groups / threads < TIT_MOST_STREAM_LANES) ? TIT_STREAM_LANES : TIT_MOST_STREAM_LANES;
     w->order = tit_new(groups * sizeof *w->order);
     w->batches = tit_new(groups * sizeof *w->batches);
     w->rooms = tit_new_zeroed(threads, sizeof *w->rooms);
     bool ok = w->order != NULL && w->batches != NULL && w->rooms != NULL;
     if (ok) {
-        tit_lanes_prepare(&w->lanes, photo->codes, photo->code_count);
+        tit_lanes_prepare(&w->codes, photo->codes, photo->code_count);
         fill_levels(&w->misses, tit_miss_limits, TIT_ERROR_LEVELS - 1U);
         fill_levels(&w->befores, tit_before_limits, TIT_BEFORE_LEVELS - 1U);
         fill_levels(&w->slopes, tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
