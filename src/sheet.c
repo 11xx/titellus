@@ -24,6 +24,7 @@ enum {
     SPARSE_SHEET = 4, /* so many pixels are covered at least on a sheet that needs no more care */
     LEAST_RECUT = 1 << 14, /* pixels of a sheet that is worth it */
     PLACE_PIXELS = 64, /* that take as long as one more place, about */
+    LOW_SHEET = 320, /* rows of letters that are in groups as wide as the sheet */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
 
@@ -507,6 +508,17 @@ static bool choose_letters(tit_pool *pool, const tit_words *words, tit_matches *
     return ok;
 }
 
+/*
+ * A border between groups cuts letters, and hides from each side what the other holds. Only on a higher sheet are there
+ * enough small groups for readers to take many of them at once, which saves more time than the borders cost.
+ */
+static uint32_t group_dim_of(const sheet *s) {
+    if (s->kind != TIT_LETTERS) {
+        return tit_drawing_group_dim(s->width, s->height);
+    }
+    return (s->height <= LOW_SHEET) ? TIT_LETTER_WIDTH : TIT_LETTER_GROUP;
+}
+
 /* The sheets with what they are made of, and the jobs that can be done side by side once all have their places. */
 typedef struct sheet_work {
     tit_pool *pool;
@@ -532,7 +544,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
         .kind = TIT_FRAME_SHEET,
         .width = s->width,
         .height = s->height,
-        .group_dim = (kind == TIT_LETTERS) ? TIT_LETTER_GROUP : tit_drawing_group_dim(s->width, s->height),
+        .group_dim = group_dim_of(s),
         .slot = kind,
         .has_alpha = w->has_alpha,
         .is_grey = w->words->view->format->is_grey,
