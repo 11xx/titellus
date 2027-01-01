@@ -473,16 +473,58 @@ static int32_t pick_threshold(maker *m, int16_t property) {
     }
 }
 
+/* A tree with hundreds of leaves, which may ask for all that there is or only for some of it. */
+static void pick_learned_tree(maker *m, make_tree *t) {
+    static const uint32_t most_nodes[4] = {40U, 127U, 500U, MAKE_NODES - 2U};
+    const uint32_t most = 3U + make_pick(m, most_nodes[make_pick(m, 4U)]);
+    const uint32_t earlier = make_pick(m, 4U);
+    const uint32_t predictors = make_chance(m, 8U) ? TIT_PREDICTORS : TIT_PREDICT_GRADIENT + 1U;
+    const bool asks_little = make_chance(m, 3U); /* of the sample to the left, only how far it is from its upper one */
+    const bool asks_streams = make_chance(m, 6U);
+    const uint32_t properties = TIT_PLAIN_PROPERTIES + earlier * TIT_BEFORE_PROPERTIES;
+    t->is_plain = true;
+    t->count = 1U;
+    t->leaves = 0;
+    for (uint32_t i = 0; i < t->count; ++i) {
+        int16_t property = (int16_t)make_pick(m, properties);
+        if (asks_little && (property == TIT_OUTER_SLOPE || property == TIT_LEFT || property == TIT_LEFT_SIZE ||
+                            property == TIT_LEFT_LESS_GUESS)) {
+            property = TIT_LEFT_SLOPE;
+        }
+        property = (property == TIT_STREAM && !asks_streams) ? TIT_CHANNEL : property;
+        property = (property == TIT_WEIGHTED_ERROR && predictors < TIT_PREDICTORS) ? TIT_UP_SLOPE : property;
+        const int32_t value = pick_threshold(m, property);
+        if (t->count + 2U <= most && is_open_question(t, i, property, value)) {
+            t->nodes[i] = (tit_read_node){.property = property, .value = value, .next = t->count};
+            t->parents[t->count] = t->parents[t->count + 1U] = i;
+            t->count += 2U;
+            continue;
+        }
+        t->twins[t->leaves] = t->leaves;
+        t->nodes[i] = (tit_read_node){
+            .property = TIT_READ_LEAF,
+            .next = t->leaves++,
+            .value = make_chance(m, 4U) ? (int32_t)make_pick(m, 21U) - 10 : 0,
+            .predictor = (uint8_t)make_pick(m, predictors),
+        };
+    }
+}
+
 static void pick_tree(maker *m, make_tree_style style, make_tree *t) {
+    if (style == MAKE_TREE_LEARNED) {
+        pick_learned_tree(m, t);
+        return;
+    }
     if (style != MAKE_TREE_ANY && make_writer_tree(m, style, t)) {
         return;
     }
-    const uint32_t most = 1U + 2U * make_pick(m, make_chance(m, 2U) ? 4U : 48U);
+    const bool is_learned = make_chance(m, 4U); /* many leaves, none of which multiplies */
+    const uint32_t most = 1U + 2U * make_pick(m, is_learned ? 240U : make_chance(m, 2U) ? 4U : 48U);
     const uint32_t earlier = make_chance(m, 3U) ? 1U + make_pick(m, 3U) : 0U;
     /* Trees that only choose codes, as writers of text and drawings like them. */
     const bool is_plain = make_chance(m, 3U);
     const tit_predictor only = make_chance(m, 2U) ? TIT_PREDICT_SELECT : TIT_PREDICT_GRADIENT;
-    t->is_plain = is_plain;
+    t->is_plain = is_plain || is_learned;
     t->count = 1U;
     t->leaves = 0;
     for (uint32_t i = 0; i < t->count; ++i) {
@@ -659,11 +701,11 @@ void make_put_tree(maker *m, tit_bits *w, make_stream *const *streams, uint32_t 
     for (uint32_t i = 0; i < count; ++i) {
         lists[i] = &streams[i]->numbers;
     }
-    const bool is_photo = style == MAKE_TREE_PHOTO || style == MAKE_TREE_SLOPES || style == MAKE_TREE_STEEPEST;
+    const bool is_photo = style == MAKE_TREE_PHOTO || style == MAKE_TREE_SLOPES || style >= MAKE_TREE_LEARNED;
     const make_rules rules = {
         .twins = tree.twins,
         .suits_lanes = is_photo || style == MAKE_TREE_RUNS || (style == MAKE_TREE_NUMBERS && !make_chance(m, 4U)),
-        .low_bits = (style == MAKE_TREE_NUMBERS) ? make_pick(m, 2U) : 0U,
+        .low_bits = (style == MAKE_TREE_NUMBERS || style == MAKE_TREE_LEARNED) ? make_pick(m, 2U) : 0U,
         .has_no_copies = is_photo,
         .repeats_last = style == MAKE_TREE_RUNS,
         .suits_levels = style == MAKE_TREE_LEVELS,

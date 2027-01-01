@@ -13,6 +13,13 @@ enum {
     TIT_WEIGHTED_BITS = 3,
 };
 
+/* 1 << TIT_INVERSE_BITS divided by 1, 2, 3 and so on. */
+enum {
+    TIT_INVERSES = 64,
+    TIT_INVERSE_BITS = 24,
+};
+extern const uint32_t tit_weighted_inverses[TIT_INVERSES];
+
 /* What the file may choose. */
 typedef struct tit_weights {
     int32_t up_share; /* of the errors nearby in the second guess, in 32nds */
@@ -58,5 +65,12 @@ int64_t tit_weighted_predict(tit_weighted *w, uint32_t x, const tit_near *near, 
 
 /* Has to follow each prediction, with the sample that it was for. */
 void tit_weighted_learn(tit_weighted *w, uint32_t x, int32_t sample);
+
+/* How much a guess counts that has made these errors nearby. */
+static inline uint32_t tit_weight_for(uint32_t error, uint32_t most) {
+    const uint32_t log = 63U - (uint32_t)__builtin_clzll((uint64_t)error + 1U);
+    const uint32_t shift = (log > 5U) ? log - 5U : 0U;
+    return 4U + ((most * tit_weighted_inverses[error >> shift]) >> shift);
+}
 
 #endif

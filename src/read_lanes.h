@@ -35,6 +35,7 @@ typedef struct tit_lane_plan {
     tit_lane_slot *slots; /* of one code behind the other, and all of them again, marked, for the gradient */
     struct tit_number_plan *numbers; /* or null; the groups hold palette numbers then, and nothing else here counts */
     struct tit_pairs_plan *pairs; /* or null; as with levels */
+    struct tit_set_plan *sets; /* or null; as with levels, but with ANS codes */
     struct tit_level_plan *levels; /* or null; numbers have prefix codes then, and only channels counts beside it */
     tit_lane_channel of[TIT_LANE_CHANNELS];
 } tit_lane_plan;

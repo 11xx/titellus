@@ -3,12 +3,9 @@
 enum {
     SCALE = 1 << TIT_WEIGHTED_BITS,
     ROUND = SCALE / 2 - 1,
-    INVERSES = 64,
-    INVERSE_BITS = 24,
 };
 
-/* 1 << INVERSE_BITS divided by 1, 2, 3 and so on. */
-static const uint32_t inverses[INVERSES] = {
+const uint32_t tit_weighted_inverses[TIT_INVERSES] = {
     16777216, 8388608, 5592405, 4194304, 3355443, 2796202, 2396745, 2097152, 1864135, 1677721, 1525201,
     1398101,  1290555, 1198372, 1118481, 1048576, 986895,  932067,  883011,  838860,  798915,  762600,
     729444,   699050,  671088,  645277,  621378,  599186,  578524,  559240,  541200,  524288,  508400,
@@ -81,12 +78,6 @@ static uint32_t error_sum(const tit_weighted *w, uint32_t x, uint32_t guess) {
     return above + right + before;
 }
 
-static uint32_t weight_for(uint32_t error, uint32_t most) {
-    const uint32_t log = 63U - (uint32_t)__builtin_clzll((uint64_t)error + 1U);
-    const uint32_t shift = (log > 5U) ? log - 5U : 0U;
-    return 4U + ((most * inverses[error >> shift]) >> shift);
-}
-
 static int64_t weighted_mean(const int64_t *guesses, uint32_t *weights) {
     uint32_t sum = weights[0] + weights[1] + weights[2] + weights[3];
     const uint32_t shift = 31U - (uint32_t)__builtin_clz(sum) - 4U;
@@ -99,7 +90,7 @@ static int64_t weighted_mean(const int64_t *guesses, uint32_t *weights) {
     for (uint32_t i = 0; i < TIT_GUESSES; ++i) {
         total += guesses[i] * weights[i];
     }
-    return (int64_t)((uint64_t)total * inverses[sum - 1U]) >> INVERSE_BITS;
+    return (int64_t)((uint64_t)total * tit_weighted_inverses[sum - 1U]) >> TIT_INVERSE_BITS;
 }
 
 static int64_t larger_size(int64_t a, int64_t b) {
@@ -129,7 +120,7 @@ int64_t tit_weighted_predict(tit_weighted *w, uint32_t x, const tit_near *near, 
                           5);
     uint32_t weights[TIT_GUESSES];
     for (uint32_t i = 0; i < TIT_GUESSES; ++i) {
-        weights[i] = weight_for(error_sum(w, x, i), c->most[i]);
+        weights[i] = tit_weight_for(error_sum(w, x, i), c->most[i]);
     }
     int64_t mean = weighted_mean(w->guesses, weights);
     if (((error_up ^ error_left) | (error_up ^ error_up_left)) <= 0) { /* errors of both signs, or all the same */

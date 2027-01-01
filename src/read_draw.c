@@ -18,9 +18,11 @@ enum {
     COST_MOST_LANES = 7300, /* of twice as many */
     COST_LEVEL_LANES = 2200,
     COST_PAIR_LANES = 7000,
+    COST_SET_LANES = 7600,
     COST_NUMBER_LANES = 4100,
     COST_MOST_NUMBER_LANES = 6900,
     COST_NUMBERS = 1900,
+    COST_BY_SETS = 2500,
     COST_SAMPLES = 4000,
     COST_PIXELS = 70, /* of the last frame, with what lies on it */
     COST_BYTES = 5000,
@@ -688,13 +690,14 @@ static uint64_t cost_of_batch(const direct_job *job, const batch *b) {
     const uint64_t area = (uint64_t)a.width * a.height;
     const uint64_t planes = tit_plane_count(&job->drawing->context.kinds);
     if (frame->lanes != NULL && !tit_lane_plan_suits(frame->lanes, b->count)) {
-        return area * b->count * COST_NUMBERS / 100U;
+        return area * b->count * ((frame->lanes->sets != NULL) ? planes * COST_BY_SETS : COST_NUMBERS) / 100U;
     }
     if (frame->lanes != NULL) {
         const uint64_t cost = (frame->lanes->numbers != NULL && b->count > TIT_LANES) ? COST_MOST_NUMBER_LANES
                               : (frame->lanes->numbers != NULL)                       ? COST_NUMBER_LANES
                               : (frame->lanes->levels != NULL)                        ? planes * COST_LEVEL_LANES
                               : (frame->lanes->pairs != NULL)                         ? COST_PAIR_LANES
+                              : (frame->lanes->sets != NULL)                          ? planes * COST_SET_LANES
                               : (b->count > TIT_LANES)                                ? planes * COST_MOST_LANES
                                                                                       : planes * COST_LANES;
         return area * cost / 100U;
