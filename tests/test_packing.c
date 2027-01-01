@@ -5,7 +5,9 @@
 
 #include "check.h"
 
-/* Packs random boxes and paints each into a picture of the sheet, where no two may meet, nor one a line it can avoid. */
+/*
+ * Packs random boxes and paints each into a picture of the sheet, where no two may meet, nor one a line it can avoid.
+ */
 
 enum {
     LIMIT = 300,

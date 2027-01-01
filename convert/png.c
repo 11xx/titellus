@@ -333,7 +333,9 @@ static size_t place_worker(png_worker *w, png_shared *s, uint8_t *memory) {
     return offset[PARTS];
 }
 
-/* One aligned block for all threads: where the system hands out huge pages it costs four page faults, not a thousand. */
+/*
+ * One aligned block for all threads: where the system hands out huge pages it costs four page faults, not a thousand.
+ */
 static uint8_t *alloc_workers(size_t bytes) {
     if (bytes < HUGE_PAGE_BYTES) {
         return malloc(bytes);

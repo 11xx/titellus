@@ -114,9 +114,9 @@ static bool add_candidate(tit_file *file, const candidate *c) {
 }
 
 /*
- * Where the sample leaves it open what suits a picture best, both ways are tried. That is seldom so without alpha, and a
- * drawing is chosen in doubt, as it is read much faster. What is clear often repeats, which the sample does not see, and
- * a drawing takes a while, so there is time for the slower way with photographs too, but for large pictures.
+ * Where the sample leaves it open what suits a picture best, both ways are tried. That is seldom so without alpha, and
+ * a drawing is chosen in doubt, as it is read much faster. What is clear often repeats, which the sample does not see,
+ * and a drawing takes a while, so there is time for the slower way with photographs too, but for large pictures.
  */
 bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const tit_region *all, bool has_alpha,
                    tit_whole_way way) {
