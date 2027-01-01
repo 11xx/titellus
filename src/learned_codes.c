@@ -115,7 +115,7 @@ static uint32_t set_codes(tit_tree *tree, uint32_t node, const uint8_t *code_of,
 
 bool tit_learned_put_front(tit_bits *out, tit_pool *pool, tit_learned_tree *tree, uint32_t parts,
                            tit_learned_codes *c) {
-    tit_code_scratch *scratch = tit_new(sizeof *scratch);
+    tit_code_scratch *scratch = tit_new_code_scratch(TIT_TREE_SYMBOLS);
     uint8_t *map = tit_new(TIT_TREE_LEAVES + 1U);
     uint32_t leaves = 0;
     bool ok = scratch != NULL && map != NULL && tit_bits_reserve(out, 64U);

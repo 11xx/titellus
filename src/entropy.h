@@ -39,12 +39,15 @@ typedef struct tit_token {
 } tit_token;
 
 /* Working memory for building one code. */
+enum {
+    TIT_CODE_WORDS = 3, /* of it for each symbol */
+};
 typedef struct tit_code_scratch {
-    uint64_t leaves[TIT_ALPHABET];
-    uint64_t weight[TIT_ALPHABET];
-    uint16_t parent[2 * TIT_ALPHABET];
-    uint16_t depth[2 * TIT_ALPHABET];
+    uint64_t room[TIT_CODE_WORDS * TIT_ALPHABET];
 } tit_code_scratch;
+
+/* Enough of it for codes of so many symbols. Null when memory runs out. */
+tit_code_scratch *tit_new_code_scratch(uint32_t symbols);
 
 static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "words are compared and packed as little endian");
 

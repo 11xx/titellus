@@ -41,9 +41,11 @@ static inline __attribute__((always_inline)) void number_row(const int16_t *rest
 static inline __attribute__((always_inline)) void collect(tit_learned_samples *s, tit_learned_look *l,
                                                           const tit_learned_stretch *t, uint32_t at) {
     tit_look_at_row(l, t->plane, t->y);
+    int16_t *to = s->values + at;
     for (uint32_t k = 0; k < TIT_LEARNED_PROPERTIES; ++k) {
-        if ((l->properties >> k & 1U) != 0U) {
-            memcpy(s->values + (size_t)k * s->stride + at, l->values[k] + t->x, t->count * sizeof *s->values);
+        if ((s->properties >> k & 1U) != 0U) {
+            memcpy(to, l->values[k] + t->x, t->count * sizeof *to);
+            to += s->stride;
         }
     }
     for (uint32_t k = 0; k < TIT_LEARNED_PREDICTORS; ++k) {
@@ -109,7 +111,7 @@ bool tit_learned_open(tit_learned_samples *s, uint32_t count, uint64_t all, uint
         .share = (float)all / (float)count,
         .properties = properties,
         .numbers = tit_new_untouched((size_t)stride * TIT_LEARNED_PREDICTORS * sizeof *s->numbers),
-        .values = tit_new_untouched((size_t)stride * TIT_LEARNED_PROPERTIES * sizeof *s->values),
+        .values = tit_new_untouched((size_t)stride * (uint32_t)__builtin_popcount(properties) * sizeof *s->values),
         .records = tit_new_untouched((size_t)stride * sizeof *s->records),
         .plain = plain || !tit_cpu_has_avx2(),
     };
@@ -152,8 +154,7 @@ static uint32_t place_cuts(const uint64_t *keys, uint32_t count, int16_t *cuts) 
 }
 
 /* Places the cuts of a property. Without any there is nothing to ask. */
-static void cut_property(tit_learned_samples *s, uint32_t property, uint64_t *keys) {
-    const int16_t *values = s->values + (size_t)property * s->stride;
+static void cut_property(tit_learned_samples *s, uint32_t property, const int16_t *values, uint64_t *keys) {
     const uint32_t step = s->count / LOOKED_AT + 1U;
     uint32_t count = 0;
     for (uint32_t i = 0; i < s->count; i += step) {
@@ -168,19 +169,21 @@ static void cut_property(tit_learned_samples *s, uint32_t property, uint64_t *ke
 }
 
 /* Fills in some records, so few that they stay in the nearest cache meanwhile. */
-static void fill_records(tit_learned_samples *s, uint32_t first, uint32_t count) {
+static void fill_records(tit_learned_samples *s, uint32_t asked, uint32_t first, uint32_t count) {
     void (*const find)(const int16_t *, uint32_t, const int16_t *, uint32_t, uint8_t *) =
         s->plain ? find_steps_plainly : find_steps_fast;
     uint8_t levels[FILLED_AT_ONCE];
     int16_t limited[FILLED_AT_ONCE] = {0};
     tit_learned_record *records = s->records + first;
+    const int16_t *values = s->values + first;
     for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
         if ((s->properties >> p & 1U) != 0U) {
-            find(s->values + (size_t)p * s->stride + first, count, s->cuts[p], s->cut_counts[p], levels);
+            find(values, count, s->cuts[p], s->cut_counts[p], levels);
             for (uint32_t i = 0; i < count; ++i) {
                 records[i].steps[p] = levels[i];
             }
         }
+        values += ((asked >> p & 1U) != 0U) ? s->stride : 0U;
     }
     for (uint32_t p = 0; p < TIT_LEARNED_PREDICTORS; ++p) {
         const uint16_t *numbers = s->numbers + (size_t)p * s->stride + first;
@@ -202,15 +205,20 @@ bool tit_learned_cut(tit_learned_samples *s) {
     if (keys == NULL) {
         return false;
     }
+    const uint32_t asked = s->properties;
+    const int16_t *values = s->values;
     for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
-        if ((s->properties >> p & 1U) != 0U) {
-            cut_property(s, p, keys);
+        if ((asked >> p & 1U) != 0U) {
+            cut_property(s, p, values, keys);
+            values += s->stride;
         }
     }
     tit_drop(keys);
     for (uint32_t i = 0; i < s->count; i += FILLED_AT_ONCE) {
-        fill_records(s, i, (s->count - i < FILLED_AT_ONCE) ? s->count - i : FILLED_AT_ONCE);
+        fill_records(s, asked, i, (s->count - i < FILLED_AT_ONCE) ? s->count - i : FILLED_AT_ONCE);
     }
+    tit_drop(s->values);
+    s->values = NULL;
     return true;
 }
 

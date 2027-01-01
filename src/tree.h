@@ -10,6 +10,7 @@
 enum {
     TIT_TREE_NODES = 8192,
     TIT_TREE_LEAVES = 8192, /* of a tree as it is written, where a subtree that several questions lead to is repeated */
+    TIT_TREE_SYMBOLS = 64, /* at most, of the codes that a tree and a map of contexts are written in */
     TIT_TREE_FREE_NODES = 1024, /* a reader allows a frame as many, and one more for so many samples: */
     TIT_TREE_NODE_SAMPLES = 16,
 };

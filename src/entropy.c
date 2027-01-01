@@ -70,13 +70,18 @@ void tit_put_u32(tit_bits *w, const tit_u32 *field, uint32_t value) {
     tit_put(w, i | (uint64_t)(value - field->offset[i]) << 2U, 2U + field->bits[i]);
 }
 
+tit_code_scratch *tit_new_code_scratch(uint32_t symbols) {
+    return tit_new((size_t)symbols * TIT_CODE_WORDS * sizeof(uint64_t));
+}
+
 void tit_build_short_code(const uint32_t *freq, uint32_t symbols, uint32_t max_bits, tit_prefix_code *codes,
                           tit_code_scratch *scratch) {
+    uint16_t *halves = (uint16_t *)(void *)(scratch->room + 2U * (size_t)symbols);
     const tit_prefix_scratch lent = {
-        .leaves = scratch->leaves,
-        .weight = scratch->weight,
-        .parent = scratch->parent,
-        .depth = scratch->depth,
+        .leaves = scratch->room,
+        .weight = scratch->room + symbols,
+        .parent = halves,
+        .depth = halves + 2U * (size_t)symbols,
     };
     tit_prefix_assign_lengths(freq, symbols, max_bits, codes, lent);
     tit_prefix_assign_bits(codes, symbols);

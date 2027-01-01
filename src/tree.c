@@ -11,6 +11,8 @@ enum {
     MAX_DEPTH = 64, /* that the level of plain files allows */
 };
 
+static_assert((int)TOKENS <= (int)TIT_TREE_SYMBOLS, "working memory for a tree is enough");
+
 static const tit_uint_config number_config = {.split = 4, .msb = 1, .lsb = 0};
 
 uint32_t tit_add_question(tit_tree *tree, tit_property property, int32_t threshold) {
@@ -90,14 +92,40 @@ static bool put_numbers(tit_bits *w, const numbers *n, tit_code_scratch *scratch
     return true;
 }
 
-/* The numbers of a tree in the order in which they are written. */
+/* The numbers of a tree in the order in which they are written, with room for as many nodes as are. */
 typedef struct tree_numbers {
-    uint32_t values[2 * TIT_TREE_LEAVES * NODE_NUMBERS];
-    uint8_t codes[2 * TIT_TREE_LEAVES * NODE_NUMBERS];
-    uint16_t queue[2 * TIT_TREE_LEAVES];
-    uint8_t depth[2 * TIT_TREE_LEAVES]; /* of each in the queue below the root */
+    uint32_t *values;
+    uint8_t *codes;
+    uint16_t *queue;
+    uint8_t *depth; /* of each in the queue below the root */
     uint32_t count;
 } tree_numbers;
+
+/* How many nodes a part of a tree has as it is written. */
+static uint32_t count_nodes(const tit_tree *tree, uint32_t node) {
+    const tit_node *n = &tree->nodes[node];
+    return (n->property == TIT_LEAF)
+               ? 1U
+               : 1U + count_nodes(tree, n->data.question.below) + count_nodes(tree, n->data.question.above);
+}
+
+static bool open_numbers(tree_numbers *n, uint32_t nodes) {
+    const size_t most = (size_t)nodes * NODE_NUMBERS;
+    *n = (tree_numbers){
+        .values = tit_new(most * sizeof *n->values),
+        .codes = tit_new(most),
+        .queue = tit_new(nodes * sizeof *n->queue),
+        .depth = tit_new(nodes),
+    };
+    return n->values != NULL && n->codes != NULL && n->queue != NULL && n->depth != NULL;
+}
+
+static void close_numbers(const tree_numbers *n) {
+    tit_drop(n->values);
+    tit_drop(n->codes);
+    tit_drop(n->queue);
+    tit_drop(n->depth);
+}
 
 /* The format's contexts: threshold, property, predictor, offset and the two parts of a factor. */
 static const uint8_t number_codes[NUMBER_CONTEXTS] = {0, 1, 2, 3, 2, 2};
@@ -119,7 +147,7 @@ static uint32_t list_nodes(tree_numbers *n, const tit_tree *tree, uint8_t *map) 
         if (node->property != TIT_LEAF) {
             add_number(n, 1U, (uint32_t)node->property + 1U);
             add_number(n, 0U, tit_pack_signed(node->data.question.threshold));
-            assert(queued + 2U < 2U * TIT_TREE_LEAVES && n->depth[i] < MAX_DEPTH);
+            assert(n->depth[i] < MAX_DEPTH);
             n->depth[queued] = n->depth[i] + 1U;
             n->depth[queued + 1U] = n->depth[i] + 1U;
             n->queue[queued++] = node->data.question.above;
@@ -137,21 +165,23 @@ static uint32_t list_nodes(tree_numbers *n, const tit_tree *tree, uint8_t *map) 
 }
 
 bool tit_put_tree(tit_bits *w, const tit_tree *tree, uint8_t *map, uint32_t *leaves, tit_code_scratch *scratch) {
-    tree_numbers *n = tit_new(sizeof *n);
-    if (n == NULL || !tit_bits_reserve(w, 32U)) {
-        tit_drop(n);
+    const uint32_t nodes = count_nodes(tree, 0U);
+    tree_numbers n;
+    assert(nodes < 2U * TIT_TREE_LEAVES);
+    if (!open_numbers(&n, nodes) || !tit_bits_reserve(w, 32U)) {
+        close_numbers(&n);
         return false;
     }
-    *leaves = list_nodes(n, tree, map);
+    *leaves = list_nodes(&n, tree, map);
     tit_put(w, 0U, 1U); /* no copies */
     tit_put(w, 1U | 2U << 1U, 3U); /* the code of each context in two bits */
     for (uint32_t i = 0; i < NUMBER_CONTEXTS; ++i) {
         tit_put(w, number_codes[i], 2U);
     }
     tit_put(w, 1U, 1U); /* prefix codes */
-    const numbers list = {.values = n->values, .codes = n->codes, .count = n->count, .code_count = NUMBER_CODES};
+    const numbers list = {.values = n.values, .codes = n.codes, .count = n.count, .code_count = NUMBER_CODES};
     const bool ok = put_numbers(w, &list, scratch);
-    tit_drop(n);
+    close_numbers(&n);
     return ok;
 }
 
