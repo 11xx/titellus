@@ -132,7 +132,7 @@ static void list_questions(maker *m) {
         const uint32_t steps = list->count + 1U;
         const uint32_t middle = q->first_leaf[n->next + 1U];
         range no = {is_size ? levels_up_to(list, -(int64_t)n->value - 1) : 0U,
-                    (!is_place && n->value >= REACH) ? steps : levels_up_to(list, n->value)};
+                    (n->value >= (is_place ? INT32_MAX : REACH)) ? steps : levels_up_to(list, n->value)};
         if (is_size && n->value < 0) {
             no = (range){0U, 0U};
         }
