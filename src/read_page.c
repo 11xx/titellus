@@ -45,7 +45,7 @@ typedef struct page_job {
     pthread_mutex_t lock; /* guards what follows, and what rows holds */
     pthread_cond_t wake;
     uint32_t next_piece; /* of what comes before patches */
-    uint32_t last_pieces; /* that are not done, of those that share a bit */
+    uint32_t done_pieces; /* all before this one are done */
     uint64_t done; /* the set of the pieces that are */
     bool is_alone;
     bool sorts; /* a thread sorts the patches, or has done so */
@@ -260,7 +260,6 @@ static titellus_status open_job(page_job *job, bool is_alone) {
     job->row_count = (a.top + a.height - 1U) / dim - job->first_row + 1U;
     job->layers = (page->below != NULL) ? LAYERS : 1U;
     job->is_alone = is_alone;
-    job->last_pieces = (page->pieces.count > LAST_PIECE) ? page->pieces.count - LAST_PIECE : 0U;
     for (uint32_t i = page->pieces.count; i <= LAST_PIECE; ++i) {
         job->done |= UINT64_C(1) << i; /* there are none for these bits */
     }
@@ -426,14 +425,25 @@ static bool is_over(const page_job *job) {
     return *job->page->failed || tit_guard_status(job->guard) != TITELLUS_OK;
 }
 
+/* Looks which pieces are done by now. */
+static void note_pieces(page_job *job) {
+    const tit_page_pieces *pieces = &job->page->pieces;
+    while (job->done_pieces < pieces->count && pieces->is_done(pieces->context, job->done_pieces)) {
+        job->done_pieces += 1U;
+    }
+    for (uint32_t i = 0; i < job->next_piece && i < LAST_PIECE; ++i) {
+        job->done |= (i < job->done_pieces || pieces->is_done(pieces->context, i)) ? tit_page_piece(i) : 0U;
+    }
+    job->done |= (job->done_pieces == pieces->count) ? tit_page_piece(LAST_PIECE) : 0U;
+}
+
 /* These are called with the lock held, and let go of it while they work. What makes strips ready wakes the others. */
 static void do_piece(page_job *job, uint32_t worker) {
     const uint32_t index = job->next_piece++;
     pthread_mutex_unlock(&job->lock);
     job->page->pieces.run(job->page->pieces.context, worker, index);
     pthread_mutex_lock(&job->lock);
-    job->last_pieces -= (index >= LAST_PIECE) ? 1U : 0U;
-    job->done |= (index < LAST_PIECE || job->last_pieces == 0U) ? tit_page_piece(index) : 0U;
+    note_pieces(job);
     pthread_cond_broadcast(&job->wake);
 }
 

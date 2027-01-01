@@ -4,6 +4,7 @@
 #include "read_header.h"
 #include "read_modular.h"
 #include "read_patches.h"
+#include "read_tints.h"
 
 /*
  * A frame of a file that is being read: what its header says, the part that all groups share, and the samples that are
@@ -44,6 +45,8 @@ typedef struct tit_read_frame {
     tit_modular shared; /* the planes as they are coded; the first ones hold samples */
     uint32_t here; /* how many of them do */
     bool local; /* groups can be finished one by one */
+    bool is_late; /* the palette, which is all of them, has yet to be read: see tit_frame_read_late */
+    tit_in late;
     struct tit_lane_plan *lanes; /* or null */
     struct tit_slope_lanes *slopes; /* or null, as with lanes */
     bool complete; /* shared holds the finished planes of the whole frame */
@@ -54,7 +57,7 @@ typedef struct tit_read_frame {
     uint32_t ink_bytes; /* samples of a pixel in it, 3 or 4 */
     int32_t ink_planes[4]; /* the plane of each of them */
     uint8_t *mixes; /* for each group a tit_mix_state */
-    uint64_t *tints; /* or null; the ink that the numbers of a palette stand for, and one more */
+    tit_tints tints; /* or none; the ink that the numbers of a palette stand for */
 } tit_read_frame;
 
 /* What drawing a frame needs from the picture that it belongs to. */
@@ -76,7 +79,15 @@ static inline bool tit_area_is_empty(tit_area a) {
 }
 
 /* Reads the part of a frame that all groups share. slots holds the headers of the frames in the slots, or null. */
-titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_header *const *slots, tit_read_frame *frame);
+titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_header *const *slots, bool may_be_late,
+                               tit_read_frame *frame);
+
+/*
+ * Reads what a frame was opened without. With may_be_late, that is a large palette of numbers that threads read side by
+ * side: it is one long stream, and is only needed when the first numbers become pixels.
+ */
+titellus_status tit_frame_read_late(const tit_frame_context *c, tit_read_frame *frame);
+
 /* Goes back to what the header says, which stays untouched for threads that read it. */
 void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes);
 

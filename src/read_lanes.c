@@ -931,39 +931,42 @@ static row_reading find_reading(const tit_lane_channel *c, bool has_before, bool
     return readings[(lanes == LANES) ? 0 : 1][kind];
 }
 
-TIT_AVX2 static titellus_status read_channels(tit_guard *guard, reader *r, tit_lane_batch *b) {
-    const tit_lane_plan *plan = r->plan;
+/* A batch between two parts of its reading. */
+struct tit_lane_rest {
+    uint32_t channel; /* of the next row */
+    uint32_t row;
+    reader reader;
+};
+
+/* Reads rows of a channel from one up to another. */
+TIT_AVX2 static void read_rows(reader *r, const tit_lane_batch *b, uint32_t c, uint32_t first, uint32_t end) {
     const uint32_t lanes = b->lanes;
+    const tit_lane_channel *channel = &r->plan->of[c];
+    const bool has_before = channel->before_count > 0U && c > 0U;
     uint32_t narrowest = b->width;
     for (uint32_t i = 0; i < lanes; ++i) {
         narrowest = (r->widths[i] < narrowest) ? r->widths[i] : narrowest;
     }
     const __m256i heights = load_row(r->heights, lanes);
-    for (uint32_t c = 0; c < plan->channels; ++c) {
-        const tit_lane_channel *channel = &plan->of[c];
-        const bool has_before = channel->before_count > 0U && c > 0U;
+    if (first == 0U) {
         memset(r->errors, 0, (size_t)(b->width + 1U) * TIT_MOST_LANES * sizeof *r->errors);
         memset(r->parts, 0, (size_t)(b->width + 1U) * lanes * GUESSES * sizeof *r->parts);
         memset(r->before, 0, (size_t)(b->width + 2U) * lanes);
-        if (!tit_guard_spend(guard, (uint64_t)b->width * b->height * lanes)) {
-            return tit_guard_status(guard);
-        }
-        for (uint32_t y = 0; y < b->height; ++y) {
-            int16_t *here = b->samples + c * b->channel + y * b->row;
-            const step_rows rows = {here, here - ((y > 0U) ? b->row : 0U), here - ((y < 2U) ? y : 2U) * b->row};
-            if (has_before) {
-                const int16_t *row = here - b->channel;
-                find_before(channel, row, (y > 0U) ? row - b->row : NULL, b->width, lanes, r->before);
-            }
-            const reader start = *r;
-            find_reading(channel, has_before, y == 0U, lanes)(r, channel, rows, narrowest, b->width);
-            /* Groups that are lower than the others wait for the next channel. */
-            const reader end = *r;
-            *r = start;
-            keep_reached(r, &end, _mm256_cmpgt_epi16(heights, _mm256_set1_epi16((int16_t)y)), lanes);
-        }
     }
-    return TITELLUS_OK;
+    for (uint32_t y = first; y < end; ++y) {
+        int16_t *here = b->samples + c * b->channel + y * b->row;
+        const step_rows rows = {here, here - ((y > 0U) ? b->row : 0U), here - ((y < 2U) ? y : 2U) * b->row};
+        if (has_before) {
+            const int16_t *row = here - b->channel;
+            find_before(channel, row, (y > 0U) ? row - b->row : NULL, b->width, lanes, r->before);
+        }
+        const reader start = *r;
+        find_reading(channel, has_before, y == 0U, lanes)(r, channel, rows, narrowest, b->width);
+        /* Groups that are lower than the others wait for the next channel. */
+        const reader read = *r;
+        *r = start;
+        keep_reached(r, &read, _mm256_cmpgt_epi16(heights, _mm256_set1_epi16((int16_t)y)), lanes);
+    }
 }
 
 static bool are_weights_known(const tit_weights *w) {
@@ -1027,7 +1030,7 @@ bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups) {
 }
 
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads) {
-    if (plan->sets != NULL) {
+    if (plan->sets != NULL || plan->numbers != NULL) {
         return TIT_LANES;
     }
     /* Twice the lanes take little longer than one half, of pairs next to nothing, but they leave less for threads. */
@@ -1055,28 +1058,15 @@ TIT_AVX2 static void check_lanes(const reader *r, tit_lane_batch *b) {
     }
 }
 
-titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan,
-                               tit_lane_batch *b) {
-    memset(b->done, 0, sizeof b->done);
-    b->lanes = LANES;
-    b->samples = NULL;
-    b->width = 0;
-    b->height = 0;
-    if (plan->numbers != NULL) {
-        return tit_numbers_read(c, frame, plan->numbers, b);
+/* Reads the fronts of all groups, and makes room for their samples. Without that, nothing is left. */
+static titellus_status begin_photo(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan,
+                                   tit_lane_batch *b) {
+    b->rest = tit_guard_calloc(c->guard, 1U, sizeof *b->rest);
+    if (b->rest == NULL) {
+        return tit_guard_status(c->guard);
     }
-    if (plan->levels != NULL) {
-        return tit_levels_read(c, frame, plan, b);
-    }
-    if (plan->pairs != NULL) {
-        return tit_pairs_read(c, frame, plan->pairs, b);
-    }
-    if (plan->sets != NULL) {
-        return tit_set_lanes_read(c, frame, plan, b);
-    }
-    reader r;
-    memset(&r, 0, sizeof r);
-    r.plan = plan;
+    reader *r = &b->rest->reader;
+    r->plan = plan;
     b->lanes = (b->count > LANES) ? (uint32_t)TIT_MOST_LANES : (uint32_t)LANES;
     tit_lane_stream fronts[TIT_MOST_LANES] = {{0}};
     uint32_t opened = 0;
@@ -1084,8 +1074,8 @@ titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame 
         b->colour_types[i] = 0;
         if (i < b->count && tit_lane_open(c, frame, plan, b->groups[i], &b->colour_types[i], &fronts[i])) {
             const tit_area a = tit_area_of_group(&frame->header, b->groups[i]);
-            r.widths[i] = (uint16_t)a.width;
-            r.heights[i] = (uint16_t)a.height;
+            r->widths[i] = (uint16_t)a.width;
+            r->heights[i] = (uint16_t)a.height;
             b->done[i] = true;
             opened += 1U;
             b->width = (a.width > b->width) ? a.width : b->width;
@@ -1098,29 +1088,68 @@ titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame 
     }
     for (uint32_t i = 0; i < b->lanes; ++i) {
         /* Lanes without a group read zeros into the void. */
-        r.widths[i] = b->done[i] ? r.widths[i] : (uint16_t)b->width;
+        r->widths[i] = b->done[i] ? r->widths[i] : (uint16_t)b->width;
     }
-    bool is_ready = reserve_samples(c->guard, plan, b, &r);
+    bool is_ready = reserve_samples(c->guard, plan, b, r);
     for (uint32_t h = 0; h < b->lanes / LANES; ++h) {
-        r.sources[h].slots = plan->slots;
-        r.sources[h].log_alphabet = plan->log_alphabet;
+        r->sources[h].slots = plan->slots;
+        r->sources[h].log_alphabet = plan->log_alphabet;
         tit_lane_stream half[LANES];
         for (uint32_t i = 0; i < LANES; ++i) {
             half[i] = fronts[lane_of(h, i, b->lanes)];
         }
-        is_ready = is_ready && tit_lane_streams_join(c->guard, half, &r.sources[h], &r.at[h]);
+        is_ready = is_ready && tit_lane_streams_join(c->guard, half, &r->sources[h], &r->at[h]);
     }
-    titellus_status result = is_ready ? read_channels(c->guard, &r, b) : tit_guard_status(c->guard);
-    if (is_ready) {
-        check_lanes(&r, b);
-    } else {
+    if (!is_ready) {
         memset(b->done, 0, sizeof b->done);
         b->height = 0;
+        return tit_guard_status(c->guard);
     }
-    for (uint32_t h = 0; h < HALVES; ++h) {
-        tit_guard_free(c->guard, r.sources[h].data);
+    b->left = plan->channels * b->height;
+    return TITELLUS_OK;
+}
+
+titellus_status tit_lanes_begin(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan,
+                                tit_lane_batch *b) {
+    memset(b->done, 0, sizeof b->done);
+    b->lanes = LANES;
+    b->samples = NULL;
+    b->width = 0;
+    b->height = 0;
+    b->left = 0;
+    b->rest = NULL;
+    if (plan->levels != NULL) {
+        return tit_levels_read(c, frame, plan, b);
     }
-    return result;
+    if (plan->pairs != NULL) {
+        return tit_pairs_read(c, frame, plan->pairs, b);
+    }
+    return (plan->sets != NULL) ? tit_set_lanes_read(c, frame, plan, b) : begin_photo(c, frame, plan, b);
+}
+
+titellus_status tit_lanes_go_on(tit_guard *guard, tit_lane_batch *b, uint32_t rows) {
+    struct tit_lane_rest *rest = b->rest;
+    while (rows > 0U && b->left > 0U) {
+        const uint32_t end = (rows < b->height - rest->row) ? rest->row + rows : b->height;
+        if (rest->row == 0U && !tit_guard_spend(guard, (uint64_t)b->width * b->height * b->lanes)) {
+            return tit_guard_status(guard);
+        }
+        read_rows(&rest->reader, b, rest->channel, rest->row, end);
+        rows -= end - rest->row;
+        b->left -= end - rest->row;
+        rest->channel += (end == b->height) ? 1U : 0U;
+        rest->row = (end == b->height) ? 0U : end;
+    }
+    if (b->left == 0U) {
+        check_lanes(&rest->reader, b);
+    }
+    return TITELLUS_OK;
+}
+
+titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan,
+                               tit_lane_batch *b) {
+    const titellus_status status = tit_lanes_begin(c, frame, plan, b);
+    return (status == TITELLUS_OK && b->left > 0U) ? tit_lanes_go_on(c->guard, b, b->left) : status;
 }
 
 void tit_lanes_close(tit_guard *guard, tit_lane_batch *batch) {
@@ -1128,17 +1157,13 @@ void tit_lanes_close(tit_guard *guard, tit_lane_batch *batch) {
         tit_guard_free(guard, batch->samples - batch->lanes);
         batch->samples = NULL;
     }
-    for (uint32_t i = 0; i < TIT_MOST_LANES / LANES; ++i) {
-        tit_lane_numbers *n = &batch->numbers[i];
-        tit_guard_free(guard, (n->samples != NULL) ? n->samples - LANES : NULL);
-        tit_guard_free(guard, (n->palettes != NULL) ? n->palettes - LANES : NULL);
-        *n = (tit_lane_numbers){0};
+    if (batch->rest != NULL) {
+        for (uint32_t h = 0; h < HALVES; ++h) {
+            tit_guard_free(guard, batch->rest->reader.sources[h].data);
+        }
+        tit_guard_free(guard, batch->rest);
+        batch->rest = NULL;
     }
-    for (uint32_t i = 0; i < TIT_MOST_LANES; ++i) {
-        tit_guard_free(guard, batch->colours[i].places);
-        batch->colours[i].places = NULL;
-    }
-    tit_guard_free(guard, batch->tints);
     tit_pairs_close(guard, batch->pairs);
 }
 
@@ -1176,6 +1201,19 @@ titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame 
     (void)frame;
     (void)plan;
     memset(batch->done, 0, sizeof batch->done);
+    return TITELLUS_OK;
+}
+
+titellus_status tit_lanes_begin(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan,
+                                tit_lane_batch *batch) {
+    batch->left = 0;
+    return tit_lanes_read(c, frame, plan, batch);
+}
+
+titellus_status tit_lanes_go_on(tit_guard *guard, tit_lane_batch *batch, uint32_t rows) {
+    (void)guard;
+    (void)batch;
+    (void)rows;
     return TITELLUS_OK;
 }
 

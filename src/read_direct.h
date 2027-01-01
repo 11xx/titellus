@@ -3,6 +3,7 @@
 
 #include "read_frame.h"
 #include "read_lanes.h"
+#include "read_numbers.h"
 #include "read_output.h"
 #include "read_touch.h"
 
@@ -58,6 +59,15 @@ bool tit_direct_add_row(const tit_direct *direct, const uint8_t *from, size_t co
  * False when the whole frame has to be drawn anew.
  */
 bool tit_direct_put_patch(const tit_direct *direct, const tit_patch *patch, tit_area area, uint8_t *origin);
+
+/* For groups of palette numbers that are read in turns: where their pixels go, and what is done last. */
+void tit_direct_aim(const tit_direct *direct, const uint32_t *groups, const tit_area *parts, uint32_t count,
+                    tit_number_target *targets);
+titellus_status tit_direct_finish(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,
+                                  uint32_t count, const bool *done);
+
+/* Writes the pixels of parts of groups that lanes have read, and reads those that are not done the general way. */
+titellus_status tit_direct_store(const tit_direct *direct, const tit_area *parts, tit_lane_batch *batch);
 
 /* Writes the pixels of parts of up to TIT_MOST_LANES groups of a photograph. */
 titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,

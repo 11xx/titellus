@@ -86,7 +86,23 @@ static bool are_groups_sound(const tit_read_frame *frame) {
     return true;
 }
 
-static titellus_status open_shared(const tit_frame_context *c, tit_in *in, tit_read_frame *frame) {
+/* Whether all that is read here is a palette that takes long enough for another thread to begin with the groups. */
+static bool is_large_palette(const tit_read_frame *frame) {
+    enum { LEAST_LATE = 1 << 14 }; /* samples */
+    const tit_modular *m = &frame->shared;
+    return frame->here == 1U && m->meta == 1U && m->transform_count == 1U &&
+           (uint64_t)m->planes[0].width * m->planes[0].height >= LEAST_LATE;
+}
+
+titellus_status tit_frame_read_late(const tit_frame_context *c, tit_read_frame *frame) {
+    if (!frame->is_late) {
+        return TITELLUS_OK;
+    }
+    frame->is_late = false;
+    return tit_modular_read_planes(c->guard, &frame->late, &frame->shared, frame->here, 0U, frame->coding);
+}
+
+static titellus_status open_shared(const tit_frame_context *c, tit_in *in, bool may_be_late, tit_read_frame *frame) {
     const tit_frame_header *f = &frame->header;
     const uint32_t planes = tit_plane_count(&c->kinds);
     tit_modular *m = &frame->shared;
@@ -109,7 +125,9 @@ static titellus_status open_shared(const tit_frame_context *c, tit_in *in, tit_r
         return status;
     }
     frame->here = tit_modular_here(m, f->group_dim);
-    status = tit_modular_read_planes(c->guard, in, m, frame->here, 0U, frame->coding);
+    frame->late = *in;
+    frame->is_late = true;
+    status = (may_be_late && is_large_palette(frame)) ? TITELLUS_OK : tit_frame_read_late(c, frame);
     if (status != TITELLUS_OK) {
         return status;
     }
@@ -139,7 +157,7 @@ static bool skip_steps(tit_in *in) {
     return ok;
 }
 
-titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_header *const *slots,
+titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_header *const *slots, bool may_be_late,
                                tit_read_frame *frame) {
     tit_in in;
     titellus_status status = open_section(c, &frame->header, 0U, &in);
@@ -153,9 +171,12 @@ titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_heade
         return TITELLUS_DAMAGED;
     }
     frame->opened = true;
-    status = open_shared(c, &in, frame);
+    status = open_shared(c, &in, may_be_late, frame);
     if (status == TITELLUS_OK) {
         status = tit_lane_plan_open(c, frame, &frame->lanes);
+    }
+    if (status == TITELLUS_OK && (frame->lanes == NULL || frame->lanes->numbers == NULL)) {
+        status = tit_frame_read_late(c, frame);
     }
     return (status == TITELLUS_OK && frame->lanes == NULL) ? tit_slope_lanes_open(c, frame, &frame->slopes) : status;
 }
@@ -175,7 +196,7 @@ void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {
     tit_guard_free(guard, frame->has);
     tit_guard_free(guard, frame->ink);
     tit_guard_free(guard, frame->mixes);
-    tit_guard_free(guard, frame->tints);
+    tit_tints_close(guard, &frame->tints);
     tit_lane_plan_close(guard, frame->lanes);
     tit_slope_lanes_close(guard, frame->slopes);
     tit_modular_close(guard, &frame->shared);

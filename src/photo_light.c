@@ -4,6 +4,7 @@
 
 #include "cpu.h"
 #include "memory.h"
+#include "relay.h"
 
 #if TIT_X86
 
@@ -14,6 +15,7 @@ enum {
     ROWS_ABOVE = 2, /* that they look at */
     AT_ONCE = 32, /* samples */
     NIBBLE = 16, /* what a shuffle looks up */
+    UNEVEN = 8, /* threads may wait for the last one during one in so many parts of the time */
     LEAST_MOST_LANES = 11, /* in use, from which on sixteen are quicker than eight */
 };
 
@@ -23,12 +25,24 @@ typedef struct level_table {
     uint8_t large[NIBBLE];
 } level_table;
 
-/* Groups of one size that are written at once. */
+/* Groups of one size that are written at once, from their last strip up. */
 typedef struct light_batch {
     uint32_t first; /* in the list of groups */
     uint32_t count;
     uint32_t lanes;
+    uint32_t channel; /* the one behind that which is written, */
+    uint32_t end; /* or its rows that are left, if any are */
+    uint8_t *streams; /* or null before the first strip */
+    size_t room; /* for each of them */
+    tit_backward ends[TIT_MOST_STREAM_LANES];
 } light_batch;
+
+/* The memory of a thread, which it takes when it needs it. */
+typedef struct light_room {
+    void *strips;
+    uint8_t *streams; /* of a batch that is done, for the next one */
+    uint64_t until; /* the work it would have if batches were not handed on */
+} light_room;
 
 typedef struct light_writer {
     const tit_light_photo *photo;
@@ -41,7 +55,9 @@ typedef struct light_writer {
     light_batch *batches;
     uint32_t batch_count;
     uint32_t lanes; /* at most */
-    void **rooms; /* one for each thread, or null */
+    tit_relay relay; /* of the batches */
+    light_room *rooms; /* one for each thread */
+    size_t streams; /* bytes for those of any batch, unless they come out very long */
     _Atomic bool failed;
 } light_writer;
 
@@ -60,7 +76,7 @@ static void fill_levels(level_table *t, const int16_t *limits, uint32_t count) {
     }
 }
 
-/* The numbers of a strip for each lane, then its samples with the rows above them, then what the streams become. */
+/* The numbers of a strip for each lane, then its samples with the rows above them. */
 static size_t strip_numbers(uint32_t width) {
     return (size_t)width * STRIP + AT_ONCE;
 }
@@ -69,10 +85,9 @@ static size_t row_stride(uint32_t width) {
     return width + 2U * (size_t)TIT_PHOTO_PADDING;
 }
 
-static size_t room_for(uint32_t width, uint32_t height, uint32_t channels, uint32_t lanes) {
+static size_t room_for(uint32_t width, uint32_t lanes) {
     return strip_numbers(width) * lanes * sizeof(tit_packed) +
-           row_stride(width) * (STRIP + ROWS_ABOVE) * TIT_PHOTO_CHANNELS * sizeof(int16_t) +
-           tit_stream_room((size_t)width * height * channels) * lanes;
+           row_stride(width) * (STRIP + ROWS_ABOVE) * TIT_PHOTO_CHANNELS * sizeof(int16_t);
 }
 
 TIT_AVX2 static inline __m256i load(const int16_t *from) {
@@ -235,50 +250,120 @@ TIT_AVX2 static void pack_strip(const light_writer *w, const tit_photo_group *g,
     }
 }
 
-static bool write_groups(const light_writer *w, void *room, const light_batch *batch) {
-    const uint32_t *order = w->order + batch->first;
-    tit_photo_group groups[TIT_MOST_STREAM_LANES];
-    for (uint32_t i = 0; i < batch->count; ++i) {
-        groups[i] = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, order[i]);
-        groups[i].transform = w->photo->transforms[order[i]];
+/* What is left of a batch, in rows of a lane. Twice the lanes take little longer. */
+static uint64_t cost_of_batch(const light_batch *b, const tit_photo_group *g) {
+    const uint32_t channels = (b->streams != NULL) ? b->channel : g->channels;
+    return ((uint64_t)channels * g->height + b->end) * g->width * ((b->lanes > TIT_STREAM_LANES) ? 3U : 2U);
+}
+
+/* The bytes that a stream hardly ever needs more of. Few need half as much. */
+static size_t stream_room(const tit_photo_group *g) {
+    return (size_t)g->width * g->height * g->channels + tit_stream_room((size_t)g->width * STRIP);
+}
+
+/* Gives each stream so many bytes, and moves what is written of them to the new ends. */
+static bool move_streams(light_batch *b, size_t room) {
+    uint8_t *streams = tit_new(room * b->lanes);
+    for (uint32_t i = 0; streams != NULL && i < b->lanes; ++i) {
+        const uint8_t *end = b->streams + (i + 1U) * b->room;
+        const size_t bytes = (size_t)(end - b->ends[i].at);
+        b->ends[i].at = memcpy(streams + (i + 1U) * room - bytes, b->ends[i].at, bytes);
     }
-    const uint32_t width = groups[0].width;
-    tit_packed *numbers = room;
-    int16_t *rows = (int16_t *)room + strip_numbers(width) * batch->lanes;
-    uint8_t *streams = (uint8_t *)(rows + row_stride(width) * (STRIP + ROWS_ABOVE) * TIT_PHOTO_CHANNELS);
-    const size_t each = tit_stream_room((size_t)width * groups[0].height * groups[0].channels);
-    const tit_packed *from[TIT_MOST_STREAM_LANES];
-    tit_backward ends[TIT_MOST_STREAM_LANES];
-    for (uint32_t i = 0; i < batch->lanes; ++i) {
-        from[i] = numbers + ((i < batch->count) ? i : 0U) * strip_numbers(width); /* spare lanes repeat the first */
-        ends[i] = (tit_backward){.at = streams + (i + 1U) * each, .state = TIT_ANS_INITIAL};
+    if (streams == NULL) {
+        return false;
     }
-    for (uint32_t c = groups[0].channels; c-- > 0U;) {
-        for (uint32_t end = groups[0].height; end > 0U;) {
-            const uint32_t first = (end - 1U) / STRIP * STRIP;
-            for (uint32_t i = 0; i < batch->count; ++i) {
-                pack_strip(w, &groups[i], c, first, end, rows, numbers + i * strip_numbers(width));
-            }
-            tit_lanes_put(&w->codes, w->photo->codes, from, batch->lanes > TIT_STREAM_LANES,
-                          (size_t)width * (end - first), ends);
-            end = first;
-        }
+    tit_drop(b->streams);
+    b->streams = streams;
+    b->room = room;
+    return true;
+}
+
+static bool start_batch(const light_writer *w, light_room *room, light_batch *b, const tit_photo_group *g) {
+    b->streams = (room->streams != NULL) ? room->streams : tit_new(w->streams);
+    room->streams = NULL;
+    b->room = stream_room(g);
+    b->channel = g->channels;
+    for (uint32_t i = 0; b->streams != NULL && i < b->lanes; ++i) {
+        b->ends[i] = (tit_backward){.at = b->streams + (i + 1U) * b->room, .state = TIT_ANS_INITIAL};
     }
+    return b->streams != NULL;
+}
+
+/* Sees to it that each stream has room for one more strip. */
+static bool make_room(light_batch *b, const tit_photo_group *g) {
+    size_t least = SIZE_MAX;
+    for (uint32_t i = 0; i < b->lanes; ++i) {
+        const size_t left = (size_t)(b->ends[i].at - b->streams) - i * b->room;
+        least = (left < least) ? left : least;
+    }
+    const size_t numbers = (size_t)g->width * g->height * g->channels;
+    return least >= tit_stream_room((size_t)g->width * STRIP) || move_streams(b, tit_stream_room(numbers) + b->room);
+}
+
+/* Hands over what has been written, which is complete. */
+static bool finish_batch(const light_writer *w, light_room *room, light_batch *b, const tit_photo_group *g) {
     bool ok = true;
-    for (uint32_t i = 0; i < batch->count; ++i) {
-        ok = tit_backward_append(&w->out[order[i]], &ends[i], streams + (i + 1U) * each) && ok;
+    for (uint32_t i = 0; i < b->count; ++i) {
+        const uint8_t *end = b->streams + (i + 1U) * b->room;
+        ok = tit_backward_append(&w->out[w->order[b->first + i]], &b->ends[i], end) && ok;
     }
+    if (room->streams != NULL || b->room != stream_room(g)) {
+        tit_drop(b->streams); /* of another size, or one too many */
+    } else {
+        room->streams = b->streams;
+    }
+    b->streams = NULL;
     return ok;
 }
 
-static void write_batch(void *context, uint32_t worker, uint32_t index) {
-    light_writer *w = context;
-    if (w->rooms[worker] == NULL) {
-        const tit_photo_group g = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, 0U);
-        w->rooms[worker] = tit_new(room_for(g.width, g.height, g.channels, w->lanes));
+/* Writes the next strip, which is the one above the last, and tells how many are left. False without memory. */
+static bool write_strip(const light_writer *w, light_room *room, light_batch *b, uint64_t *left) {
+    const uint32_t *order = w->order + b->first;
+    tit_photo_group groups[TIT_MOST_STREAM_LANES];
+    for (uint32_t i = 0; i < b->count; ++i) {
+        groups[i] = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, order[i]);
+        groups[i].transform = w->photo->transforms[order[i]];
     }
-    if (w->rooms[worker] == NULL || !write_groups(w, w->rooms[worker], &w->batches[index])) {
-        atomic_store(&w->failed, true);
+    if ((b->streams == NULL && !start_batch(w, room, b, &groups[0])) || !make_room(b, &groups[0])) {
+        return false;
+    }
+    if (b->end == 0U) {
+        b->channel -= 1U;
+        b->end = groups[0].height;
+    }
+    const size_t each = strip_numbers(groups[0].width);
+    const uint32_t first = (b->end - 1U) / STRIP * STRIP;
+    tit_packed *numbers = room->strips;
+    int16_t *rows = (int16_t *)room->strips + each * b->lanes;
+    const tit_packed *from[TIT_MOST_STREAM_LANES];
+    for (uint32_t i = 0; i < b->lanes; ++i) {
+        from[i] = numbers + ((i < b->count) ? i : 0U) * each; /* spare lanes repeat the first */
+    }
+    for (uint32_t i = 0; i < b->count; ++i) {
+        pack_strip(w, &groups[i], b->channel, first, b->end, rows, numbers + i * each);
+    }
+    tit_lanes_put(&w->codes, w->photo->codes, from, b->lanes > TIT_STREAM_LANES,
+                  (size_t)groups[0].width * (b->end - first), b->ends);
+    b->end = first;
+    *left = cost_of_batch(b, &groups[0]);
+    return *left > 0U || finish_batch(w, room, b, &groups[0]);
+}
+
+static void write_batches(void *context, uint32_t worker, uint32_t index) {
+    light_writer *w = context;
+    (void)index;
+    light_room *room = &w->rooms[worker];
+    if (room->strips == NULL) {
+        const tit_photo_group g = tit_photo_group_at(w->photo->pixels, w->photo->channels, w->photo->group_dim, 0U);
+        room->strips = tit_new(room_for(g.width, w->lanes));
+    }
+    uint32_t taken[TIT_RELAY_PAIR];
+    for (uint32_t had = 0; tit_relay_take(&w->relay, UINT32_MAX, taken, had) > 0U; had = 1U) {
+        if (room->strips == NULL || !write_strip(w, room, &w->batches[taken[0]], &w->relay.pieces[taken[0]].left)) {
+            atomic_store(&w->failed, true);
+            tit_relay_end(&w->relay);
+        }
+        tit_relay_give(&w->relay, taken, 1U);
     }
 }
 
@@ -287,6 +372,7 @@ static void make_batches(light_writer *w, uint32_t groups) {
     enum { SIZES = 4 };
     const tit_light_photo *p = w->photo;
     const tit_photo_group whole = tit_photo_group_at(p->pixels, p->channels, p->group_dim, 0U);
+    w->streams = stream_room(&whole) * w->lanes;
     uint32_t count = 0;
     for (uint32_t size = 0; size < SIZES; ++size) {
         const uint32_t start = count;
@@ -300,10 +386,28 @@ static void make_batches(light_writer *w, uint32_t groups) {
             const uint32_t left = count - first;
             const uint32_t lanes = (left < LEAST_MOST_LANES) ? TIT_STREAM_LANES : w->lanes;
             const light_batch batch = {.first = first, .count = (left < lanes) ? left : lanes, .lanes = lanes};
+            const tit_photo_group g = tit_photo_group_at(p->pixels, p->channels, p->group_dim, w->order[first]);
+            w->relay.pieces[w->batch_count].left = cost_of_batch(&batch, &g);
             w->batches[w->batch_count++] = batch;
             first += batch.count;
         }
     }
+}
+
+/* Whether all threads would end at about the same time if each wrote one batch after the other. */
+static bool is_balanced(const light_writer *w, uint32_t threads) {
+    uint64_t sum = 0;
+    uint64_t last = 0;
+    for (uint32_t i = 0; i < w->batch_count; ++i) {
+        light_room *first = &w->rooms[0];
+        for (uint32_t k = 1; k < threads; ++k) {
+            first = (w->rooms[k].until < first->until) ? &w->rooms[k] : first;
+        }
+        first->until += w->relay.pieces[i].left;
+        last = (first->until > last) ? first->until : last;
+        sum += w->relay.pieces[i].left;
+    }
+    return last * threads <= sum + sum / UNEVEN;
 }
 
 bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out) {
@@ -319,22 +423,33 @@ bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out
     w->lanes = (groups / threads < TIT_MOST_STREAM_LANES) ? TIT_STREAM_LANES : TIT_MOST_STREAM_LANES;
     w->order = tit_new(groups * sizeof *w->order);
     w->batches = tit_new(groups * sizeof *w->batches);
+    w->relay.pieces = tit_new_zeroed(groups, sizeof *w->relay.pieces);
     w->rooms = tit_new_zeroed(threads, sizeof *w->rooms);
-    bool ok = w->order != NULL && w->batches != NULL && w->rooms != NULL;
+    bool ok = w->order != NULL && w->batches != NULL && w->relay.pieces != NULL && w->rooms != NULL;
     if (ok) {
         tit_lanes_prepare(&w->codes, photo->codes, photo->code_count);
         fill_levels(&w->misses, tit_miss_limits, TIT_MISS_LEVELS - 1U);
         fill_levels(&w->befores, tit_before_limits, TIT_BEFORE_LEVELS - 1U);
         fill_levels(&w->slopes, tit_steep_limits, TIT_STEEP_LEVELS - 1U);
         make_batches(w, groups);
-        tit_pool_run(pool, w->batch_count, write_batch, w);
+        w->relay.count = w->batch_count;
+        w->relay.threads = threads;
+        w->relay.keeps = is_balanced(w, threads);
+        tit_relay_open(&w->relay);
+        tit_pool_run(pool, (w->batch_count < threads) ? w->batch_count : threads, write_batches, w);
+        tit_relay_close(&w->relay);
         ok = !atomic_load(&w->failed);
     }
     for (uint32_t i = 0; w->rooms != NULL && i < threads; ++i) {
-        tit_drop(w->rooms[i]);
+        tit_drop(w->rooms[i].strips);
+        tit_drop(w->rooms[i].streams);
+    }
+    for (uint32_t i = 0; i < w->batch_count; ++i) {
+        tit_drop(w->batches[i].streams); /* of those that failed */
     }
     tit_drop(w->rooms);
     tit_drop(w->batches);
+    tit_drop(w->relay.pieces);
     tit_drop(w->order);
     tit_drop(w);
     return ok;

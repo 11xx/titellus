@@ -9,7 +9,8 @@
 typedef struct tit_page_pieces {
     uint32_t count;
     void *context;
-    tit_task run;
+    tit_task run; /* works on the next piece, and on others that belong to it */
+    bool (*is_done)(void *context, uint32_t piece); /* some time after it was run first */
     uint64_t (*cost)(void *context, uint32_t piece); /* which falls from piece to piece */
     uint64_t (*cost_of_ground)(const tit_read_frame *frame, uint32_t group);
     uint64_t (*needs)(void *context, const tit_patch_source *source); /* by patches from there; see tit_page_piece */

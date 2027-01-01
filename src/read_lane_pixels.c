@@ -328,10 +328,6 @@ TIT_AVX2 void tit_lanes_store_row(const tit_lane_batch *b, const int16_t *const 
 }
 
 void tit_lanes_store(tit_lane_batch *b, uint32_t channels, const tit_lane_target *targets) {
-    if (b->tints != NULL) {
-        tit_numbers_store(b, targets);
-        return;
-    }
     if (b->pairs != NULL) {
         tit_pairs_store(b, targets);
         return;

@@ -219,13 +219,15 @@ static void check_recut(uint32_t rows) {
     }
     place_all(&m, before, SIDE);
     const uint64_t more = tit_recut_places(&m, TIT_PHOTOS, rows);
-    CHECK(tit_recut(&m, TIT_PHOTOS, rows));
-    CHECK(m.place_count == CUTS + more);
-    for (uint32_t i = 0; i < m.piece_count; ++i) {
-        CHECK(m.pieces[i].sheet == TIT_LETTERS || m.pieces[i].height <= rows);
+    tit_matches parts;
+    CHECK(tit_recut(&parts, &m, TIT_PHOTOS, rows));
+    CHECK(parts.place_count == CUTS + more);
+    for (uint32_t i = 0; i < parts.piece_count; ++i) {
+        CHECK(parts.pieces[i].sheet == TIT_LETTERS || parts.pieces[i].height <= rows);
     }
-    place_all(&m, after, SIDE);
+    place_all(&parts, after, SIDE);
     CHECK(memcmp(before, after, (size_t)SIDE * SIDE * sizeof *before) == 0);
+    tit_free_matches(&parts);
     tit_free_matches(&m);
     free(before);
     free(after);
@@ -235,8 +237,12 @@ static void check_icon(subject kind, bool must_be_one) {
     enum { SIDE = 600 };
     uint8_t *pixels = draw(kind, SIDE, SIDE, TITELLUS_RGBA);
     const tit_view view = {.pixels = pixels, .stride = SIDE * 4U, .width = SIDE, .height = SIDE, .bytes = 4U};
-    bool is_icon = !must_be_one;
-    CHECK(tit_is_icon(&view, &is_icon) && is_icon == must_be_one);
+    for (uint32_t threads = 1; threads <= 3U; ++threads) {
+        tit_pool *pool = tit_pool_open(threads, threads, NULL);
+        bool is_icon = !must_be_one;
+        CHECK(pool != NULL && tit_is_icon(pool, &view, &is_icon) && is_icon == must_be_one);
+        tit_pool_close(pool);
+    }
     free(pixels);
 }
 

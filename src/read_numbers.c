@@ -2,16 +2,16 @@
 
 #include "cpu.h"
 #include "read_cells.h"
+#include "read_lanes.h"
 
 #if TIT_X86
 
 enum {
     LANES = TIT_LANES,
-    HALVES = TIT_MOST_LANES / TIT_LANES, /* readers that go side by side */
+    HALVES = TIT_NUMBER_SETS, /* readers that go side by side */
     WIDEST_GROUP = 256,
     MOST_LEFT = 15, /* limits of the left sample */
     NO_LIMIT = INT16_MAX,
-    PLACES = 4, /* of a pixel */
     MOST_COLOURS = 1 << 14,
     MOST_PARTS = 32, /* of groups for which a tree says different things */
     MOST_CELLS = 1 << 16,
@@ -949,21 +949,16 @@ static uint32_t columns_left(const walk *k) {
     return k->ends.of[k->edge] - k->x;
 }
 
-/* Reads the planes that one or two readers have set up. */
-TIT_AVX2 static titellus_status read_planes(tit_guard *guard, reader *readers, uint32_t count) {
-    walk walks[HALVES];
-    memset(walks, 0, sizeof walks);
-    for (uint32_t h = 0; h < count; ++h) {
-        const plane_set *p = &readers[h].planes;
-        if (!tit_guard_spend(guard, (uint64_t)p->width * p->height * LANES)) {
-            return tit_guard_status(guard);
-        }
-        start_walk(&walks[h], &readers[h]);
-    }
-    const readings with = find_readings(readers[0].plan, readers[0].table);
-    walk *a = &walks[0];
-    walk *b = &walks[count - 1U];
-    while (count == HALVES && !a->is_done && !b->is_done) {
+static bool is_past(const walk *k, uint32_t end) {
+    return k->is_done || k->w.y >= end;
+}
+
+/* Brings one or two walks to these rows, or to their ends. */
+TIT_AVX2 static void go_on(walk *const walks[HALVES], uint32_t count, const uint32_t ends[HALVES]) {
+    walk *a = walks[0];
+    walk *b = walks[count - 1U];
+    const readings with = find_readings(a->r->plan, a->r->table);
+    while (count == HALVES && !is_past(a, ends[0]) && !is_past(b, ends[1])) {
         const stretch both[HALVES] = {{.r = a->r, .w = &a->w, .x = a->x}, {.r = b->r, .w = &b->w, .x = b->x}};
         const uint32_t columns = (columns_left(a) < columns_left(b)) ? columns_left(a) : columns_left(b);
         with.of[1](both, columns);
@@ -972,15 +967,15 @@ TIT_AVX2 static titellus_status read_planes(tit_guard *guard, reader *readers, u
         find_stretch(a);
         find_stretch(b);
     }
-    for (walk *k = a; k <= b; ++k) {
-        while (!k->is_done) {
+    for (uint32_t h = 0; h < count; ++h) {
+        walk *k = walks[h];
+        while (!is_past(k, ends[h])) {
             const stretch one = {.r = k->r, .w = &k->w, .x = k->x};
             with.of[0](&one, columns_left(k));
             k->x = k->ends.of[k->edge];
             find_stretch(k);
         }
     }
-    return TITELLUS_OK;
 }
 
 static bool are_places_inside(const tit_plane *places, uint32_t count) {
@@ -1077,13 +1072,17 @@ static titellus_status read_palettes(tit_guard *guard, reader *r) {
     }
     r->table = &r->plan->palette;
     r->planes = r->palettes;
-    const titellus_status status = read_planes(guard, r, 1U);
+    walk own = {0};
+    if (tit_guard_spend(guard, (uint64_t)r->planes.width * r->planes.height * LANES)) {
+        start_walk(&own, r);
+        go_on((walk *[HALVES]){&own}, 1U, (uint32_t[HALVES]){r->planes.height});
+    }
     r->planes = samples;
     drop_lanes(r);
     for (uint32_t i = 0; i < LANES; ++i) {
         r->copies[i].first = r->palettes.widths[i] * r->palettes.heights[i];
     }
-    return status;
+    return tit_guard_status(guard);
 }
 
 /* Lays the numbers of palettes that were read one by one down where copies find them. */
@@ -1106,21 +1105,6 @@ static titellus_status lay_down_palettes(tit_guard *guard, reader *r) {
     return TITELLUS_OK;
 }
 
-/* Tells the lanes that came to a sound end. */
-static void check_lanes(const reader *r, tit_lane_batch *b, uint32_t first) {
-    uint32_t places[LANES];
-    uint32_t outside[LANES];
-    uint32_t states[LANES];
-    memcpy(places, &r->at.places, sizeof places);
-    memcpy(outside, &r->at.outside, sizeof outside);
-    memcpy(states, &r->at.states, sizeof states);
-    for (uint32_t i = 0; i < LANES && first + i < b->count; ++i) {
-        b->done[first + i] = (r->real >> i & 1U) != 0U && places[i] <= r->source.ends[i] &&
-                             states[i] == TIT_ANS_INITIAL && outside[i] < b->colours[first + i].count &&
-                             outside[i] <= INT16_MAX;
-    }
-}
-
 /* Reads the palettes of a reader and makes room for its samples. */
 static titellus_status start_samples(tit_guard *guard, reader *r) {
     const uint32_t widest = larger(r->palettes.width, r->planes.width);
@@ -1138,33 +1122,25 @@ static titellus_status start_samples(tit_guard *guard, reader *r) {
     return status;
 }
 
-/* Tells where the colours of the groups of a reader are, and how many a group has at most. */
-static uint32_t find_colours(const tit_read_frame *frame, const reader *r, tit_lane_batch *b, uint32_t first) {
-    const tit_plane *shared = &frame->shared.planes[0];
-    uint32_t most = 0;
-    for (uint32_t i = 0; i < LANES && first + i < b->count; ++i) {
-        tit_lane_colours *of = &b->colours[first + i];
-        if (r->plan->kind == PALETTE_OWN) {
-            *of = (tit_lane_colours){.own = r->palettes.samples + i, .count = r->palettes.widths[i]};
-            of->stride = r->palettes.row;
-        } else {
-            of->shared = shared->data;
-            of->stride = shared->stride;
-            of->shared_count = shared->width;
-            of->count = (r->plan->kind == PALETTE_PLACES) ? r->palettes.widths[i] : shared->width;
-        }
-        most = larger(most, of->count);
-    }
-    return most;
-}
+struct tit_number_set {
+    reader of;
+    walk walk; /* through the samples */
+    uint32_t count; /* of its groups */
+    uint32_t rows; /* of the highest one that can be read here */
+    uint32_t stored;
+    uint32_t sound; /* a bit for each lane whose numbers so far all have a colour */
+    uint32_t colours[LANES];
+    int32_t *places[LANES]; /* or null; where the colours of a group stand in the shared palette */
+    tit_tints own[LANES]; /* of the colours that a group brought or picked */
+};
 
-/* Opens the groups from the first one on. A reader without any of them has no real lane. */
-static titellus_status open_reader(const tit_frame_context *c, const tit_read_frame *frame, tit_lane_batch *b,
-                                   uint32_t first, reader *r) {
+/* Opens the groups of a set. Without any of them that fits, it has no real lane. */
+static titellus_status open_reader(const tit_frame_context *c, const tit_read_frame *frame, const uint32_t *groups,
+                                   tit_number_set *set) {
+    reader *r = &set->of;
     tit_lane_stream streams[LANES] = {{0}};
-    for (uint32_t i = 0; i < LANES && first + i < b->count; ++i) {
-        const uint32_t at = first + i;
-        if (!open_lane(c, frame, i, b->groups[at], r, &b->colours[at].places, &streams[i])) {
+    for (uint32_t i = 0; i < set->count; ++i) {
+        if (!open_lane(c, frame, i, groups[i], r, &set->places[i], &streams[i])) {
             r->real &= ~(1U << i);
         }
     }
@@ -1179,234 +1155,172 @@ static titellus_status open_reader(const tit_frame_context *c, const tit_read_fr
     return start_samples(c->guard, r);
 }
 
-static void close_reader(tit_guard *guard, reader *r) {
+titellus_status tit_number_set_open(const tit_frame_context *c, const tit_read_frame *frame,
+                                    const tit_number_plan *plan, const uint32_t *groups, uint32_t count,
+                                    tit_number_set **set) {
+    tit_number_set *s = tit_guard_calloc(c->guard, 1U, sizeof *s);
+    *set = s;
+    if (s == NULL) {
+        return tit_guard_status(c->guard);
+    }
+    reader *r = &s->of;
+    s->count = count;
+    r->plan = plan;
+    r->codes = &frame->coding->codes;
+    r->source.slots = plan->slots;
+    r->source.log_alphabet = plan->log_alphabet;
+    const titellus_status status = open_reader(c, frame, groups, s);
+    if (r->real == 0U || status != TITELLUS_OK) {
+        return status;
+    }
+    for (uint32_t i = 0; i < LANES; ++i) {
+        const uint32_t count_here =
+            (plan->kind == PALETTE_SHARED) ? frame->shared.planes[0].width : r->palettes.widths[i];
+        s->colours[i] = (count_here > INT16_MAX) ? (uint32_t)INT16_MAX + 1U : count_here;
+    }
+    if (!tit_guard_spend(c->guard, (uint64_t)r->planes.width * r->planes.height * LANES)) {
+        return tit_guard_status(c->guard);
+    }
+    s->sound = r->real;
+    s->rows = r->planes.height;
+    start_walk(&s->walk, r);
+    return TITELLUS_OK;
+}
+
+void tit_number_set_close(tit_guard *guard, tit_number_set *set) {
+    if (set == NULL) {
+        return;
+    }
+    reader *r = &set->of;
     for (uint32_t i = 0; i < LANES; ++i) {
         tit_symbols_close(guard, &r->symbols[i]);
+        tit_guard_free(guard, set->places[i]);
+        tit_tints_close(guard, &set->own[i]);
     }
     free_planes(guard, &r->planes);
     free_planes(guard, &r->palettes);
     tit_guard_free(guard, r->above);
     tit_guard_free(guard, r->source.data);
-    memset(r, 0, sizeof *r);
+    tit_guard_free(guard, set);
 }
 
-titellus_status tit_numbers_read(const tit_frame_context *c, const tit_read_frame *frame, const tit_number_plan *plan,
-                                 tit_lane_batch *b) {
-    reader all[HALVES];
-    memset(all, 0, sizeof all);
-    const uint32_t opened = tit_divide_up(b->count, LANES);
-    uint32_t count = 0; /* of readers that have something to read; these stand first */
-    uint32_t most = 0;
-    titellus_status status = TITELLUS_OK;
-    uint32_t firsts[HALVES] = {0};
-    for (uint32_t h = 0; h < opened && status == TITELLUS_OK; ++h) {
-        reader *r = &all[count];
-        r->plan = plan;
-        r->codes = &frame->coding->codes;
-        r->source.slots = plan->slots;
-        r->source.log_alphabet = plan->log_alphabet;
-        status = open_reader(c, frame, b, h * LANES, r);
-        if (r->real != 0U || status != TITELLUS_OK) {
-            firsts[count++] = h * LANES;
-        } else {
-            close_reader(c->guard, r);
+static uint32_t rows_read(const tit_number_set *set) {
+    return (set->rows == 0U || set->walk.is_done) ? set->rows : set->walk.w.y;
+}
+
+uint32_t tit_number_set_rows(const tit_number_set *set, uint32_t *stored) {
+    *stored = set->rows - set->stored;
+    return set->rows - rows_read(set);
+}
+
+void tit_number_sets_read(tit_number_set *const sets[TIT_NUMBER_SETS], uint32_t count, uint32_t rows) {
+    walk *walks[HALVES];
+    uint32_t ends[HALVES];
+    uint32_t some = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (rows_read(sets[i]) < sets[i]->rows) {
+            walks[some] = &sets[i]->walk;
+            ends[some++] = rows_read(sets[i]) + rows;
         }
     }
-    if (count > 0U && status == TITELLUS_OK) {
-        status = read_planes(c->guard, all, count);
-    }
-    for (uint32_t h = 0; h < count; ++h) {
-        reader *r = &all[h];
-        if (status == TITELLUS_OK) {
-            most = larger(most, find_colours(frame, r, b, firsts[h]));
-            check_lanes(r, b, firsts[h]);
-        }
-        /* The batch keeps the samples, and the palettes, until it is closed. */
-        b->numbers[firsts[h] / LANES] = (tit_lane_numbers){
-            .samples = r->planes.samples,
-            .palettes = r->palettes.samples,
-            .row = r->planes.row,
-        };
-        r->planes.samples = NULL;
-        r->palettes.samples = NULL;
-        close_reader(c->guard, r);
-    }
-    if (count > 0U && status == TITELLUS_OK) {
-        const uint32_t whole = (plan->kind == PALETTE_PLACES) ? frame->shared.planes[0].width : 0U;
-        b->tint_count = most;
-        b->tints = tit_guard_alloc(c->guard, (size_t)most + whole, sizeof *b->tints);
-        status = (b->tints == NULL) ? tit_guard_status(c->guard) : TITELLUS_OK;
-    }
-    return status;
-}
-
-/* A colour as a pixel of a target. Bits that do not fit into a place are added to rest. */
-static uint64_t mix_colour(const int32_t v[PLACES], bool is_mixed, uint32_t *rest) {
-    uint64_t pixel = 0;
-    for (uint32_t k = 0; k < PLACES; ++k) {
-        if (is_mixed) {
-            *rest |= (uint32_t)(v[k] ^ (int16_t)(uint16_t)((uint32_t)v[k] & UINT16_MAX));
-            pixel |= (uint64_t)((uint32_t)v[k] & UINT16_MAX) << (16U * k);
-        } else {
-            pixel |= (uint64_t)((v[k] < 0)           ? 0U
-                                : (v[k] > UINT8_MAX) ? (uint32_t)UINT8_MAX
-                                                     : (uint32_t)v[k])
-                     << (8U * k);
-        }
-    }
-    return pixel;
-}
-
-/* What stands in a place of a pixel for which there is no channel. */
-static int32_t filling_of(const tit_lane_target *t) {
-    return (t->mixed != NULL) ? 0 : UINT8_MAX;
-}
-
-/* The colours that a group brought as pixels of a target. */
-static void mix_own_colours(const tit_lane_colours *c, const tit_lane_target *t, uint64_t *tints) {
-    static const int16_t none = 0;
-    const int16_t *from[PLACES];
-    size_t steps[PLACES];
-    int32_t filling[PLACES];
-    uint32_t rest = 0; /* stays 0, since these have 16 bits */
-    for (uint32_t k = 0; k < PLACES; ++k) {
-        const bool is_there = t->planes[k] != TIT_NO_ALPHA;
-        from[k] = is_there ? c->own + (size_t)t->planes[k] * c->stride : &none;
-        steps[k] = is_there ? LANES : 0U;
-        filling[k] = is_there ? 0 : filling_of(t);
-    }
-    for (size_t i = 0; i < c->count; ++i) {
-        int32_t v[PLACES];
-        for (uint32_t k = 0; k < PLACES; ++k) {
-            v[k] = from[k][i * steps[k]] + filling[k];
-        }
-        tints[i] = mix_colour(v, t->mixed != NULL, &rest);
+    if (some > 0U) {
+        go_on(walks, some, ends);
     }
 }
 
-/* The colours of a shared palette as pixels of a target. False when one does not fit into 16 bits. */
-TIT_AVX2 static bool mix_shared_colours(const tit_lane_colours *c, const tit_lane_target *t, uint32_t count,
-                                        uint64_t *tints) {
-    const bool is_mixed = t->mixed != NULL;
-    const __m256i low = _mm256_set1_epi32(UINT16_MAX);
-    __m256i lost = _mm256_setzero_si256();
-    uint32_t i = 0;
-    for (; i + LANES <= count; i += LANES) {
-        __m256i v[PLACES];
-        for (uint32_t k = 0; k < PLACES; ++k) {
-            const int32_t *plane =
-                c->shared + (size_t)(uint32_t)((t->planes[k] == TIT_NO_ALPHA) ? 0 : t->planes[k]) * c->stride;
-            v[k] = (t->planes[k] == TIT_NO_ALPHA) ? _mm256_set1_epi32(filling_of(t))
-                                                  : _mm256_loadu_si256((const __m256i *)(const void *)(plane + i));
-            if (is_mixed) {
-                const __m256i kept = _mm256_srai_epi32(_mm256_slli_epi32(v[k], 16), 16);
-                lost = _mm256_or_si256(lost, _mm256_xor_si256(v[k], kept));
-            } else {
-                v[k] = _mm256_min_epi32(_mm256_max_epi32(v[k], _mm256_setzero_si256()), _mm256_set1_epi32(UINT8_MAX));
-            }
-        }
-        const uint32_t bits = is_mixed ? 16U : 8U;
-        const __m256i first = _mm256_or_si256(_mm256_and_si256(v[0], low), _mm256_slli_epi32(v[1], (int)bits));
-        const __m256i second = _mm256_or_si256(_mm256_and_si256(v[2], low), _mm256_slli_epi32(v[3], (int)bits));
-        const __m256i near = is_mixed ? first : _mm256_or_si256(first, _mm256_slli_epi32(second, 16));
-        const __m256i far = is_mixed ? second : _mm256_setzero_si256();
-        const __m256i a = _mm256_unpacklo_epi32(near, far);
-        const __m256i b = _mm256_unpackhi_epi32(near, far);
-        _mm256_storeu_si256((__m256i *)(void *)(tints + i), _mm256_permute2x128_si256(a, b, 0x20));
-        _mm256_storeu_si256((__m256i *)(void *)(tints + i + LANES / 2), _mm256_permute2x128_si256(a, b, 0x31));
+/* The tints of a group, which are made when they are needed first. False when some do not fit, or without memory. */
+static bool find_tints(tit_guard *guard, tit_number_set *set, uint32_t lane, const tit_tint_kind *kind,
+                       const tit_tints *shared, tit_tints *tints) {
+    const reader *r = &set->of;
+    tit_tints *own = &set->own[lane];
+    if (r->plan->kind == PALETTE_SHARED || own->low != NULL) {
+        *tints = (own->low != NULL) ? *own : *shared;
+        return tints->low != NULL;
     }
-    uint32_t rest = (_mm256_testz_si256(lost, lost) == 0) ? 1U : 0U;
-    for (; i < count; ++i) {
-        int32_t v[PLACES];
-        for (uint32_t k = 0; k < PLACES; ++k) {
-            const int32_t plane = t->planes[k];
-            v[k] = (plane == TIT_NO_ALPHA) ? filling_of(t) : c->shared[(size_t)(uint32_t)plane * c->stride + i];
-        }
-        tints[i] = mix_colour(v, is_mixed, &rest);
+    if (r->plan->kind == PALETTE_OWN) {
+        *tints = tit_tints_mix_lane(guard, r->palettes.samples + lane, r->palettes.row, r->palettes.widths[lane], kind);
+    } else {
+        *tints = tit_tints_pick(guard, shared, set->places[lane], r->palettes.widths[lane]);
     }
-    return rest == 0U;
+    *own = *tints;
+    return own->low != NULL;
 }
 
-/* The way in which the groups of a batch come to their tints. All targets are of one kind. */
-typedef struct tint_maker {
-    const int32_t *shared; /* the palette whose colours have been mixed, or null */
-    bool fits;
-} tint_maker;
-
-/* The tints of a group, or null when some colour does not fit into 16 bits. */
-static const uint64_t *find_tints(tint_maker *m, const tit_lane_batch *b, const tit_lane_colours *c,
-                                  const tit_lane_target *t) {
-    if (c->own != NULL) {
-        mix_own_colours(c, t, b->tints);
-        return b->tints;
-    }
-    uint64_t *all = b->tints + ((c->places != NULL) ? b->tint_count : 0U);
-    if (m->shared != c->shared) {
-        m->shared = c->shared;
-        m->fits = mix_shared_colours(c, t, c->shared_count, all);
-    }
-    if (!m->fits || c->places == NULL) {
-        return m->fits ? all : NULL;
-    }
-    for (uint32_t i = 0; i < c->count; ++i) {
-        b->tints[i] = all[c->places[i]];
-    }
-    return b->tints;
-}
-
-static inline __attribute__((always_inline)) void put_row(const int16_t *from, uint32_t width, const uint64_t *tints,
+/* Numbers lie as far from each other as there are lanes. Four bytes are written at once, but for the last pixel. */
+static inline __attribute__((always_inline)) void put_row(const int16_t *from, uint32_t width, const uint32_t *tints,
                                                           uint32_t bytes, uint8_t *to) {
-    for (uint32_t x = 0; x < width; ++x) {
-        memcpy(to + (size_t)x * bytes, &tints[(uint16_t)from[(size_t)x * LANES]], bytes);
+    for (uint32_t x = 0; x + 1U < width; ++x) {
+        memcpy(to + (size_t)x * bytes, &tints[(uint16_t)from[(size_t)x * LANES]], sizeof *tints);
+    }
+    if (width > 0U) {
+        memcpy(to + (size_t)(width - 1U) * bytes, &tints[(uint16_t)from[(size_t)(width - 1U) * LANES]], bytes);
     }
 }
 
-/* Writes a row of a lane that is done, if the row lies on its part. */
-static inline __attribute__((always_inline)) void
-store_row(const tit_lane_batch *b, uint32_t lane, const tit_lane_target *t, const uint64_t *tints, uint32_t y) {
-    const tit_lane_numbers *n = &b->numbers[lane / LANES];
+static void put_tints(const int16_t *from, uint32_t width, const uint32_t *tints, uint32_t bytes, uint8_t *to) {
+    if (bytes == 4U) {
+        put_row(from, width, tints, 4U, to);
+    } else {
+        put_row(from, width, tints, 3U, to);
+    }
+}
+
+/* Writes a row of a lane, if it lies on its part. */
+static void store_row(const tit_number_set *set, uint32_t lane, const tit_number_target *t, const tit_tints *tints,
+                      uint32_t y) {
     if (y < t->part.top || y - t->part.top >= t->part.height) {
         return;
     }
-    const int16_t *from = n->samples + (size_t)y * n->row + (size_t)t->part.left * LANES + lane % LANES;
-    const ptrdiff_t at = (ptrdiff_t)(y - t->part.top);
-    if (t->mixed != NULL) {
-        put_row(from, t->part.width, tints, 8U, (uint8_t *)(t->mixed + at * t->mixed_stride));
-    } else if (t->pixel_bytes == 4U) {
-        put_row(from, t->part.width, tints, 4U, t->bytes + at * t->bytes_stride);
-    } else {
-        put_row(from, t->part.width, tints, 3U, t->bytes + at * t->bytes_stride);
+    const plane_set *p = &set->of.planes;
+    const int16_t *from = p->samples + (size_t)y * p->row + (size_t)t->part.left * LANES + lane;
+    uint8_t *to = t->to + (ptrdiff_t)(y - t->part.top) * t->stride;
+    put_tints(from, t->part.width, tints->low, t->pixel_bytes, to);
+    if (t->high > 0U && tints->high != NULL) {
+        put_tints(from, t->part.width, tints->high, t->pixel_bytes, to + t->high);
+    } else if (t->high > 0U) {
+        memset(to + t->high, 0, (size_t)t->part.width * t->pixel_bytes);
     }
 }
 
-void tit_numbers_store(tit_lane_batch *b, const tit_lane_target *targets) {
-    tint_maker maker = {.shared = NULL};
-    for (uint32_t first = 0; first < b->count; first += LANES) {
-        const uint32_t end = (b->count - first < LANES) ? b->count : first + LANES;
-        uint32_t together[LANES]; /* lanes with the same tints go row by row, since their numbers lie side by side */
-        uint32_t count = 0;
-        uint32_t rows = 0; /* behind the last one of these */
-        const uint64_t *tints = NULL;
-        for (uint32_t lane = first; lane < end; ++lane) {
-            const tit_area part = targets[lane].part;
-            const tit_lane_colours *c = &b->colours[lane];
-            const uint64_t *own = b->done[lane] ? find_tints(&maker, b, c, &targets[lane]) : NULL;
-            b->done[lane] = own != NULL;
-            if (own != NULL && c->own == NULL && c->places == NULL) {
-                tints = own;
-                together[count++] = lane;
-                rows = larger(rows, part.top + part.height);
-                continue;
-            }
-            for (uint32_t y = part.top; own != NULL && y < part.top + part.height; ++y) {
-                store_row(b, lane, &targets[lane], own, y);
-            }
+/* Forgets lanes that have come upon a number without a colour. */
+static void judge_numbers(tit_number_set *set) {
+    uint32_t outside[LANES];
+    memcpy(outside, &set->of.at.outside, sizeof outside);
+    for (uint32_t i = 0; i < LANES; ++i) {
+        set->sound &= ~((outside[i] >= set->colours[i]) ? 1U << i : 0U);
+    }
+}
+
+titellus_status tit_number_set_store(tit_guard *guard, tit_number_set *set, const tit_tint_kind *kind,
+                                     const tit_tints *shared, const tit_number_target *targets, uint32_t rows) {
+    const uint32_t ready = rows_read(set);
+    const uint32_t end = (ready - set->stored < rows) ? ready : set->stored + rows;
+    tit_tints tints[LANES];
+    judge_numbers(set);
+    for (uint32_t lanes = set->sound; lanes != 0U; lanes &= lanes - 1U) {
+        const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
+        if (!find_tints(guard, set, lane, kind, shared, &tints[lane])) {
+            set->sound &= ~(1U << lane);
         }
-        for (uint32_t y = 0; y < rows; ++y) {
-            for (uint32_t i = 0; i < count; ++i) {
-                store_row(b, together[i], &targets[together[i]], tints, y);
-            }
+    }
+    for (uint32_t y = set->stored; y < end; ++y) { /* the numbers of all lanes lie side by side */
+        for (uint32_t lanes = set->sound; lanes != 0U; lanes &= lanes - 1U) {
+            const uint32_t lane = (uint32_t)__builtin_ctz(lanes);
+            store_row(set, lane, &targets[lane], &tints[lane], y);
         }
+    }
+    set->stored = end;
+    return tit_guard_status(guard);
+}
+
+void tit_number_set_check(const tit_number_set *set, bool done[TIT_LANES]) {
+    const reader *r = &set->of;
+    uint32_t places[LANES];
+    uint32_t states[LANES];
+    memcpy(places, &r->at.places, sizeof places);
+    memcpy(states, &r->at.states, sizeof states);
+    for (uint32_t i = 0; i < LANES; ++i) {
+        done[i] = (set->sound >> i & 1U) != 0U && places[i] <= r->source.ends[i] && states[i] == TIT_ANS_INITIAL;
     }
 }
 
@@ -1425,18 +1339,47 @@ void tit_number_plan_close(tit_guard *guard, tit_number_plan *plan) {
 }
 
 /* Without a plan, these are not called. */
-titellus_status tit_numbers_read(const tit_frame_context *c, const tit_read_frame *frame, const tit_number_plan *plan,
-                                 tit_lane_batch *batch) {
-    (void)c;
+titellus_status tit_number_set_open(const tit_frame_context *c, const tit_read_frame *frame,
+                                    const tit_number_plan *plan, const uint32_t *groups, uint32_t count,
+                                    tit_number_set **set) {
     (void)frame;
     (void)plan;
-    memset(batch->done, 0, sizeof batch->done);
-    return TITELLUS_OK;
+    (void)groups;
+    (void)count;
+    *set = NULL;
+    return tit_guard_fail(c->guard, TITELLUS_UNSUPPORTED);
 }
 
-void tit_numbers_store(tit_lane_batch *batch, const tit_lane_target *targets) {
-    (void)batch;
+void tit_number_set_close(tit_guard *guard, tit_number_set *set) {
+    (void)guard;
+    (void)set;
+}
+
+uint32_t tit_number_set_rows(const tit_number_set *set, uint32_t *stored) {
+    (void)set;
+    *stored = 0;
+    return 0;
+}
+
+void tit_number_sets_read(tit_number_set *const sets[TIT_NUMBER_SETS], uint32_t count, uint32_t rows) {
+    (void)sets;
+    (void)count;
+    (void)rows;
+}
+
+titellus_status tit_number_set_store(tit_guard *guard, tit_number_set *set, const tit_tint_kind *kind,
+                                     const tit_tints *shared, const tit_number_target *targets, uint32_t rows) {
+    (void)set;
+    (void)kind;
+    (void)shared;
     (void)targets;
+    (void)rows;
+    return tit_guard_status(guard);
+}
+
+void tit_number_set_check(const tit_number_set *set, bool done[TIT_LANES]) {
+    (void)set;
+    memset(done, 0, TIT_LANES * sizeof *done);
 }
 
 #endif

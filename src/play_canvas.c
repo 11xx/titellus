@@ -201,7 +201,7 @@ static titellus_status sort_sheet(tit_stage *s, uint32_t slot) {
     const tit_frame_header *none[TIT_SLOTS] = {NULL};
     const tit_frame_context *c = &s->drawing.context;
     tit_read_frame *sheet = &s->frames[slot];
-    titellus_status status = sheet->opened ? TITELLUS_OK : tit_frame_open(c, none, sheet);
+    titellus_status status = sheet->opened ? TITELLUS_OK : tit_frame_open(c, none, false, sheet);
     if (status == TITELLUS_OK && !sheet->local && !sheet->complete && sheet->here == sheet->shared.count) {
         status = tit_frame_complete(c, sheet);
     }
@@ -298,7 +298,7 @@ static titellus_status open_frame(tit_stage *s, bool is_added, frame_extras *mor
                      : (slot->kind == TIT_SLOT_CANVAS) ? (slot->is_early ? &early : &late)
                                                        : NULL;
     }
-    titellus_status status = tit_frame_open(&s->drawing.context, headers, frame);
+    titellus_status status = tit_frame_open(&s->drawing.context, headers, false, frame);
     status = (status == TITELLUS_OK) ? take_copies(s, frame, &more->copies) : status;
     if (status == TITELLUS_OK && is_added) {
         status = (more->copies.first < more->copies.end) ? TITELLUS_UNSUPPORTED : take_middle(s, frame, &more->middle);

@@ -258,7 +258,7 @@ static bool put_large(writer *w, bool has_alpha, tit_file *file) {
         return put_whole(w, file, NULL, true, TIT_WHOLE_BY_COST);
     }
     bool is_icon = false; /* which is folded, and that is only done with pixels that are the caller's */
-    if (translucent && v->deep == NULL && !tit_is_icon(v, &is_icon)) {
+    if (translucent && v->deep == NULL && !tit_is_icon(w->pool, v, &is_icon)) {
         return false;
     }
     w->view.ignored = 0xFF000000U; /* alpha is written apart from the page */

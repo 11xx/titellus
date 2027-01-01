@@ -4,6 +4,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 
 ## Unreleased
 
+- Drawings open 3 to 6% faster with one thread: the tokens of a file are numbered without a gap, so that the tables of readers take half the memory. Files are as large as before or a few bytes smaller.
 - Partly clear drawings with costly marks are tried in one piece even when their page is just under a byte per mark.
 - Letter sheets up to 256 rows high use groups 256 pixels across, so copies can reach farther along the rows.
 - Long patch lists can copy runs of steps and blend modes. The writer keeps the shorter of the two lists.

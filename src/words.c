@@ -18,6 +18,7 @@ enum {
     MIN_INK = 4, /* below which a word costs more to place than to leave */
     TILE_WIDTH = 256, /* of the parts that large and sparse words are cut into */
     TILE_HEIGHT = 128,
+    STRIP = TILE_HEIGHT / 16, /* rows of a tile that are left alone together where they have no marks */
     FULL_CELLS = 1 << 20, /* that give all threads something to do */
     SPARSE = 24, /* a word may have this many cells for each mark, and some more */
     SPARSE_SLACK = 1024,
@@ -54,6 +55,7 @@ typedef struct search {
     band_words *per_band;
     uint32_t *numbers; /* the final word for each word of a band */
     glyph_list *lists; /* one for each batch of words */
+    _Atomic uint16_t *marked; /* for each word, while large ones are cut: a bit for each strip of a tile with marks */
     _Atomic bool failed;
 } search;
 
@@ -256,6 +258,63 @@ static bool cut_large_words(tit_words *found, uint64_t tiles) {
     return true;
 }
 
+/* The tile of a large word that a place in one of its rows lies in. */
+static const tit_word *find_tile(const tit_words *found, const tit_word *w, uint32_t x, uint32_t y) {
+    const size_t row = (size_t)((y - w->y) / TILE_HEIGHT) * divide_up(w->width, TILE_WIDTH);
+    return found->words + w->tiles + row + (x - w->x) / TILE_WIDTH;
+}
+
+/* Notes which strips of tiles the marks of a band lie in. */
+static void look_for_tiles(void *context, uint32_t worker, uint32_t index) {
+    const search *s = context;
+    (void)worker;
+    const tit_band *band = &s->bands[index];
+    for (uint32_t row = 0; row < band->rows; ++row) {
+        const uint32_t y = band->first + row;
+        for (uint32_t i = tit_band_marks(band, row); i < band->mark_ends[row]; ++i) {
+            const tit_mark *mark = &band->marks[i];
+            const tit_word *w = &s->found->words[s->numbers[s->per_band[index].offset + mark->word]];
+            if (w->tiles == 0U) {
+                continue;
+            }
+            const uint16_t strip = (uint16_t)(1U << ((y - w->y) % TILE_HEIGHT / STRIP));
+            const tit_word *last = find_tile(s->found, w, mark->end - 1U, y);
+            for (const tit_word *tile = find_tile(s->found, w, mark->x, y); tile <= last; ++tile) {
+                _Atomic uint16_t *marked = &s->marked[tile - s->found->words];
+                if ((atomic_load_explicit(marked, memory_order_relaxed) & strip) == 0U) {
+                    atomic_fetch_or_explicit(marked, strip, memory_order_relaxed);
+                }
+            }
+        }
+    }
+}
+
+/*
+ * Cuts off the strips above and below the marks of each tile, and leaves tiles without any alone: a window's frame has
+ * many. False when memory runs out.
+ */
+static bool trim_tiles(search *s, tit_pool *pool, uint32_t first) {
+    tit_words *found = s->found;
+    s->marked = tit_new_zeroed(found->count, sizeof *s->marked);
+    if (s->marked == NULL) {
+        return false;
+    }
+    tit_pool_run(pool, s->band_count, look_for_tiles, s);
+    for (uint32_t i = first; i < found->count; ++i) {
+        const uint32_t marked = atomic_load_explicit(&s->marked[i], memory_order_relaxed);
+        tit_word *w = &found->words[i];
+        w->taken = marked != 0U;
+        if (w->taken) {
+            const uint32_t above = (uint32_t)__builtin_ctz(marked) * STRIP;
+            const uint32_t end = (32U - (uint32_t)__builtin_clz(marked)) * STRIP;
+            w->height = ((end < w->height) ? end : w->height) - above;
+            w->y += above;
+        }
+    }
+    tit_drop(s->marked);
+    return true;
+}
+
 /* Gives every word its place among the cells and columns, unless they are tangled. */
 static bool settle_words(search *s, tit_pool *pool) {
     tit_words *found = s->found;
@@ -264,7 +323,8 @@ static bool settle_words(search *s, tit_pool *pool) {
     if (found->is_tangled) {
         return true;
     }
-    if (!cut_large_words(found, tiles)) {
+    const uint32_t count = found->count;
+    if (!cut_large_words(found, tiles) || (found->count > count && !trim_tiles(s, pool, count))) {
         return false;
     }
     size_t cells = 0;
@@ -373,10 +433,8 @@ static void fill_cells(void *context, uint32_t worker, uint32_t index) {
                 fill_stretch(s, mark, w, y, mark->x, mark->end);
                 continue;
             }
-            const tit_word *row_tiles =
-                s->found->words + w->tiles + (size_t)((y - w->y) / TILE_HEIGHT) * divide_up(w->width, TILE_WIDTH);
             for (uint32_t x = mark->x; x < mark->end;) {
-                const tit_word *tile = &row_tiles[(x - w->x) / TILE_WIDTH];
+                const tit_word *tile = find_tile(s->found, w, x, y);
                 const uint32_t end = (tile->x + tile->width < mark->end) ? tile->x + tile->width : mark->end;
                 fill_stretch(s, mark, tile, y, x, end);
                 x = end;

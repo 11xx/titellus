@@ -11,6 +11,7 @@
 enum {
     TIT_KEY_BITS = 38,
     TIT_KEY_SHARES = 32, /* the keys are shared out by their highest bits */
+    TIT_RED_STEPS = 16, /* that are told apart when a key is looked for */
 };
 
 /* A key's channels lie 256 above their values, which may be negative; alpha is as it is. */
@@ -32,11 +33,16 @@ typedef struct tit_key_list {
 typedef struct tit_shared_palette {
     uint64_t *keys; /* sorted, each one once */
     uint32_t count;
-    uint32_t starts[TIT_KEY_SHARES + 1];
+    uint32_t *starts; /* of the keys with each green and a few bits of red, in a row */
+    uint32_t least_green;
+    uint32_t least_red;
+    uint32_t red_shift; /* what is left of a red above the least one is below TIT_RED_STEPS */
 } tit_shared_palette;
 
 /* False when memory runs out. */
 bool tit_join_palettes(tit_shared_palette *p, tit_pool *pool, const tit_key_list *lists, uint32_t count);
+
+void tit_drop_palette(tit_shared_palette *p);
 
 /* Where these keys are, which all have to be there. */
 void tit_find_places(const tit_shared_palette *p, const uint64_t *keys, uint32_t count, uint32_t *places);

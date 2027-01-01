@@ -144,7 +144,9 @@ static void renumber(classifier *k, uint32_t pieces) {
     }
     for (uint32_t i = 0; i < pieces; ++i) {
         tit_piece *p = &k->list[i];
-        p->pixel_class = (p->sheet == k->kind) ? numbers[p->pixel_class] : p->pixel_class;
+        if (p->sheet == k->kind) { /* other threads may read the others */
+            p->pixel_class = numbers[p->pixel_class];
+        }
     }
     inks->classes = (count > 0U) ? count : 1U;
 }
@@ -286,6 +288,7 @@ bool tit_lay_out_inks(tit_ink_palette *palette, tit_pool *pool, const tit_inks *
 
 void tit_free_inks(tit_inks *inks) {
     tit_drop(inks->uses);
+    *inks = (tit_inks){0};
 }
 
 void tit_free_ink_palette(tit_ink_palette *palette) {

@@ -397,6 +397,7 @@ bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view
 
 enum {
     LOOK_AT_ONCE = 64, /* pixels */
+    LOOK_ROWS = 64, /* that a thread takes at a time */
     LEFT_MIX = INT32_C(-0x7A143589), /* odd factors that spread what is multiplied */
     PAIR_MIX = INT32_C(-0x61C8864F),
 };
@@ -453,25 +454,79 @@ static uint64_t find_changes(const uint32_t *row, const uint32_t *above, uint32_
     return find_changes_plain(row, above, (count < LOOK_AT_ONCE) ? count : LOOK_AT_ONCE);
 }
 
-/* Counts in a row the places where pixels change that are looked at, and those that have come before. */
-static void count_echoes(const uint32_t *row, const uint32_t *above, uint32_t width, uint32_t *seen, uint32_t *looks,
-                         uint32_t *echoes) {
+/* The places where pixels change that are looked at, in some rows: a hash of the pixels that begin at each. */
+typedef struct look_band {
+    uint64_t *hashes;
+    size_t capacity;
+    size_t count;
+} look_band;
+
+typedef struct looker {
+    const tit_view *view;
+    look_band *bands;
+    _Atomic bool failed;
+} looker;
+
+static bool look_at_row(look_band *b, const uint32_t *row, const uint32_t *above, uint32_t width) {
     const uint32_t end = (width >= ECHO_WIDTH) ? width - ECHO_WIDTH + 1U : 0U;
     for (uint32_t from = 1; from < end; from += LOOK_AT_ONCE) {
-        for (uint64_t left = find_changes(row + from, above + from, end - from); left != 0U; left &= left - 1U) {
+        uint64_t left = find_changes(row + from, above + from, end - from);
+        if (left == 0U) {
+            continue;
+        }
+        uint64_t *grown = tit_grow(b->hashes, &b->capacity, b->count + LOOK_AT_ONCE, sizeof *grown);
+        if (grown == NULL) {
+            return false;
+        }
+        b->hashes = grown;
+        for (; left != 0U; left &= left - 1U) {
             const uint32_t *at = row + from + (uint32_t)__builtin_ctzll(left);
             uint64_t hash = mix_pair(*at, *(at - 1));
             for (uint32_t i = 1; i < ECHO_WIDTH; ++i) {
                 hash = (hash ^ at[i]) * UINT64_C(0x9E3779B97F4A7C15);
                 hash ^= hash >> 32U;
             }
+            b->hashes[b->count++] = hash;
+        }
+    }
+    return true;
+}
+
+static void look_at_band(void *context, uint32_t worker, uint32_t index) {
+    looker *l = context;
+    const tit_view *v = l->view;
+    const uint32_t first = index * LOOK_ROWS;
+    const uint32_t end = (v->height - first < LOOK_ROWS) ? v->height : first + LOOK_ROWS;
+    (void)worker;
+    uint32_t *rows = tit_new(2U * (size_t)v->width * sizeof *rows);
+    bool ok = rows != NULL;
+    for (uint32_t y = (first > 0U) ? first - 1U : 0U; ok && y < end; ++y) {
+        uint32_t *row = rows + (size_t)(y % 2U) * v->width;
+        tit_load_pixels(v, 0U, y, v->width, row);
+        ok = y < first || y == 0U ||
+             look_at_row(&l->bands[index], row, rows + (size_t)(1U - y % 2U) * v->width, v->width);
+    }
+    if (!ok) {
+        atomic_store(&l->failed, true);
+    }
+    tit_drop(rows);
+}
+
+/* Whether few of the places that bands have found have come before. */
+static bool is_without_echoes(const look_band *bands, uint32_t count, uint32_t *seen) {
+    uint32_t looks = 0;
+    uint32_t echoes = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        for (size_t k = 0; k < bands[i].count; ++k) {
+            const uint64_t hash = bands[i].hashes[k];
             uint32_t *slot = &seen[hash >> (64U - ECHO_SLOT_BITS)];
             const uint32_t mark = (uint32_t)hash | 1U;
-            *echoes += (*slot == mark) ? 1U : 0U;
-            *looks += 1U;
+            echoes += (*slot == mark) ? 1U : 0U;
+            looks += 1U;
             *slot = mark;
         }
     }
+    return echoes * ECHO_LEAST < looks;
 }
 
 /* Whether so much of a picture is clear as it is around an icon, but not around a window and its shadow. */
@@ -489,26 +544,25 @@ static bool is_mostly_around(const tit_view *view) {
     return clear > pixels / SHARE;
 }
 
-bool tit_is_icon(const tit_view *view, bool *is_icon) {
+bool tit_is_icon(tit_pool *pool, const tit_view *view, bool *is_icon) {
     *is_icon = (uint64_t)view->width * view->height <= LARGEST_ICON && is_mostly_around(view);
     if (!*is_icon) {
         return true;
     }
+    const uint32_t count = (view->height + LOOK_ROWS - 1U) / LOOK_ROWS;
+    looker l = {.view = view, .bands = tit_new_zeroed(count, sizeof *l.bands)};
     uint32_t *seen = tit_new_zeroed((size_t)1U << ECHO_SLOT_BITS, sizeof *seen);
-    uint32_t *rows = tit_new(2U * (size_t)view->width * sizeof *rows);
-    uint32_t looks = 0;
-    uint32_t echoes = 0;
-    const bool ok = seen != NULL && rows != NULL;
-    for (uint32_t y = 0; ok && y < view->height; ++y) {
-        uint32_t *row = rows + (size_t)(y % 2U) * view->width;
-        tit_load_pixels(view, 0U, y, view->width, row);
-        if (y > 0U) {
-            count_echoes(row, rows + (size_t)(1U - y % 2U) * view->width, view->width, seen, &looks, &echoes);
-        }
+    bool ok = seen != NULL && l.bands != NULL;
+    if (ok) {
+        tit_pool_run(pool, count, look_at_band, &l);
+        ok = !atomic_load(&l.failed);
     }
-    *is_icon = echoes * ECHO_LEAST < looks;
+    *is_icon = ok && is_without_echoes(l.bands, count, seen);
+    for (uint32_t i = 0; l.bands != NULL && i < count; ++i) {
+        tit_drop(l.bands[i].hashes);
+    }
+    tit_drop(l.bands);
     tit_drop(seen);
-    tit_drop(rows);
     return ok;
 }
 

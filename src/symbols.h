@@ -12,7 +12,7 @@
 enum {
     TIT_MAX_CONTEXTS = 256,
     TIT_MOST_SHARING = 1024, /* contexts that are shared out among as many codes as there can be contexts */
-    TIT_FIRST_LENGTH = 96, /* the token of the shortest copy, above those of all numbers in streams with copies */
+    TIT_FIRST_LENGTH = 96, /* the token of the shortest copy here, above those of all numbers in streams with copies */
     TIT_TOKENS = 176, /* which leaves room for a copy of all pixels of the largest group */
     TIT_MIN_COPY = 3,
     TIT_STREAMS_AT_ONCE = 4,
