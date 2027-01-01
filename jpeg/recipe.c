@@ -212,6 +212,31 @@ static bool write_bytes(const tij_jpeg *j, tit_bits *out) {
     return ok;
 }
 
+static bool fits(const tit_u32 *field, uint32_t value) {
+    for (uint32_t i = 0; i < 4U; ++i) {
+        if (value >= field->offset[i] && (uint64_t)value - field->offset[i] < UINT64_C(1) << field->bits[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool tij_recipe_fits(const tij_jpeg *j) {
+    bool ok = fits(&tables_field, j->huffman_count) && fits(&tail_field, (uint32_t)j->tail.size) &&
+              (j->padding == NULL || j->padding_count <= TIJ_MOST_PADDING);
+    for (uint32_t i = 0; ok && i < j->huffman_count; ++i) {
+        uint32_t last = 0; /* of the longest codes, to which the sentinel is added */
+        for (uint32_t n = 1; n <= TIJ_CODE_LENGTHS; ++n) {
+            last = (j->huffman[i].counts[n] != 0U) ? j->huffman[i].counts[n] : last;
+        }
+        ok = fits(&lengths_field, last + 1U);
+    }
+    for (uint32_t i = 0; ok && i < j->scan_count; ++i) {
+        ok = fits(&notes_field, j->scans[i].break_count) && fits(&notes_field, j->scans[i].idle_count);
+    }
+    return ok;
+}
+
 bool tij_recipe_write(const tij_jpeg *j, tit_bits *out) {
     return write_segments(j, out) && write_components(j, out) && write_huffman(j, out) && write_scans(j, out) &&
            write_rest(j, out) && write_bytes(j, out);

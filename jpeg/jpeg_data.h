@@ -15,6 +15,7 @@ enum {
     TIJ_HUFFMAN_SLOTS = 4, /* for tables of each of two classes */
     TIJ_MOST_MARKERS = 16384,
     TIJ_MOST_SCANS = 1024,
+    TIJ_MOST_PADDING = (1 << 24) - 1, /* bits, if one of them is not set */
     TIJ_MOST_VALUE = 2047, /* of a coefficient */
     TIJ_MOST_QUANT = 32767,
 };
@@ -137,7 +138,7 @@ typedef struct tij_jpeg {
     tij_bytes tail; /* behind the end */
     uint32_t interval; /* MCUs between restarts, or 0 */
     uint8_t *padding; /* bits that fill up bytes, one in each; null when all are set, as they should be */
-    uint32_t padding_count;
+    uint32_t padding_count; /* or one more than the most, when there are more that are all set */
     uint32_t padding_room;
 } tij_jpeg;
 

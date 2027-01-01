@@ -23,6 +23,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 - Pictures of up to 16,384 pixels, and up to 1,024 a side, are written with one thread, however many are asked for, and touch less memory. A program that writes one icon and ends takes a third less time with four threads, and as long as before with one.
 - A photograph with a narrow margin is written in one piece. Its file is about 3% smaller and takes a seventh less work to write.
 - Files of other writers that hold trees learned from the picture open faster. On processors with AVX2, a frame of several groups that share one tree without the weighted predictor takes about a sixth of the time, and files by libjxl at effort 7 take an eighth to a half less. Maps and photographs by jixel take about two thirds of the time.
+- `libtitellus-jpeg` says that a JPEG file is not supported when it has more Huffman tables than a JPEG XL file can name. It ended the program. Large files with a restart behind every few blocks are no longer refused.
 - `libtitellus-jpeg` refuses files whose recipe writes the same part of a picture more than once. A few KiB could ask for gigabytes of JPEG.
 - `libtitellus-jpeg` limits the work that a file can ask for by its size and by that of its picture. A few KiB could keep it busy for minutes.
 

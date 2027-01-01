@@ -3,12 +3,12 @@
 #include <string.h>
 
 #include "jpeg_scan.h"
+#include "recipe.h"
 
 enum {
     MOST_LOW_BIT = 10,
     MOST_BETWEEN = 65535, /* bytes in one place between markers */
     MOST_TAIL = 65793 + (1 << 22) - 1,
-    MOST_PADDING = (1 << 24) - 1,
     NO_QUANT = 0xFF,
 };
 
@@ -346,7 +346,7 @@ static titellus_status finish(parser *p) {
     if (!p->has_frame || j->scan_count == 0U) {
         return TITELLUS_DAMAGED;
     }
-    if (j->tail.size > MOST_TAIL || j->padding_count > MOST_PADDING) {
+    if (j->tail.size > MOST_TAIL || !tij_recipe_fits(j)) {
         return TITELLUS_UNSUPPORTED;
     }
     return match_quants(p);

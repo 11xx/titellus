@@ -9,6 +9,9 @@
  * size, its sampling factors, and the colour profile, Exif and XMP that have places of their own.
  */
 
+/* Whether the box has room for everything that the file has more of than most. Only what fits may be written. */
+bool tij_recipe_fits(const tij_jpeg *jpeg);
+
 /* Appends the content of the box. False when memory runs out. */
 bool tij_recipe_write(const tij_jpeg *jpeg, tit_bits *out);
 
