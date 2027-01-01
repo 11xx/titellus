@@ -2,6 +2,7 @@
 #define TIT_READ_NUMBER_H
 
 #include "read_tree.h"
+#include "watched.h"
 
 /*
  * Single numbers from codes that tit_quick_pack has packed, and the sums that make samples of them, for loops in which
@@ -11,7 +12,12 @@ enum {
     TIT_NUMBER_COPY = 1 << 15, /* in the frequency of a symbol: it starts a copy */
 };
 
+/* Under sanitizers, loops with everything inside them would take long to compile. */
+#if TIT_WATCHED
+#define TIT_NUMBER_INLINE static inline
+#else
 #define TIT_NUMBER_INLINE static inline __attribute__((always_inline))
+#endif
 
 /* Differences may leave the range of their type in broken files, and then wrap around. */
 TIT_NUMBER_INLINE int32_t tit_wrap_add(int32_t a, int32_t b) {
