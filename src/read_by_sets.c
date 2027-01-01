@@ -101,7 +101,7 @@ typedef struct row_cursor {
 
 /* Which loop to take. */
 typedef struct row_kind {
-    bool is_simple; /* only the first six predictors */
+    bool is_simple; /* only the first six predictors, and perhaps the weighted one */
     bool copies;
     bool is_weighted;
 } row_kind;
