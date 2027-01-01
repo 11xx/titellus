@@ -5,7 +5,9 @@
 #include "photo_stream_lanes.h"
 #include "pool.h"
 
-/* For each cell of each channel: the code as a packed number has it, and in the upper half all ones for the gradient. */
+/*
+ * For each cell of each channel: the code as a packed number has it, and in the upper half all ones for the gradient.
+ */
 typedef uint32_t tit_light_places[TIT_PHOTO_CELLS];
 
 typedef struct tit_light_photo {

@@ -162,7 +162,9 @@ static int64_t area_of(const link *head) {
     return (int64_t)head->box_width * (head->box_bottom - head->box_top);
 }
 
-/* Joins the rows of a pair's pieces, unless they are joined so already. False when they cannot be or it does not pay. */
+/*
+ * Joins the rows of a pair's pieces, unless they are joined so already. False when they cannot be or it does not pay.
+ */
 static bool join_rows(joiner *w, const pair *p, int64_t gain) {
     const tit_cut *left = &w->to->cuts[p->left];
     const tit_cut *right = &w->to->cuts[p->right];

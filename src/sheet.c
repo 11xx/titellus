@@ -30,6 +30,7 @@ enum {
     DENSE_SHEET = 6,
     LOW_SHEET = 256, /* rows of letters that are in groups as wide as the sheet */
     LINE_ROWS = 16, /* of a sheet, for each of which one more may be there so that letters do not lie across lines */
+    LEARNED_SHARE = 8, /* pixels of the picture for each one on a sheet that a tree is learned for */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
 
@@ -492,17 +493,22 @@ static bool list_patches(const tit_matches *m, const sheet *sheets, tit_patch *l
     return true;
 }
 
-/* Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. */
-static bool code_photos(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim) {
+/*
+ * Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. Learning
+ * takes longer than all else, so it is for sheets that are a small part of their picture.
+ */
+static bool code_photos(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim, uint64_t area) {
     bool fits = false;
-    if (!tit_learned_groups_code(photo, pool, pixels, group_dim, &fits)) {
+    const bool is_small = (uint64_t)pixels->width * pixels->height * LEARNED_SHARE <= area;
+    if (is_small && !tit_learned_groups_code(photo, pool, pixels, group_dim, &fits)) {
         return false;
     }
     return fits || tit_photo_code(photo, pool, pixels, group_dim);
 }
 
 static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, const uint32_t *cells,
-                       const tit_deep *deep) {
+                       const tit_view *view) {
+    const tit_deep *deep = view->deep;
     if (deep != NULL) {
         return tit_add_deep_photo(file, pool, &(tit_deep_photo){.frame = *frame, .deep = deep, .cells = cells});
     }
@@ -522,7 +528,7 @@ static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, c
     tit_photo photo = {0};
     tit_frame whole = *frame;
     whole.group_dim = tit_photo_group_dim(&pixels);
-    bool ok = code_photos(&photo, pool, &pixels, whole.group_dim);
+    bool ok = code_photos(&photo, pool, &pixels, whole.group_dim, (uint64_t)view->width * view->height);
     tit_drop(rows);
     if (ok) {
         whole.shared = photo.shared;
@@ -595,7 +601,7 @@ static bool is_part_of_picture(const sheet_work *w, const sheet *s, tit_view *pa
     return true;
 }
 
-/* Writes a sheet of drawings. What is part of the picture is read there, and all else from cells, which the caller drops. */
+/* Writes a sheet of drawings. What is part of the picture is read there, all else from cells. The caller drops them. */
 static bool put_drawings(sheet_work *w, const sheet *s, const tit_frame *frame, uint32_t **cells, bool *fits) {
     tit_view part;
     const bool is_part = is_part_of_picture(w, s, &part);
@@ -635,7 +641,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
     bool ok = kind != TIT_MAPS || put_drawings(w, s, &frame, &cells, &fits);
     if (ok && !fits) {
         cells = (cells == NULL) ? place_cells(s, w->pool) : cells;
-        ok = cells != NULL && add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view->deep);
+        ok = cells != NULL && add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view);
     }
     tit_drop(cells);
     return ok;
@@ -813,9 +819,12 @@ static void add_step(step_list *list, step next) {
     list->of[list->count++] = next;
 }
 
-/* Adds a step that waits for several others, if none of them is missing any more. */
-static void add_last(step_list *list, _Atomic uint32_t *missing, step next) {
-    if (atomic_fetch_sub(missing, 1U) == 1U) {
+/*
+ * Adds a step that waits for several others, if the one that has just been taken was the last. One that failed is
+ * missing for good, as what waits for it would use what it has not made.
+ */
+static void add_last(step_list *list, bool ok, _Atomic uint32_t *missing, step next) {
+    if (ok && atomic_fetch_sub(missing, 1U) == 1U) {
         add_step(list, next);
     }
 }
@@ -835,21 +844,21 @@ static bool take_step(sheet_work *w, step now, step_list *next) {
         break;
     case STEP_WORDS:
         ok = w->matcher == NULL || tit_place_words(w->matcher, w->pool);
-        add_last(next, &w->to_join, STEP_JOIN);
+        add_last(next, ok, &w->to_join, STEP_JOIN);
         break;
     case STEP_CLASSES:
         ok = w->palette.values != NULL || class_letters(w);
         add_step(next, STEP_PALETTE);
-        add_last(next, &w->to_join, STEP_JOIN);
+        add_last(next, ok, &w->to_join, STEP_JOIN);
         break;
     case STEP_PALETTE:
         ok = w->palette.values != NULL || lay_out_palette(w);
-        add_last(next, &w->to_letters, STEP_LETTERS);
+        add_last(next, ok, &w->to_letters, STEP_LETTERS);
         break;
     case STEP_JOIN:
         ok = tit_join_letters(&w->joined, w->matches) && arrange_letters(&w->sheets[TIT_LETTERS]);
-        add_last(next, &w->to_letters, STEP_LETTERS);
-        add_last(next, &w->to_finish, STEP_FINISH);
+        add_last(next, ok, &w->to_letters, STEP_LETTERS);
+        add_last(next, ok, &w->to_finish, STEP_FINISH);
         break;
     case STEP_ARRANGE:
         ok = arrange(&w->sheets[TIT_PHOTOS]);
@@ -857,7 +866,7 @@ static bool take_step(sheet_work *w, step now, step_list *next) {
         if (!w->may_recut) {
             add_step(next, STEP_PHOTOS);
         }
-        add_last(next, &w->to_finish, STEP_FINISH);
+        add_last(next, ok, &w->to_finish, STEP_FINISH);
         break;
     case STEP_FINISH:
         if (w->may_recut) {

@@ -12,11 +12,13 @@
 #include <pthread.h>
 #if defined(__linux__)
 #include <sys/mman.h>
+#include <sys/sysinfo.h>
 #endif
 
 #include "watched.h"
 
 enum {
+    FREE_SHARE = 8, /* one part in so many of all memory */
     UNIT = 64, /* what blocks are aligned to, and their smallest size */
     STEPS = 4, /* sizes of blocks between one power of two and the next */
     CLASSES = 160,
@@ -76,10 +78,21 @@ struct tit_heap {
 
 static _Thread_local tit_heap_worker *own_heap;
 
+#if defined(MADV_HUGEPAGE)
+/*
+ * Whether much of the computer's memory is free. Where files that were read fill it, which is usual after some days,
+ * Linux clears it and moves it about before it gives a large page, and that takes longer than large pages save.
+ */
+static bool has_free_memory(void) {
+    struct sysinfo all;
+    return sysinfo(&all) == 0 && all.freeram >= all.totalram / FREE_SHARE;
+}
+#endif
+
 void tit_ask_large_pages(void *memory, size_t size) {
 #if defined(MADV_HUGEPAGE)
     const size_t before = (PAGE - (uintptr_t)memory % PAGE) % PAGE;
-    if (size > before && size - before >= PAGE) {
+    if (size > before && size - before >= PAGE && has_free_memory()) {
         (void)madvise((uint8_t *)memory + before, (size - before) & ~((size_t)PAGE - 1U), MADV_HUGEPAGE);
     }
 #else

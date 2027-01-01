@@ -95,7 +95,7 @@ static inline void turn(uint8x16_t v[AT_ONCE]) {
     }
 }
 
-void tit_learned_fill_records(tit_learned_samples *s) {
+void tit_learned_fill_records(tit_learned_samples *s, uint32_t asked) {
     static const uint16_t counting[AT_ONCE / 2] = {0, 1, 2, 3, 4, 5, 6, 7};
     cut_tree trees[TIT_LEARNED_PROPERTIES];
     for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
@@ -104,12 +104,13 @@ void tit_learned_fill_records(tit_learned_samples *s) {
     for (uint32_t first = 0; first < s->count; first += AT_ONCE) {
         uint8x16_t columns[HALVES * AT_ONCE];
         memset(columns, 0, sizeof columns);
+        const int16_t *values = s->values + first;
         for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
             if ((s->properties >> p & 1U) != 0U) {
-                const int16_t *values = s->values + (size_t)p * s->stride + first;
                 columns[p] = vuzp1q_u8(find_steps(&trees[p], vld1q_s16(values)),
                                        find_steps(&trees[p], vld1q_s16(values + AT_ONCE / 2)));
             }
+            values += ((asked >> p & 1U) != 0U) ? s->stride : 0U;
         }
         for (uint32_t p = 0; p < TIT_LEARNED_PREDICTORS; ++p) {
             columns[CLASSES_AT + p] = find_classes(s->numbers + (size_t)p * s->stride + first);

@@ -56,15 +56,16 @@ static inline uint32_t tit_pool_sum_of(uint32_t sums, uint32_t tasks, uint32_t w
 }
 
 /*
- * Returns when task has been called once for each index below count, which is at most 1 << 31, in no fixed order. A task can call it too: threads
- * without work help wherever pieces are left, and those that wait for the end of a run with what its pieces have begun.
+ * Returns when task has been called once for each index below count, which is at most 1 << 31, in no fixed order. A
+ * task can call it too: threads without work help wherever pieces are left, and those that wait for the end of a run
+ * with what its pieces have begun.
  */
 void tit_pool_run(tit_pool *pool, uint32_t count, tit_task task, void *context);
 
 /*
  * The same for the last run of a pool: helpers that find nothing left to do end while the others go on, so that closing
- * the pool need not wait for them. Whatever is run afterwards may find no helper left. The other function tells that this
- * has been called, and is false for a pool without helpers.
+ * the pool need not wait for them. Whatever is run afterwards may find no helper left. The other function tells that
+ * this has been called, and is false for a pool without helpers.
  */
 bool tit_pool_is_over(const tit_pool *pool);
 void tit_pool_run_last(tit_pool *pool, uint32_t count, tit_task task, void *context);

@@ -280,6 +280,24 @@ static void plan_half(void *context, uint32_t worker, uint32_t index) {
     plan_twig(w->g, half);
 }
 
+/* As the tree is written, where unlike neighbours lead to the same branch twice. */
+static uint32_t count_written(const twig *t) {
+    if (t->halves == NULL) {
+        return 1U;
+    }
+    const uint32_t uses = (t->split.question < KIND_BITS) ? 2U : 1U;
+    return uses * count_written(&t->halves[0]) + count_written(&t->halves[1]);
+}
+
+static void drop_halves(twig *t) {
+    if (t->halves != NULL) {
+        drop_halves(&t->halves[0]);
+        drop_halves(&t->halves[1]);
+        tit_drop(t->halves);
+        t->halves = NULL;
+    }
+}
+
 /* What the planned branches are written to. */
 typedef struct planter {
     tit_tree *tree;
@@ -366,7 +384,7 @@ static void join_sums(void *context, uint32_t worker, uint32_t index) {
 }
 
 bool tit_grow_drawing_tree(tit_tree *tree, tit_drawing_leaves *leaves, uint16_t *root, tit_pool *pool,
-                           tit_box_sums *sums, uint32_t sum_count, uint32_t context) {
+                           tit_box_sums *sums, uint32_t sum_count, uint32_t context, uint32_t most) {
     grower g = {.pool = pool, .sums = sums, .sum_count = sum_count};
     tit_pool_run(pool, TIT_BOXES / BOXES_AT_ONCE, join_sums, &g);
     const uint32_t used = atomic_load(&g.used);
@@ -376,6 +394,11 @@ bool tit_grow_drawing_tree(tit_tree *tree, tit_drawing_leaves *leaves, uint16_t 
         .room = TIT_DRAWING_LEAVES,
     };
     plan_twig(&g, &all);
+    if (!atomic_load(&g.failed) && count_written(&all) > most) {
+        drop_halves(&all);
+        all.room = most / TIT_DRAWING_REPEATS;
+        plan_twig(&g, &all);
+    }
     if (atomic_load(&g.failed)) {
         return false;
     }

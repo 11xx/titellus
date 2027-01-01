@@ -1,5 +1,6 @@
 #include "regions.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -230,9 +231,9 @@ static void clear_ground(tit_maps *maps, const tit_region *r) {
 }
 
 bool tit_add_region(tit_regions *found, tit_maps *maps, tit_region box) {
-    const uint32_t before = found->count;
+    const tit_region own = box;
     merge(found, &box);
-    if (found->count < before) {
+    if (box.x != own.x || box.y != own.y || box.width != own.width || box.height != own.height) {
         box.map_cost = 0.0F;
     }
     tit_region *grown = tit_grow(found->items, &found->capacity, found->count + 1U, sizeof *grown);
@@ -326,12 +327,17 @@ static bool sample_row(sample *s, const tit_view *view, const tit_region *r, uin
     return true;
 }
 
+/* How many pixels of the region there are for each one of the sample. */
+static float share_of(const sample *s, const tit_region *r) {
+    return (float)r->width * (float)r->height / (float)s->pixels;
+}
+
 /*
- * What the pixels take as places in a palette, as a share of what they take as changes. All of the region has more
- * colours than the sample, but far fewer than their share.
+ * The bits that the uneven pixels of a sample take as places in a palette. All of the region has more colours than the
+ * sample, but far fewer than their share.
  */
-static float map_cost(const sample *s, const tit_region *r) {
-    const float larger = (float)r->width * (float)r->height / (float)s->pixels;
+static float price_places(const sample *s, const tit_region *r) {
+    const float larger = share_of(s, r);
     const float growth = exp2f(0.4F * tit_log2((uint32_t)larger + 1U));
     const float colours = (float)s->colours.count * growth;
     float places = (float)PLACE_BITS * colours / larger;
@@ -340,17 +346,21 @@ static float map_cost(const sample *s, const tit_region *r) {
         const uint32_t uses = s->colours.uses[i];
         places += (float)uses * (1.5F + 0.5F * (log_total - tit_log2(uses)));
     }
+    return places;
+}
+
+/* What they take as places, as a share of what they take as changes. */
+static float map_cost(const sample *s, float places) {
     /* Both are taken from single pixels, while drawings repeat themselves and the grey of a photograph is smooth. */
     const float margin = s->has_hue ? ((s->uneven > DENSE * s->colours.count) ? 1.45F : 1.05F) : 0.85F;
     return places * 16.0F / ((float)(s->changes + 1U) * margin);
 }
 
-bool tit_sort_region(tit_region *r, const tit_view *view) {
-    sample s = {0};
-    r->is_map = false;
+/* Looks at some rows of a region. is_photo becomes true where it may and the first of them have too many colours. */
+static bool sample_region(sample *s, const tit_region *r, const tit_view *view, bool *is_photo) {
     const size_t room = (size_t)r->width + TIT_CELLS_LOADED;
     uint32_t *memory = tit_new(4U * room * sizeof *memory);
-    bool ok = tit_colours_open(&s.colours) && memory != NULL;
+    bool ok = tit_colours_open(&s->colours) && memory != NULL;
     sampled_rows rows = {.pixels = {NULL}, .cells = {NULL}};
     for (uint32_t i = 0; ok && i < 2U; ++i) {
         rows.pixels[i] = memory + i * room;
@@ -359,18 +369,44 @@ bool tit_sort_region(tit_region *r, const tit_view *view) {
     const uint32_t count = SAMPLE_PIXELS / r->width + 1U;
     const uint32_t step = r->height / count + 1U;
     for (uint32_t y = step / 2U + 1U; ok && y < r->height; y += step) {
-        ok = sample_row(&s, view, r, r->y + y, &rows);
-        if (s.uneven > TRIAL_PIXELS && s.colours.count * 2U > s.uneven) {
-            tit_colours_close(&s.colours);
-            tit_drop(memory);
-            r->map_cost = (float)COSTLY;
-            return ok;
+        ok = sample_row(s, view, r, r->y + y, &rows);
+        if (is_photo != NULL && s->uneven > TRIAL_PIXELS && s->colours.count * 2U > s->uneven) {
+            *is_photo = true;
+            break;
         }
     }
-    r->map_cost = (s.pixels > 0U) ? map_cost(&s, r) : (float)COSTLY;
-    r->is_map = r->map_cost < 1.0F;
-    tit_colours_close(&s.colours);
     tit_drop(memory);
+    return ok;
+}
+
+static void set_cost(tit_region *r, float cost) {
+    r->map_cost = cost;
+    r->is_map = cost < 1.0F;
+}
+
+bool tit_sort_region(tit_region *r, const tit_view *view) {
+    sample s = {0};
+    bool is_photo = false;
+    const bool ok = sample_region(&s, r, view, &is_photo);
+    set_cost(r, (ok && !is_photo && s.pixels > 0U) ? map_cost(&s, price_places(&s, r)) : (float)COSTLY);
+    tit_colours_close(&s.colours);
+    return ok;
+}
+
+bool tit_estimate_region(tit_region *r, const tit_view *view, tit_estimate *e) {
+    sample s = {0};
+    *e = (tit_estimate){.bytes = FLT_MAX};
+    const bool ok = sample_region(&s, r, view, NULL);
+    set_cost(r, (float)COSTLY);
+    if (ok && s.pixels > 0U) {
+        const float places = price_places(&s, r);
+        const float changes = (float)s.changes / 16.0F;
+        set_cost(r, map_cost(&s, places));
+        e->bytes = ((places < changes) ? places : changes) * share_of(&s, r) / 8.0F;
+        e->uneven = (float)s.uneven / (float)s.pixels;
+        e->repeats = s.has_hue ? (float)s.uneven / (float)(s.colours.count + 1U) : 0.0F;
+    }
+    tit_colours_close(&s.colours);
     return ok;
 }
 
@@ -407,8 +443,8 @@ static inline uint32_t mix_pair(uint32_t here, uint32_t left) {
 }
 
 /*
- * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are, so
- * that all that are alike are.
+ * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are,
+ * so that all that are alike are.
  */
 static uint64_t find_changes_plain(const uint32_t *row, const uint32_t *above, uint32_t count) {
     uint64_t found = 0;

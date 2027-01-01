@@ -369,7 +369,7 @@ static void check_records(uint32_t count) {
         CHECK(tit_learned_open(&s[i], count, count, (1U << TIT_LEARNED_PROPERTIES) - 5U, i == 0U));
     }
     int16_t value = 0;
-    for (size_t i = 0; i < (size_t)s->stride * TIT_LEARNED_PROPERTIES; ++i) {
+    for (size_t i = 0; i < (size_t)s->stride * (TIT_LEARNED_PROPERTIES - 1U); ++i) {
         value = draw_value(value);
         s[0].values[i] = s[1].values[i] = value;
     }

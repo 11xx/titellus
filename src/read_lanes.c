@@ -432,8 +432,9 @@ typedef struct row_kind {
 } row_kind;
 
 /*
- * A row of 16 bits for each lane. The numbers of a half are the lower four in both parts of a vector, or the higher four:
- * they are spread to 32 bits, and packed again, without a way across the vector. Eight lanes make up the first half.
+ * A row of 16 bits for each lane. The numbers of a half are the lower four in both parts of a vector, or the higher
+ * four: they are spread to 32 bits, and packed again, without a way across the vector. Eight lanes make up the first
+ * half.
  */
 TIT_LANE_INLINE __m256i load_row(const void *from, uint32_t lanes) {
     if (lanes == LANES) {
@@ -460,8 +461,8 @@ TIT_LANE_INLINE void store_words(void *to, __m256i v) {
 }
 
 /*
- * What there is for each guess: with sixteen lanes, a vector for each of them, and with eight, one for two of them, where
- * the second one has the half that would be empty.
+ * What there is for each guess: with sixteen lanes, a vector for each of them, and with eight, one for two of them,
+ * where the second one has the half that would be empty.
  */
 TIT_LANE_INLINE uint32_t count_packs(uint32_t lanes) {
     return GUESSES * lanes / TIT_MOST_LANES;

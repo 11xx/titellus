@@ -37,7 +37,17 @@ bool tit_add_region(tit_regions *found, tit_maps *maps, tit_region box);
 /* Finds out from a sample of its pixels whether a region is a map. False when memory runs out. */
 bool tit_sort_region(tit_region *r, const tit_view *view);
 
-/* The same for all that are not sorted yet, or have grown since. */
+/* What a region takes in one piece, as a sample of its rows tells. */
+typedef struct tit_estimate {
+    float bytes; /* about */
+    float uneven; /* the share of its pixels that are unlike the one to the left or the one above */
+    float repeats; /* uneven pixels for each of their colours, or 0 for greys, which are few in photographs too */
+} tit_estimate;
+
+/* Sorts a region by a sample that is not cut short, and estimates it. False when memory runs out. */
+bool tit_estimate_region(tit_region *r, const tit_view *view, tit_estimate *estimate);
+
+/* The same as tit_sort_region for all that are not sorted yet, or have grown since. */
 bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view);
 
 /*

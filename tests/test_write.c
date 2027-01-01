@@ -181,8 +181,8 @@ static void check_table(void) {
 }
 
 /*
- * Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own. And
- * a table of heat in small tiles, which takes several times as much as a page.
+ * Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own.
+ * And a table of heat in small tiles, which takes several times as much as a page.
  */
 static void check_patterns(void) {
     enum { SIDE = 512, APART = 16, ACROSS = 32, DOWN = 32, ODD = 17, DOTS = 0, RAMP, ROWS, TILES, KINDS };
@@ -248,6 +248,38 @@ static void check_two_ways(void) {
     const size_t tried = write_heat(SIDE, SIDE);
     const size_t untried = write_heat(SIDE + 1U, SIDE);
     CHECK(tried * 10U < untried * 9U);
+}
+
+/* What a picture without ground shows. */
+typedef enum filling {
+    WAVES, /* smooth and of few colours, like a button */
+    HILLS, /* smooth and of many, like a photograph */
+} filling;
+
+/* Opaque pictures that are uneven nearly everywhere are written in one piece, and in the way that suits them. */
+static void check_one_piece(filling kind, size_t enough) {
+    enum { WIDTH = 400, HEIGHT = 150 };
+    uint8_t *rgb = malloc((size_t)WIDTH * HEIGHT * 3U);
+    CHECK(rgb != NULL);
+    for (uint32_t i = 0; i < WIDTH * HEIGHT; ++i) {
+        const uint32_t x = i % WIDTH;
+        const uint32_t y = i / WIDTH;
+        const uint32_t wave = (x * x / 97U + 3U * y) % 64U;
+        const uint32_t hill = (x * x / 400U + y * y / 90U + x * y / 211U) % 160U;
+        const uint32_t grain = (i * 2654435761U >> 20U) % 7U;
+        const uint8_t waves[3] = {(uint8_t)(190U + wave), (uint8_t)(120U + 2U * wave), (uint8_t)(40U + wave / 2U)};
+        const uint8_t hills[3] = {(uint8_t)(hill + grain), (uint8_t)(hill / 2U + y + grain), (uint8_t)(x / 2U + grain)};
+        memcpy(rgb + (size_t)i * 3U, (kind == WAVES) ? waves : hills, 3U);
+    }
+    const titellus_picture picture = {
+        .pixels = rgb, .stride = (size_t)WIDTH * 3U, .width = WIDTH, .height = HEIGHT, .layout = TITELLUS_RGB};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&picture, NULL, &file, &size) == TITELLUS_OK);
+    CHECK(count_frames(file, size) == 1U && size < enough);
+    check_file(&picture, file, size, 4U);
+    titellus_free(file);
+    free(rgb);
 }
 
 /*
@@ -477,6 +509,8 @@ int main(void) {
     check_table();
     check_patterns();
     check_two_ways();
+    check_one_piece(WAVES, 6500U);
+    check_one_piece(HILLS, 43000U);
     check_tangle();
     check_many_colours(33000U);
     check_many_colours(66000U);

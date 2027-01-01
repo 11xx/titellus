@@ -35,9 +35,20 @@ enum {
     ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
     ICON_BYTES = 29, /* for 32 pixels that are not ground: letters take fewer */
     PAGE_BYTES = 2048, /* that a page may take besides */
-    TWO_WAY_PIXELS = 1 << 20, /* up to which there is time to write an opaque page in one piece too */
+    TWO_WAY_PIXELS = 1 << 20, /* up to which an opaque page may be written in one piece too */
     PIXELS_OF_A_BYTE = 48, /* from which on a page is written so well that nothing takes less */
 };
+
+/*
+ * How many pixels of a picture have to be unlike their neighbours for it to take no less as a page, whatever they are
+ * and where they are clearly a photograph.
+ */
+static const float MOSTLY_UNEVEN = 0.35F;
+static const float UNEVEN_PHOTO = 0.25F;
+/* The cost of a region from which on drawings hardly ever take less than photographs. */
+static const float SURELY_PHOTO = 1.65F;
+/* What one piece has to take by its estimate, as a share of a page, to be tried. */
+static const float WHOLE_SHARE = 0.82F;
 
 /* Everything about a picture that the parts of the writer hand to each other. */
 typedef struct writer {
@@ -46,6 +57,8 @@ typedef struct writer {
     tit_page page;
     tit_matches matches;
     tit_bits front; /* the header of the file */
+    tit_region all; /* the whole picture, sorted where it is estimated, */
+    tit_estimate whole; /* and what it takes in one piece, if it is opaque and not large */
     _Atomic bool failed;
 } writer;
 
@@ -145,23 +158,34 @@ static bool is_like_icon(const writer *w, uint64_t size) {
 static bool may_be_whole(const writer *w, bool has_alpha, uint64_t sheets, uint64_t size) {
     const uint64_t area = (uint64_t)w->view.width * w->view.height;
     if (!has_alpha) {
-        return area <= TWO_WAY_PIXELS && size > area / PIXELS_OF_A_BYTE;
+        return area <= TWO_WAY_PIXELS && size > area / PIXELS_OF_A_BYTE && w->whole.bytes < WHOLE_SHARE * (float)size;
     }
     const bool is_table = w->page.is_ruled && sheets < size / 2U; /* its rules cost more than alpha */
     return !is_table && is_like_icon(w, size);
 }
 
-/* Puts the picture in one piece where that takes less than the file. A look at some rows says what suits it. */
-static bool try_whole(writer *w, tit_file *file, bool has_alpha) {
+/* Puts an opaque picture that has been estimated in one piece. */
+static bool put_estimated(writer *w, tit_file *file) {
+    const float surely_map = 0.5F;
     const float surely_drawing = 1.05F; /* the cost of a region up to which photographs never take less, */
-    const float surely_photo = 1.65F; /* and from which on drawings hardly ever do */
-    tit_region all = {.width = w->view.width, .height = w->view.height};
-    tit_file whole = {0};
-    if (!has_alpha && !tit_sort_region(&all, &w->view)) {
-        return false;
+    const float least_repeats = 8.0F; /* of a colour, without which drawings take no less, */
+    const float surely_repeated = 48.0F; /* while photographs do not when they are used so often */
+    tit_region all = w->all;
+    if (all.map_cost >= surely_drawing && w->whole.repeats < least_repeats) {
+        all.map_cost = FLT_MAX;
     }
-    const bool is_open = !has_alpha && all.map_cost >= surely_drawing && all.map_cost < surely_photo;
-    if (!put_whole(w, &whole, has_alpha ? NULL : &all, has_alpha, is_open ? TIT_WHOLE_BOTH : TIT_WHOLE_BY_COST)) {
+    const bool is_open = all.map_cost >= surely_drawing && all.map_cost < SURELY_PHOTO;
+    if (is_open && w->whole.repeats >= surely_repeated) {
+        all.map_cost = surely_map;
+        return put_whole(w, file, &all, false, TIT_WHOLE_BY_COST);
+    }
+    return put_whole(w, file, &all, false, is_open ? TIT_WHOLE_BOTH : TIT_WHOLE_BY_COST);
+}
+
+/* Puts the picture in one piece where that takes less than the file. */
+static bool try_whole(writer *w, tit_file *file, bool has_alpha) {
+    tit_file whole = {0};
+    if (!(has_alpha ? put_whole(w, &whole, NULL, true, TIT_WHOLE_BY_COST) : put_estimated(w, &whole))) {
         return false;
     }
     *file = (tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;
@@ -216,7 +240,9 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = FLT_MAX};
     tit_pool_widen(w->pool);
     w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_BY_COST);
+    /* One that is not large is written in half the time, for a tenth more bytes at most. */
+    const bool is_small = (uint64_t)w->view.width * w->view.height <= TWO_WAY_PIXELS;
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, is_small ? TIT_WHOLE_HURRIED : TIT_WHOLE_BY_COST);
 }
 
 static bool put_small(writer *w, bool has_alpha, tit_file *file, bool *repeats) {
@@ -271,6 +297,14 @@ static bool put_large(writer *w, bool has_alpha, tit_file *file) {
     }
     if (is_icon) {
         return put_whole(w, file, NULL, true, TIT_WHOLE_ICON);
+    }
+    if (!translucent && (uint64_t)v->width * v->height <= TWO_WAY_PIXELS) {
+        if (!tit_estimate_region(&w->all, v, &w->whole)) {
+            return false;
+        }
+        if (w->whole.uneven >= ((w->all.map_cost < SURELY_PHOTO) ? MOSTLY_UNEVEN : UNEVEN_PHOTO)) {
+            return put_estimated(w, file);
+        }
     }
     w->page.pool = w->pool;
     w->page.view = w->view;
@@ -389,12 +423,14 @@ titellus_status tit_write_from_heap(const titellus_picture *picture, const titel
                  .bytes = bytes,
                  .is_swapped = tit_layout_is_swapped(picture->layout),
                  .format = &format},
+        .all = {.width = picture->width, .height = picture->height},
     };
     const uint32_t threads = tit_write_threads(options, picture->width, picture->height);
     if (tit_layout_is_usual(picture->layout) && tit_is_long(picture->width, picture->height, options)) {
         return write_in_slices(&w.view, tit_layout_has_alpha(picture->layout), options, threads, file, size);
     }
-    w.pool = tit_pool_open(threads, FIRST_THREADS, heap);
+    const bool is_short = tit_is_for_learning(picture->width, picture->height); /* than a thread takes to start */
+    w.pool = tit_pool_open(is_short ? 1U : threads, FIRST_THREADS, heap);
     if (w.pool == NULL) {
         return TITELLUS_NO_MEMORY;
     }

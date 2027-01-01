@@ -111,8 +111,8 @@ static void check_sheet(tit_pool *pool, uint32_t width, uint32_t height, uint32_
 
 /*
  * A page with a narrow word in each of several bands of colours, whose sheet has a class for each. With few colours
- * the sheet is a frame of its own, with many it is refused and the page has to do without. A smaller page would be tried
- * in one piece too.
+ * the sheet is a frame of its own, with many it is refused and the page has to do without. A smaller page would be
+ * tried in one piece too.
  */
 static void check_page(uint32_t colours, uint32_t frames) {
     enum { PAGE_WIDTH = 2816, PAGE_HEIGHT = 384, WORD_WIDTH = 5, WORD_HEIGHT = 162, APART = 32, MARGIN = 16 };

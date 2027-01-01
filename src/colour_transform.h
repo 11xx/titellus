@@ -10,11 +10,14 @@
 void tit_transform_colours(const uint32_t *pixels, uint32_t count, uint32_t type, bool are_cells,
                            int16_t *const planes[3]);
 
+/* Bits for what the gradient leaves of each so many-th row of a plane, about, from the second on. */
+float tit_price_plane(const int16_t *samples, uint32_t width, uint32_t height, uint32_t step);
+
 /*
- * Chooses the one that lets the gradient leave least. Every step-th row from the second one on is looked at, with the
- * one above it. planes has room for all of the pixels.
+ * Chooses the one that lets the gradient leave least, and says how many bits that takes. planes has room for all of the
+ * pixels, which are no cells. False when memory runs out.
  */
-uint32_t tit_choose_transform(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t step, bool are_cells,
-                              int16_t *const planes[3]);
+bool tit_choose_transform(const uint32_t *pixels, uint32_t width, uint32_t height, int16_t *const planes[3],
+                          uint32_t *type, float *bits);
 
 #endif

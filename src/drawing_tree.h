@@ -15,6 +15,7 @@ enum {
     TIT_BOXES = TIT_BOX_KINDS * TIT_BOX_LEVELS * TIT_BOX_LEVELS, /* a kind, the level to the left and that above */
     TIT_BOX_TOKENS = 64, /* that are told apart; the rest count as the last */
     TIT_DRAWING_LEAVES = 160, /* at most */
+    TIT_DRAWING_REPEATS = 1 << TIT_BOX_KIND_BITS, /* at most, of one leaf in the tree as it is written */
 };
 
 /* A place is on the level that says how many of these it is greater than. The classes of the palette end at some. */
@@ -50,9 +51,10 @@ typedef struct tit_drawing_leaves {
 
 /*
  * Adds up all sums in the first one and adds the tree for it to another tree, whose leaves get the contexts from this
- * one on. root is where it begins. False when memory runs out.
+ * one on. root is where it begins. As it is written it has at most so many leaves, which are no fewer than
+ * TIT_DRAWING_REPEATS. False when memory runs out.
  */
 bool tit_grow_drawing_tree(tit_tree *tree, tit_drawing_leaves *leaves, uint16_t *root, tit_pool *pool,
-                           tit_box_sums *sums, uint32_t sum_count, uint32_t context);
+                           tit_box_sums *sums, uint32_t sum_count, uint32_t context, uint32_t most);
 
 #endif

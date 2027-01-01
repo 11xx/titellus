@@ -54,8 +54,8 @@ void tit_relay_close(tit_relay *relay);
  * but, perhaps, new ones behind last: when all threads have been told so with the last piece of all, all are done,
  * unless the relay was ended.
  *
- * At first taken holds the pieces that this thread had before, had of them. It gets them again unless another is clearly
- * longer, since they are in its cache.
+ * At first taken holds the pieces that this thread had before, had of them. It gets them again unless another is
+ * clearly longer, since they are in its cache.
  */
 uint32_t tit_relay_take(tit_relay *relay, uint32_t last, uint32_t taken[TIT_RELAY_PAIR], uint32_t had);
 

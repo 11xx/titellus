@@ -114,9 +114,9 @@ static bool add_candidate(tit_file *file, const candidate *c) {
 }
 
 /*
- * Where the sample leaves it open what suits a picture best, both ways are tried. That is seldom so without alpha, and a
- * drawing is chosen in doubt, as it is read much faster. What is clear often repeats, which the sample does not see, and
- * a drawing takes a while, so there is time for the slower way with photographs too, but for large pictures.
+ * Where the sample leaves it open what suits a picture best, both ways are tried. That is seldom so without alpha, and
+ * a drawing is chosen in doubt, as it is read much faster. What is clear often repeats, which the sample does not see,
+ * and a drawing takes a while, so there is time for the slower way with photographs too, but for large pictures.
  */
 bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const tit_region *all, bool has_alpha,
                    tit_whole_way way) {
@@ -125,7 +125,7 @@ bool tit_add_whole(tit_file *file, tit_pool *pool, const tit_view *view, const t
     const float shaded_from = 1.2F;
     const float open_to = has_alpha ? 2.0F : shaded_from;
     const bool is_small = (uint64_t)view->width * view->height <= UNHURRIED_PIXELS;
-    const tit_photo_pace pace = (way == TIT_WHOLE_FRAME) ? TIT_PHOTO_HURRIED : TIT_PHOTO_USUAL;
+    const tit_photo_pace pace = (way == TIT_WHOLE_HURRIED) ? TIT_PHOTO_HURRIED : TIT_PHOTO_USUAL;
     if (way == TIT_WHOLE_ICON && all->map_cost > shaded_from) {
         tit_file frames = {0};
         candidate folded;

@@ -7,7 +7,8 @@
 
 enum {
     FILLED_AT_ONCE = 256, /* records */
-    LOOKED_AT = 1024, /* samples, about, to place the cuts of a property */
+    LOOKED_AT = 1024, /* samples, at most, to place the cuts of a property */
+    COUNTED = 2048, /* kinds of values, at most, that are counted rather than sorted */
     MIDDLE = 1 << 15, /* that makes values whole numbers */
     AT_ONCE = 32, /* samples, in two vectors */
 };
@@ -42,9 +43,11 @@ static inline __attribute__((always_inline)) void number_row(const int16_t *rest
 static inline __attribute__((always_inline)) void collect(tit_learned_samples *s, tit_learned_look *l,
                                                           const tit_learned_stretch *t, uint32_t at) {
     tit_look_at_row(l, t->plane, t->y);
+    int16_t *to = s->values + at;
     for (uint32_t k = 0; k < TIT_LEARNED_PROPERTIES; ++k) {
-        if ((l->properties >> k & 1U) != 0U) {
-            memcpy(s->values + (size_t)k * s->stride + at, l->values[k] + t->x, t->count * sizeof *s->values);
+        if ((s->properties >> k & 1U) != 0U) {
+            memcpy(to, l->values[k] + t->x, t->count * sizeof *to);
+            to += s->stride;
         }
     }
     for (uint32_t k = 0; k < TIT_LEARNED_PREDICTORS; ++k) {
@@ -110,7 +113,7 @@ bool tit_learned_open(tit_learned_samples *s, uint32_t count, uint64_t all, uint
         .share = (float)all / (float)count,
         .properties = properties,
         .numbers = tit_new_untouched((size_t)stride * TIT_LEARNED_PREDICTORS * sizeof *s->numbers),
-        .values = tit_new_untouched((size_t)stride * TIT_LEARNED_PROPERTIES * sizeof *s->values),
+        .values = tit_new_untouched((size_t)stride * (uint32_t)__builtin_popcount(properties) * sizeof *s->values),
         .records = tit_new_untouched((size_t)stride * sizeof *s->records),
         .plain = plain || !tit_cpu_has_vectors(),
     };
@@ -121,47 +124,81 @@ void tit_learned_take(tit_learned_samples *s, tit_learned_look *look, const tit_
     (s->plain ? collect_plainly : collect_fast)(s, look, stretch, at);
 }
 
-/* How many of the sorted keys from this one on are alike. */
-static uint32_t alike_from(const uint64_t *keys, uint32_t first, uint32_t count) {
-    uint32_t i = first + 1U;
-    while (i < count && keys[i] == keys[first]) {
-        i += 1U;
+/* Some values of a property, each kind once from the least one up. */
+typedef struct value_list {
+    int16_t values[LOOKED_AT];
+    uint16_t uses[LOOKED_AT];
+    uint32_t kinds;
+    uint32_t count; /* of all uses */
+    uint64_t keys[2 * LOOKED_AT]; /* to sort them, where they lie far apart */
+} value_list;
+
+static void add_value(value_list *l, int32_t value, uint32_t uses) {
+    l->values[l->kinds] = (int16_t)value;
+    l->uses[l->kinds++] = (uint16_t)uses;
+}
+
+static void list_by_counts(value_list *l, const int16_t *values, uint32_t step, int32_t least, uint32_t range) {
+    uint16_t counts[COUNTED] = {0};
+    for (uint32_t i = 0; i < l->count; ++i) {
+        counts[values[(size_t)i * step] - least] += 1U;
     }
-    return i - first;
+    for (uint32_t i = 0; i < range; ++i) {
+        if (counts[i] > 0U) {
+            add_value(l, least + (int32_t)i, counts[i]);
+        }
+    }
+}
+
+static void list_by_sorting(value_list *l, const int16_t *values, uint32_t step) {
+    for (uint32_t i = 0; i < l->count; ++i) {
+        l->keys[i] = (uint64_t)(values[(size_t)i * step] + MIDDLE);
+    }
+    tit_sort_keys(l->keys, l->keys + l->count, l->count, 0U, 16U);
+    for (uint32_t i = 0, next = 0; i < l->count; i = next) {
+        while (next < l->count && l->keys[next] == l->keys[i]) {
+            next += 1U;
+        }
+        add_value(l, (int32_t)l->keys[i] - MIDDLE, next - i);
+    }
+}
+
+/* Lists each so many-th one of some values. */
+static void list_values(value_list *l, const int16_t *values, uint32_t count, uint32_t step) {
+    int32_t least = INT16_MAX;
+    int32_t most = INT16_MIN;
+    for (uint32_t i = 0; i < count; i += step) {
+        least = (values[i] < least) ? values[i] : least;
+        most = (values[i] > most) ? values[i] : most;
+    }
+    l->kinds = 0;
+    l->count = (count + step - 1U) / step;
+    if (most - least < COUNTED) {
+        list_by_counts(l, values, step, least, (uint32_t)(most - least) + 1U);
+    } else {
+        list_by_sorting(l, values, step);
+    }
 }
 
 /* Places the cuts of a property so that about equally many samples lie between two, and common values stand alone. */
-static uint32_t place_cuts(const uint64_t *keys, uint32_t count, int16_t *cuts) {
-    uint32_t kinds = 0;
-    for (uint32_t i = 0; i < count; i += alike_from(keys, i, count)) {
-        kinds += 1U;
-    }
-    const uint32_t least = (kinds <= TIT_LEARNED_CUTS) ? 1U : count / (TIT_LEARNED_CUTS / 2U) + 1U;
+static uint32_t place_cuts(const value_list *l, int16_t *cuts) {
+    const uint32_t least = (l->kinds <= TIT_LEARNED_CUTS) ? 1U : l->count / (TIT_LEARNED_CUTS / 2U) + 1U;
     uint32_t placed = 0;
     uint32_t between = 0;
-    for (uint32_t i = 0, alike = alike_from(keys, 0U, count); i + alike < count;) {
-        const uint32_t next = alike_from(keys, i + alike, count);
-        between += alike;
-        if (between >= least || next >= least) {
-            cuts[placed++] = (int16_t)((int32_t)keys[i] - MIDDLE);
+    for (uint32_t i = 0; i + 1U < l->kinds; ++i) {
+        between += l->uses[i];
+        if (between >= least || l->uses[i + 1U] >= least) {
+            cuts[placed++] = l->values[i];
             between = 0;
         }
-        i += alike;
-        alike = next;
     }
     return placed;
 }
 
 /* Places the cuts of a property. Without any there is nothing to ask. */
-static void cut_property(tit_learned_samples *s, uint32_t property, uint64_t *keys) {
-    const int16_t *values = s->values + (size_t)property * s->stride;
-    const uint32_t step = s->count / LOOKED_AT + 1U;
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < s->count; i += step) {
-        keys[count++] = (uint64_t)(values[i] + MIDDLE);
-    }
-    tit_sort_keys(keys, keys + count, count, 0U, 16U);
-    const uint32_t cuts = place_cuts(keys, count, s->cuts[property]);
+static void cut_property(tit_learned_samples *s, uint32_t property, const int16_t *values, value_list *list) {
+    list_values(list, values, s->count, s->count / LOOKED_AT + 1U);
+    const uint32_t cuts = place_cuts(list, s->cuts[property]);
     s->cut_counts[property] = (uint8_t)cuts;
     if (cuts == 0U) {
         s->properties &= ~(1U << property);
@@ -169,19 +206,21 @@ static void cut_property(tit_learned_samples *s, uint32_t property, uint64_t *ke
 }
 
 /* Fills in some records, so few that they stay in the nearest cache meanwhile. */
-static void fill_records(tit_learned_samples *s, uint32_t first, uint32_t count) {
+static void fill_records(tit_learned_samples *s, uint32_t asked, uint32_t first, uint32_t count) {
     void (*const find)(const int16_t *, uint32_t, const int16_t *, uint32_t, uint8_t *) =
         s->plain ? find_steps_plainly : find_steps_fast;
     uint8_t levels[FILLED_AT_ONCE];
     int16_t limited[FILLED_AT_ONCE] = {0};
     tit_learned_record *records = s->records + first;
+    const int16_t *values = s->values + first;
     for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
         if ((s->properties >> p & 1U) != 0U) {
-            find(s->values + (size_t)p * s->stride + first, count, s->cuts[p], s->cut_counts[p], levels);
+            find(values, count, s->cuts[p], s->cut_counts[p], levels);
             for (uint32_t i = 0; i < count; ++i) {
                 records[i].steps[p] = levels[i];
             }
         }
+        values += ((asked >> p & 1U) != 0U) ? s->stride : 0U;
     }
     for (uint32_t p = 0; p < TIT_LEARNED_PREDICTORS; ++p) {
         const uint16_t *numbers = s->numbers + (size_t)p * s->stride + first;
@@ -199,25 +238,32 @@ static void fill_records(tit_learned_samples *s, uint32_t first, uint32_t count)
 }
 
 bool tit_learned_cut(tit_learned_samples *s) {
-    uint64_t *keys = tit_new((size_t)2 * (LOOKED_AT + 1) * sizeof *keys);
-    if (keys == NULL) {
+    value_list *list = tit_new(sizeof *list);
+    if (list == NULL) {
         return false;
     }
+    const uint32_t asked = s->properties;
+    const int16_t *values = s->values;
     for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
-        if ((s->properties >> p & 1U) != 0U) {
-            cut_property(s, p, keys);
+        if ((asked >> p & 1U) != 0U) {
+            cut_property(s, p, values, list);
+            values += s->stride;
         }
     }
-    tit_drop(keys);
+    tit_drop(list);
 #if TIT_ARM
-    if (!s->plain) {
-        tit_learned_fill_records(s);
-        return true;
+    const bool is_filled = !s->plain;
+    if (is_filled) {
+        tit_learned_fill_records(s, asked);
     }
+#else
+    const bool is_filled = false;
 #endif
-    for (uint32_t i = 0; i < s->count; i += FILLED_AT_ONCE) {
-        fill_records(s, i, (s->count - i < FILLED_AT_ONCE) ? s->count - i : FILLED_AT_ONCE);
+    for (uint32_t i = 0; !is_filled && i < s->count; i += FILLED_AT_ONCE) {
+        fill_records(s, asked, i, (s->count - i < FILLED_AT_ONCE) ? s->count - i : FILLED_AT_ONCE);
     }
+    tit_drop(s->values);
+    s->values = NULL;
     return true;
 }
 

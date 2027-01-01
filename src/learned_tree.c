@@ -14,13 +14,11 @@ enum {
     LOOKED_AT_AGAIN = 2048, /* samples of a branch, at most, for that */
     MOST_DEPTH = 60,
     LEAST_SAMPLES = 8, /* of a branch that is worth a question */
-    NUMBERS = 1 << 16,
     WIDTH = 8, /* of the vectors, however the processor makes them up; sums depend on it */
     HALVES = TIT_LEARNED_CLASSES / WIDTH,
     STEPS = TIT_LEARNED_CUTS + 1,
     CLASSES = TIT_LEARNED_CLASSES,
     TOKENS = 48,
-    NOTHING = -1,
     NEVER_ASKED = TIT_LEARNED_LEAVES,
     BEYOND_ALL = TIT_LEARNED_LARGEST - 1, /* no sample is above it */
 };
@@ -58,7 +56,7 @@ typedef struct branch {
     float bits; /* that the best one leaves */
     question question; /* the one that saves most, */
     float gain; /* so many bits of the samples, or 0 */
-    int32_t tables; /* a place for them, or NOTHING */
+    table *tables; /* those of all properties for that predictor, or null where there is nothing to ask */
 } branch;
 
 /* Some samples, and the question that divides them, if any. */
@@ -89,8 +87,9 @@ typedef struct grower {
     uint32_t taken; /* of these, for the tree in the end */
     grown_node nodes[2 * TIT_LEARNED_LEAVES];
     uint32_t node_count;
-    table *tables; /* those of all properties, for the best predictor of a branch, once for each place */
-    table spare; /* for another predictor */
+    table *others; /* tables for another predictor, if they were needed yet, */
+    table spare; /* and that of one property */
+    bool failed; /* to get memory */
     bool is_fast; /* the processor has AVX2 */
 } grower;
 
@@ -200,8 +199,16 @@ static question best_cut(const sides *s, uint32_t property, uint32_t cuts, uint3
     return q;
 }
 
-static table *tables_of(const grower *g, const branch *b) {
-    return g->tables + (size_t)b->tables * g->property_count;
+static table *new_tables(grower *g) {
+    table *tables = tit_new(g->property_count * sizeof *tables);
+    g->failed = g->failed || tables == NULL;
+    return tables;
+}
+
+/* Lets others have the tables of a branch that stays as it is. */
+static void drop_tables(branch *b) {
+    tit_drop(b->tables);
+    b->tables = NULL;
 }
 
 /* Counts the classes of a branch by the steps of all properties. */
@@ -233,7 +240,7 @@ static void take_tables(const grower *g, table *from, table *less) {
 static void find_question(grower *g, branch *b) {
     question tried[TIT_LEARNED_PROPERTIES];
     sides priced[TIT_LEARNED_PROPERTIES];
-    table *tables = tables_of(g, b);
+    table *tables = b->tables;
     for (uint32_t i = 0; i < g->property_count; ++i) {
         const uint32_t cuts = g->samples->cut_counts[g->properties[i]];
         for (uint32_t k = 0; k < cuts; ++k) {
@@ -326,26 +333,39 @@ static void look_at_both(grower *g, branch *small, branch *large) {
     const bool looks_at_large = may_be_divided(g, large);
     const bool looks_at_small = may_be_divided(g, small);
     const bool stays = cost_of(large->classes[predictor], large->count) <= STAYS * large->bits;
-    if (looks_at_small || (looks_at_large && stays)) {
-        small->counted = looks_at_small ? small->best[0] : predictor;
-        fill_tables(g, small, small->counted, tables_of(g, small));
+    small->counted = looks_at_small ? small->best[0] : predictor;
+    small->tables = looks_at_small ? new_tables(g) : NULL;
+    const bool is_taken_off = looks_at_large && stays;
+    const bool is_other = is_taken_off && (!looks_at_small || small->counted != predictor);
+    if (is_other && g->others == NULL) {
+        g->others = new_tables(g);
+    }
+    if (g->failed) {
+        return;
+    }
+    if (looks_at_small) {
+        fill_tables(g, small, small->counted, small->tables);
+    }
+    if (is_other) {
+        fill_tables(g, small, predictor, g->others);
+    }
+    if (is_taken_off) {
+        take_tables(g, large->tables, is_other ? g->others : small->tables);
+    } else if (looks_at_large) {
+        large->counted = large->best[0];
+        fill_tables(g, large, large->counted, large->tables);
     }
     if (looks_at_large) {
-        table *tables = tables_of(g, large);
-        if (!stays) {
-            large->counted = large->best[0];
-            fill_tables(g, large, large->counted, tables);
-        } else if (small->counted == predictor) {
-            take_tables(g, tables, tables_of(g, small));
-        } else {
-            table *other = g->tables + (size_t)g->most * g->property_count;
-            fill_tables(g, small, predictor, other);
-            take_tables(g, tables, other);
-        }
         find_question(g, large);
     }
     if (looks_at_small) {
         find_question(g, small);
+    }
+    if (large->gain <= 0.0F) {
+        drop_tables(large);
+    }
+    if (small->gain <= 0.0F) {
+        drop_tables(small);
     }
 }
 
@@ -370,7 +390,7 @@ static void split(grower *g, branch *b) {
     node->above = g->node_count + 1U;
     g->gains[node->turn] = b->gain * g->samples->share;
     *above = *b;
-    above->tables = (int32_t)g->count;
+    above->tables = NULL;
     g->count += 1U;
     above->first += low;
     above->count = count - low;
@@ -383,9 +403,8 @@ static void split(grower *g, branch *b) {
     branch *small = (low < count - low) ? below : above;
     branch *large = (small == below) ? above : below;
     if (large != b) { /* the tables stay with the larger one */
-        const int32_t tables = small->tables;
-        small->tables = large->tables;
-        large->tables = tables;
+        large->tables = small->tables;
+        small->tables = NULL;
     }
     count_classes(g, small);
     for (uint32_t p = 0; p < TIT_LEARNED_PREDICTORS; ++p) {
@@ -409,11 +428,15 @@ static void grow(grower *g) {
     choose_predictors(all);
     note_branch(g, all);
     if (g->property_count > 0U && may_be_divided(g, all)) {
+        all->tables = new_tables(g);
+        if (g->failed) {
+            return;
+        }
         all->counted = all->best[0];
-        fill_tables(g, all, all->counted, tables_of(g, all));
+        fill_tables(g, all, all->counted, all->tables);
         find_question(g, all);
     }
-    while (g->count < g->most) {
+    while (g->count < g->most && !g->failed) {
         branch *best = all;
         for (uint32_t i = 1; i < g->count; ++i) {
             best = (g->branches[i].gain > best->gain) ? &g->branches[i] : best;
@@ -423,23 +446,42 @@ static void grow(grower *g) {
         }
         split(g, best);
     }
+    for (uint32_t i = 0; i < g->count; ++i) {
+        drop_tables(&g->branches[i]);
+    }
+    tit_drop(g->others);
 }
 
-/* The number that comes most often in a leaf with a predictor. */
-static uint32_t most_common(uint32_t *uses_of, const uint16_t *numbers, const tit_learned_record *records,
-                            uint32_t count) {
-    uint32_t best = 0;
-    uint32_t most = 0;
+/* How often each number comes that a predictor leaves of some samples. */
+typedef struct number_counts {
+    uint32_t *uses; /* of every number, all zero between two leaves */
+    uint16_t *seen; /* those that come at all, in the order in which they do */
+    uint32_t count;
+} number_counts;
+
+static void count_numbers(number_counts *c, const uint16_t *numbers, const tit_learned_record *records,
+                          uint32_t count) {
+    c->count = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t number = numbers[records[i].number];
-        const uint32_t uses = ++uses_of[number];
-        if (uses > most || (uses == most && number < best)) {
-            most = uses;
-            best = number;
-        }
+        c->seen[c->count] = (uint16_t)number;
+        c->count += (c->uses[number] == 0U) ? 1U : 0U;
+        c->uses[number] += 1U;
     }
-    for (uint32_t i = 0; i < count; ++i) {
-        uses_of[numbers[records[i].number]] = 0;
+}
+
+static void clear_numbers(const number_counts *c) {
+    for (uint32_t i = 0; i < c->count; ++i) {
+        c->uses[c->seen[i]] = 0;
+    }
+}
+
+static uint32_t most_common(const number_counts *c) {
+    uint32_t best = c->seen[0];
+    for (uint32_t i = 1; i < c->count; ++i) {
+        const uint32_t number = c->seen[i];
+        const bool is_tied = c->uses[number] == c->uses[best] && number < best;
+        best = (c->uses[number] > c->uses[best] || is_tied) ? number : best;
     }
     return best;
 }
@@ -453,12 +495,12 @@ static uint32_t extra_bits(uint32_t token) {
     return (token < whole) ? 0U : exact.split - 1U + (token - whole) / 2U;
 }
 
-/* What the numbers of a leaf take when an offset is taken off each. */
-static float offset_bits(const uint16_t *numbers, const tit_learned_record *records, uint32_t count, int32_t offset) {
+/* What the numbers of a leaf of so many samples take when an offset is taken off each. */
+static float offset_bits(const number_counts *c, uint32_t count, int32_t offset) {
     uint32_t counts[TOKENS] = {0};
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t number = tit_pack_signed(unfold(numbers[records[i].number]) - offset);
-        counts[tit_tokenize(exact, number).token] += 1U;
+    for (uint32_t i = 0; i < c->count; ++i) {
+        const uint32_t number = tit_pack_signed(unfold(c->seen[i]) - offset);
+        counts[tit_tokenize(exact, number).token] += c->uses[c->seen[i]];
     }
     float bits = total_bits(count);
     for (uint32_t t = 0; t < TOKENS; ++t) {
@@ -477,8 +519,6 @@ typedef struct joiner {
     uint32_t most; /* leaves of a part */
     tit_learned_tree *out;
     tit_pool *pool; /* or null */
-    uint32_t *uses
-        [TIT_LEARNED_PARTS]; /* of each number, for the leaf at hand of a part; without a pool the first is enough */
     _Atomic bool failed;
     tit_learned_samples *samples;
 } joiner;
@@ -487,46 +527,63 @@ typedef struct joiner {
  * Chooses what a leaf says. The number that comes most often is taken off all, so that leaves of different numbers are
  * alike. Where the samples are a part of all, that is only tried without a predictor, which it helps most.
  */
-static void choose_leaf(const tit_learned_samples *s, uint32_t *uses, grown_node *n) {
+static void choose_leaf(const tit_learned_samples *s, number_counts *c, grown_node *n) {
     const tit_learned_record *records = s->records + n->first;
     n->bits = FLT_MAX;
     for (uint32_t k = 0; k <= BEST; ++k) {
         const uint32_t p = (k < BEST) ? n->best[k] : (uint32_t)TIT_PREDICT_ZERO;
         const bool is_offset = k == BEST || s->share <= 1.0F;
-        const uint16_t *numbers = s->numbers + (size_t)p * s->stride;
-        const int32_t offsets[2] = {0, is_offset ? unfold(most_common(uses, numbers, records, n->count)) : 0};
+        count_numbers(c, s->numbers + (size_t)p * s->stride, records, n->count);
+        const int32_t offsets[2] = {0, is_offset ? unfold(most_common(c)) : 0};
         for (uint32_t i = (k == BEST && offsets[1] != 0) ? 1U : 0U; i < ((offsets[1] != 0) ? 2U : 1U); ++i) {
             const float own = (i == 0U) ? 0.0F : 4.0F + 2.0F * tit_log2(tit_pack_signed(offsets[1]));
-            const float bits = own + offset_bits(numbers, records, n->count, offsets[i]);
+            const float bits = own + offset_bits(c, n->count, offsets[i]);
             if (bits < n->bits) {
                 n->bits = bits;
                 n->predictor = p;
                 n->offset = offsets[i];
             }
         }
+        clear_numbers(c);
     }
+}
+
+static uint32_t largest_number(const tit_learned_samples *s) {
+    uint16_t largest = 0;
+    for (uint32_t p = 0; p < TIT_LEARNED_PREDICTORS; ++p) {
+        const uint16_t *numbers = s->numbers + (size_t)p * s->stride;
+        for (uint32_t i = 0; i < s->count; ++i) {
+            largest = (numbers[i] > largest) ? numbers[i] : largest;
+        }
+    }
+    return largest;
 }
 
 /* Chooses for all leaves of a part that are left when it is known how many questions are asked. */
 static void choose_leaves(void *context, uint32_t worker, uint32_t index) {
     joiner *j = context;
     grower *g = j->parts[index];
-    uint32_t **uses = &j->uses[(j->pool != NULL) ? index : 0U];
+    const uint32_t numbers = largest_number(g->samples) + 1U;
+    number_counts counts = {
+        .uses = tit_new_zeroed(numbers, sizeof *counts.uses),
+        .seen = tit_new((numbers + 1U) * sizeof *counts.seen), /* and a place that is written to in vain */
+    };
+    const bool ok = counts.uses != NULL && counts.seen != NULL;
     (void)worker;
-    *uses = (*uses != NULL) ? *uses : tit_new_zeroed(NUMBERS, sizeof **uses);
-    if (*uses == NULL) {
-        atomic_store(&j->failed, true);
-        return;
-    }
-    for (uint32_t i = 0; i < g->node_count; ++i) {
+    for (uint32_t i = 0; ok && i < g->node_count; ++i) {
         grown_node *n = &g->nodes[i];
         if (n->turn < g->taken) {
             g->nodes[n->below].is_left = true;
             g->nodes[n->above].is_left = true;
         } else if (i == 0U || n->is_left) {
-            choose_leaf(g->samples, *uses, n);
+            choose_leaf(g->samples, &counts, n);
         }
     }
+    if (!ok) {
+        atomic_store(&j->failed, true);
+    }
+    tit_drop(counts.uses);
+    tit_drop(counts.seen);
 }
 
 /* Adds what is under a node, that below a question first, and returns where it begins. */
@@ -622,14 +679,10 @@ static void grow_part(void *context, uint32_t worker, uint32_t index) {
             g->properties[g->property_count++] = p;
         }
     }
-    g->tables = tit_new((size_t)(g->most + 1U) * (g->property_count + 1U) * sizeof *g->tables);
-    if (g->tables == NULL) {
-        atomic_store(&j->failed, true);
-        return;
-    }
     grow(g);
-    tit_drop(g->tables);
-    g->tables = NULL;
+    if (g->failed) {
+        atomic_store(&j->failed, true);
+    }
 }
 
 /* Does something for every part. False when memory ran out. */
@@ -661,7 +714,6 @@ tit_learned_tree *tit_learned_grow(tit_learned_samples *parts, uint32_t count, u
     }
     for (uint32_t i = 0; i < count; ++i) {
         tit_drop(j.parts[i]);
-        tit_drop(j.uses[i]);
     }
     if (!ok) {
         tit_drop(j.out);

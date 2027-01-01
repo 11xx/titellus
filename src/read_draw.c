@@ -29,6 +29,7 @@ enum {
     COST_SAMPLES = 4000,
     COST_PIXELS = 70, /* of the last frame, with what lies on it */
     COST_BYTES = 5000,
+    COST_COLOURS = 10000, /* of a palette */
     COST_GROUND_PIXELS = 2, /* of its ground alone */
     COST_GROUND_BYTES = 25000,
     COST_THREAD = 700000,
@@ -481,8 +482,8 @@ static void add_early(early_job *job, int32_t frame) {
 }
 
 /*
- * Opens a frame, or for the second half of the numbers makes room for its samples. A frame that fails is left closed: if
- * it is needed, opening it again gives the reason.
+ * Opens a frame, or for the second half of the numbers makes room for its samples. A frame that fails is left closed:
+ * if it is needed, opening it again gives the reason.
  */
 static void open_early(void *context, uint32_t worker, uint32_t index) {
     early_job *job = context;
@@ -611,8 +612,8 @@ static titellus_status complete_frame(const tit_drawing *d, tit_read_frame *fram
     }
     const tit_frame_header *f = &frame->header;
     frame_job job = {.drawing = d, .frame = frame};
-    titellus_status status = TITELLUS_OK;
-    if (frame->here < frame->shared.count) {
+    titellus_status status = tit_frame_read_late(&d->context, frame);
+    if (status == TITELLUS_OK && frame->here < frame->shared.count) {
         status = run(d, tit_frame_low_groups(f) + tit_frame_groups(f), read_shared_group, &job);
     }
     return (status == TITELLUS_OK) ? tit_frame_complete(&d->context, frame) : status;
@@ -666,6 +667,7 @@ typedef struct frame_turns {
     tit_turns_set *sets;
     uint32_t *batches; /* for each set the number of its batch */
     uint32_t count;
+    bool brings_colours; /* there is one batch, without turns, that has to read them first */
 } frame_turns;
 
 /* The work of drawing the short way. */
@@ -844,6 +846,14 @@ static void find_parts(const direct_job *job, const batch *b, tit_area parts[TIT
     }
 }
 
+/* Reads the colours of a frame without turns, if that was put off, and makes what its numbers stand for. */
+static titellus_status read_colours(const direct_job *job, uint32_t index) {
+    tit_read_frame *frame = &job->drawing->frames[index];
+    const titellus_status status = tit_frame_read_late(&job->drawing->context, frame);
+    return (status == TITELLUS_OK && frame->header.keeps_itself) ? tit_sheet_mix(&job->drawing->context, frame)
+                                                                 : status;
+}
+
 /* A frame with palette numbers gets turns when its batches are sets for them. */
 static titellus_status list_batches(direct_job *job, uint32_t index) {
     tit_read_frame *frame = &job->drawing->frames[index];
@@ -851,6 +861,7 @@ static titellus_status list_batches(direct_job *job, uint32_t index) {
     const uint32_t most = are_groups_apart(job, index) ? 1U : groups_at_once(job, index);
     const bool has_turns = frame->lanes != NULL && frame->lanes->numbers != NULL &&
                            (most > 1U || !frame->header.keeps_itself); /* few groups of a sheet are read one by one */
+    const uint32_t before = job->count;
     batch *b = NULL;
     uint32_t left = n->count;
     for (uint32_t kind = 0; kind < 4U; ++kind) {
@@ -869,12 +880,9 @@ static titellus_status list_batches(direct_job *job, uint32_t index) {
             left -= 1U;
         }
     }
-    if (has_turns) {
-        return TITELLUS_OK;
-    }
-    const titellus_status status = tit_frame_read_late(&job->drawing->context, frame);
-    return (status == TITELLUS_OK && frame->header.keeps_itself) ? tit_sheet_mix(&job->drawing->context, frame)
-                                                                 : status;
+    /* The colours of a batch that has them for itself are its own work, too. */
+    job->turns[index].brings_colours = !has_turns && frame->is_late && job->count - before == 1U;
+    return (has_turns || job->turns[index].brings_colours) ? TITELLUS_OK : read_colours(job, index);
 }
 
 static void start_turn(void *context, uint32_t set, tit_number_target targets[TIT_LANES]) {
@@ -996,13 +1004,29 @@ static int compare_costs(const void *a, const void *b) {
     return (x->cost < y->cost) ? 1 : (x->cost > y->cost) ? -1 : 0;
 }
 
+/* What a batch pays for the colours that it has to read. */
+static uint64_t cost_of_colours(const direct_job *job, uint32_t index) {
+    const tit_modular *m = &job->drawing->frames[index].shared;
+    const bool has_some = job->turns[index].brings_colours && m->meta > 0U;
+    return has_some ? (uint64_t)m->planes[0].width * m->planes[0].height * COST_COLOURS / 100U : 0U;
+}
+
+/* Whether a thread can lay a batch aside for another one. */
+static bool is_handed_on(const direct_job *job, const batch *b) {
+    const tit_lane_plan *lanes = job->drawing->frames[b->frame].lanes;
+    return job->turns[b->frame].count > 0U || (lanes != NULL && lanes->numbers == NULL && lanes->pairs == NULL &&
+                                               lanes->sets == NULL && lanes->levels == NULL);
+}
+
 /* Starts threads if there is enough to do for them, and puts the longest work of the first batches first. */
 static titellus_status share_batches(direct_job *job, uint32_t to_sort, uint32_t most) {
     tit_drawing *d = job->drawing;
     uint64_t cost = 0;
     for (uint32_t i = 0; i < job->count; ++i) {
-        job->batches[i].cost = cost_of_batch(job, &job->batches[i]);
-        cost += job->batches[i].cost;
+        batch *b = &job->batches[i];
+        b->cost = cost_of_batch(job, b) + cost_of_colours(job, b->frame);
+        cost += b->cost;
+        b->cost *= is_handed_on(job, b) ? 1U : 2U; /* the others can fill up what it leaves */
     }
     uint64_t threads = 1U + cost / COST_THREAD;
     threads = (threads > d->threads) ? d->threads : threads;
@@ -1090,7 +1114,14 @@ static titellus_status work_on(direct_job *job, const uint32_t *taken, uint32_t 
         }
         return status;
     }
-    titellus_status status;
+    titellus_status status = TITELLUS_OK;
+    if (job->turns[b->frame].brings_colours) {
+        job->turns[b->frame].brings_colours = false;
+        status = read_colours(job, b->frame);
+    }
+    if (status != TITELLUS_OK) {
+        return status;
+    }
     if (frame->lanes != NULL && tit_lane_plan_suits(frame->lanes, b->count)) {
         status = go_on_with_photo(job, taken[0], &pieces[taken[0]].left);
     } else {

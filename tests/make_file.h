@@ -26,6 +26,8 @@ void made_file_open(uint64_t seed, uint32_t rough, made_file *file);
 void made_photo_open(uint64_t seed, made_file *file);
 /* The same with a tree of up to hundreds of leaves. */
 void made_learned_open(uint64_t seed, made_file *file);
+/* The same with a tree of thousands, in low groups. */
+void made_large_open(uint64_t seed, made_file *file);
 /* The same as a photograph in grey, with a tree that asks for a slope beyond the largest number, which none can be. */
 void made_steepest_open(uint64_t seed, made_file *file);
 void made_file_close(made_file *file);

@@ -6,9 +6,9 @@
 #include <stdint.h>
 
 /*
- * Turns JPEG files into JPEG XL files that lose nothing: every viewer of JPEG XL shows them, and the very same JPEG file
- * can be made from them again. They are about a fifth smaller, but pictures of a few dozen pixels a side can grow. It
- * is a library beside titellus, which it needs in the same version.
+ * Turns JPEG files into JPEG XL files that lose nothing: every viewer of JPEG XL shows them, and the very same JPEG
+ * file can be made from them again. They are about a fifth smaller, but pictures of a few dozen pixels a side can grow.
+ * It is a library beside titellus, which it needs in the same version.
  *
  * Unless a comment says otherwise, pointers are not null and are used only during the call that they are passed to. A
  * function that fails leaves its results as they were. There is no global state: any number of threads may use the
@@ -52,10 +52,10 @@ typedef struct titellus_jpeg_options {
 
 /*
  * Makes a JPEG XL file from a complete JPEG file, in memory that titellus_jpeg_free releases. JPEG files with one or
- * three components of 8 bits can be taken, baseline or progressive, with sampling factors of 1 and 2, of which the first
- * component has the largest, and of 1 alone when they hold RGB. Those with arithmetic codes, four components or restart
- * intervals that change from scan to scan are refused, and so is damage that leaves in doubt what the picture is. Bytes
- * between segments that belong to nothing are kept.
+ * three components of 8 bits can be taken, baseline or progressive, with sampling factors of 1 and 2, of which the
+ * first component has the largest, and of 1 alone when they hold RGB. Those with arithmetic codes, four components or
+ * restart intervals that change from scan to scan are refused, and so is damage that leaves in doubt what the picture
+ * is. Bytes between segments that belong to nothing are kept.
  */
 titellus_jpeg_status titellus_jpeg_write(const uint8_t *jpeg, size_t size, const titellus_jpeg_options *options,
                                          uint8_t **file, size_t *file_size);

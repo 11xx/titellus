@@ -17,6 +17,7 @@ enum {
     WORK_LEAST = 1 << 24,
     WORK_PER_SAMPLE = 64, /* so many frames of the picture's size, or patches over all of it, may lie on each other */
     WORK_PER_BYTE = 1024,
+    ROW_STEP = 16, /* pixels: rows are held as if they were a whole number of these wide */
     HEAP_SHARE = 4, /* one part in so many of the memory for a heap */
     HEAP_PIXELS = 1 << 18, /* so many that memory by the page is worth it */
 };
@@ -35,7 +36,7 @@ static size_t add_sizes(size_t a, size_t b) {
 }
 
 static size_t memory_for(const tit_picture_header *h, size_t size) {
-    const uint64_t pixels = (uint64_t)h->width * h->height;
+    const uint64_t pixels = ((uint64_t)h->width + ROW_STEP - 1U) / ROW_STEP * ROW_STEP * h->height;
     const size_t for_pixels = (pixels > SIZE_MAX / MEMORY_PER_PIXEL) ? SIZE_MAX : (size_t)pixels * MEMORY_PER_PIXEL;
     return add_sizes(add_sizes(MEMORY_LEAST, for_pixels), size);
 }

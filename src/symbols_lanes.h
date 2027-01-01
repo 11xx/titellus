@@ -19,7 +19,7 @@ typedef struct tit_stream_end {
     size_t left; /* symbols */
 } tit_stream_end;
 
-/* How a symbol changes a state: the reciprocal of its frequency, rounded down, and where its places start below that. */
+/* How a symbol changes a state: the reciprocal of its frequency, rounded down, and where its places start below. */
 typedef struct tit_lane_symbol {
     uint32_t reciprocal;
     uint32_t rest;

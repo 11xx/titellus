@@ -284,7 +284,7 @@ bool make_writer_tree(maker *m, make_tree_style style, make_tree *t) {
                 .property = TIT_READ_LEAF, .next = t->leaves++, .value = q->offset, .predictor = q->predictor};
             continue;
         }
-        if (t->count + 2U > MAKE_NODES) {
+        if (t->count + 2U > MAKE_SOME_NODES) {
             return false;
         }
         int16_t property = 0;

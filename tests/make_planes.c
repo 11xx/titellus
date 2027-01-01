@@ -474,9 +474,9 @@ static int32_t pick_threshold(maker *m, int16_t property) {
 }
 
 /* A tree with hundreds of leaves, which may ask for all that there is or only for some of it. */
-static void pick_learned_tree(maker *m, make_tree *t) {
-    static const uint32_t most_nodes[4] = {40U, 127U, 500U, MAKE_NODES - 2U};
-    const uint32_t most = 3U + make_pick(m, most_nodes[make_pick(m, 4U)]);
+static void pick_learned_tree(maker *m, bool is_large, make_tree *t) {
+    static const uint32_t most_nodes[4] = {40U, 127U, 500U, MAKE_SOME_NODES - 2U};
+    const uint32_t most = is_large ? (uint32_t)MAKE_NODES : 3U + make_pick(m, most_nodes[make_pick(m, 4U)]);
     const uint32_t earlier = make_pick(m, 4U);
     const uint32_t predictors = make_chance(m, 8U) ? TIT_PREDICTORS : TIT_PREDICT_GRADIENT + 1U;
     const bool asks_little = make_chance(m, 3U); /* of the sample to the left, only how far it is from its upper one */
@@ -494,9 +494,15 @@ static void pick_learned_tree(maker *m, make_tree *t) {
         property = (property == TIT_STREAM && !asks_streams) ? TIT_CHANNEL : property;
         property = (property == TIT_WEIGHTED_ERROR && predictors < TIT_PREDICTORS) ? TIT_UP_SLOPE : property;
         int32_t value = pick_threshold(m, property);
+        if (is_large && property >= TIT_UP) { /* many limits, which take large tables */
+            value = (int32_t)make_pick(m, 950U) - 475;
+        }
         if (make_chance(m, 30U)) { /* a question that all samples answer alike, about what may not be asked else */
-            property = make_chance(m, 2U) ? TIT_LEFT_SIZE : TIT_LEFT;
-            value = (property == TIT_LEFT) ? 5000 : -5;
+            static const int16_t asked[4] = {TIT_LEFT_SIZE, TIT_LEFT, TIT_ROW, TIT_COLUMN};
+            static const int32_t values[4] = {-5, 5000, INT32_MAX, INT32_MAX};
+            const uint32_t which = make_pick(m, 4U);
+            property = asked[which];
+            value = values[which];
         }
         if (t->count + 2U <= most && is_open_question(t, i, property, value)) {
             t->nodes[i] = (tit_read_node){.property = property, .value = value, .next = t->count};
@@ -508,15 +514,15 @@ static void pick_learned_tree(maker *m, make_tree *t) {
         t->nodes[i] = (tit_read_node){
             .property = TIT_READ_LEAF,
             .next = t->leaves++,
-            .value = make_chance(m, 4U) ? (int32_t)make_pick(m, 21U) - 10 : 0,
+            .value = (!is_large && make_chance(m, 4U)) ? (int32_t)make_pick(m, 21U) - 10 : 0,
             .predictor = (uint8_t)make_pick(m, predictors),
         };
     }
 }
 
 static void pick_tree(maker *m, make_tree_style style, make_tree *t) {
-    if (style == MAKE_TREE_LEARNED) {
-        pick_learned_tree(m, t);
+    if (style == MAKE_TREE_LEARNED || style == MAKE_TREE_LARGE) {
+        pick_learned_tree(m, style == MAKE_TREE_LARGE, t);
         return;
     }
     if (style != MAKE_TREE_ANY && make_writer_tree(m, style, t)) {
