@@ -290,6 +290,12 @@ static bool is_shape_known(const tit_frame_context *c, const tit_read_frame *fra
            planes >= 1U && frame->coding != NULL && frame->here == 0U;
 }
 
+/* Two vectors of 128 bits take longer for two groups than the general way does. */
+static bool is_worth_lanes(const tit_read_frame *frame) {
+    const uint32_t least = TIT_ARM ? 3U : 1U;
+    return tit_cpu_has_vectors() && tit_frame_groups(&frame->header) >= least;
+}
+
 static bool is_weighted(const tit_read_frame *frame) {
     const tit_codes *codes = &frame->coding->codes;
     const uint32_t odd = 1U << TIT_CHANNEL | 1U << TIT_WEIGHTED_ERROR | 1U << TIT_LEFT_LESS_GUESS |
@@ -349,7 +355,7 @@ titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_fr
     tit_lane_plan parts = {.channels = tit_plane_count(&c->kinds)};
     titellus_status status = TITELLUS_OK;
     *plan = NULL;
-    if (tit_cpu_has_vectors() && is_shape_known(c, frame)) {
+    if (is_worth_lanes(frame) && is_shape_known(c, frame)) {
         status = open_photo(c, frame, plan);
         if (status == TITELLUS_OK && *plan == NULL) {
             status = tit_level_plan_open(c, frame, &parts.levels);
@@ -362,7 +368,7 @@ titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_fr
         status = tit_number_plan_open(c, frame, &parts.numbers);
     }
     bool is_other = parts.numbers != NULL || parts.levels != NULL || parts.pairs != NULL;
-    if (status == TITELLUS_OK && *plan == NULL && !is_other && tit_cpu_has_vectors() && is_shape_known(c, frame)) {
+    if (status == TITELLUS_OK && *plan == NULL && !is_other && is_worth_lanes(frame) && is_shape_known(c, frame)) {
         status = tit_set_plan_open(c, frame, &parts.sets);
         is_other = parts.sets != NULL;
     }
