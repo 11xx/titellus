@@ -407,8 +407,8 @@ static inline uint32_t mix_pair(uint32_t here, uint32_t left) {
 }
 
 /*
- * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are, so
- * that all that are alike are.
+ * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are,
+ * so that all that are alike are.
  */
 static uint64_t find_changes_plain(const uint32_t *row, const uint32_t *above, uint32_t count) {
     uint64_t found = 0;

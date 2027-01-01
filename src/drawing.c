@@ -663,7 +663,7 @@ static uint64_t find_changes(const uint16_t *row, const uint16_t *above, uint32_
     return find_changes_plain(row, above, (count < 64U) ? count : 64U);
 }
 
-/* Whether some of the places where the drawing changes have come before in the group with what stands to their right. */
+/* Whether some places where the drawing changes have come before in the group with what stands to their right. */
 static bool has_echoes(const group *g) {
     enum { SLOT_BITS = 12, LEAST = 25 };
     uint32_t seen[1U << SLOT_BITS] = {0};

@@ -20,7 +20,7 @@ typedef struct tit_lane_codes {
 
 void tit_lanes_prepare(tit_lane_codes *lanes, const tit_stream_codes *codes, uint32_t count);
 
-/* Puts the last count numbers that are still missing in front of what each of the first eight streams, or of all, has. */
+/* Puts the last count numbers still missing in front of what each of the first eight streams, or of all, has. */
 void tit_lanes_put(const tit_lane_codes *lanes, const tit_stream_codes *codes,
                    const tit_packed *const numbers[TIT_MOST_STREAM_LANES], bool all, size_t count,
                    tit_backward ends[TIT_MOST_STREAM_LANES]);

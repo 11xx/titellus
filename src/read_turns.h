@@ -8,8 +8,8 @@
 
 /*
  * Groups of palette numbers that threads read in turns. Eight go side by side in a set, and there are seldom as many
- * sets as threads, or twice as many: whoever had none to read would wait for the rest of them. So a thread can lay a set
- * aside after some rows, and another one goes on with it. Which thread reads which set is up to the caller.
+ * sets as threads, or twice as many: whoever had none to read would wait for the rest of them. So a thread can lay a
+ * set aside after some rows, and another one goes on with it. Which thread reads which set is up to the caller.
  */
 typedef struct tit_turns tit_turns;
 

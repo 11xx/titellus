@@ -595,7 +595,7 @@ static bool is_part_of_picture(const sheet_work *w, const sheet *s, tit_view *pa
     return true;
 }
 
-/* Writes a sheet of drawings. What is part of the picture is read there, and all else from cells, which the caller drops. */
+/* Writes a sheet of drawings. What is part of the picture is read there, all else from cells. The caller drops them. */
 static bool put_drawings(sheet_work *w, const sheet *s, const tit_frame *frame, uint32_t **cells, bool *fits) {
     tit_view part;
     const bool is_part = is_part_of_picture(w, s, &part);
