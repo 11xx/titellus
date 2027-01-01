@@ -70,7 +70,7 @@ static bool make_channels(planes *p, const uint32_t *pixels, uint32_t width, uin
             return false;
         }
     }
-    p->type = tit_choose_transform(pixels, width, height, 1U, false, p->samples);
+    p->type = tit_choose_transform(pixels, width, height, p->samples);
     tit_transform_colours(pixels, count, p->type, false, p->samples);
     for (uint32_t i = 0; p->channels > 3U && i < count; ++i) {
         p->samples[3][i] = (int16_t)(pixels[i] >> 24U);

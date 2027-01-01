@@ -14,12 +14,13 @@ enum {
     MOST_PIXELS = 1 << 22, /* each channel of which takes eleven bytes while it is written */
     CHANNELS = TIT_LEARNED_PARTS,
     HEADER_BYTES = 32,
-    PRICED_PAIRS = 8, /* of rows, to choose the transform */
+    LOOKED_AT = 8, /* rows, to tell whether pixels are often repeated */
+    TRANSFORM = 6, /* all sheets have the same, as prices beforehand did not tell which one is best */
     STRETCH = 16, /* samples taken side by side: one place says more than its neighbours */
     AROUND = 2, /* rows above a stretch, and samples beside it, that are looked at for it */
     WINDOW = STRETCH + 2 * AROUND,
     STRETCHES_AT_ONCE = 64,
-    MOST_SAMPLES = 1 << 16, /* of each channel, but for the last stretch; otherwise half of the pixels, */
+    MOST_SAMPLES = 1 << 15, /* of each channel, but for the last stretch; otherwise a third of the pixels, */
     LEAST_SAMPLES = 1 << 12, /* or so many */
 };
 
@@ -55,7 +56,6 @@ typedef struct groups_job {
     uint32_t count;
     uint32_t threads;
     learned_worker *workers;
-    uint32_t type; /* of the transform */
     uint32_t stretches;
     uint64_t step; /* pixels from the part of one stretch to that of the next */
     tit_learned_samples samples[CHANNELS];
@@ -111,50 +111,26 @@ static void load_planes(const groups_job *job, const learned_worker *w, const wi
     for (uint32_t y = 0; y < from->height; ++y) {
         int16_t *const first = w->samples + (size_t)y * from->width;
         int16_t *const to[3] = {first, first + area, first + 2U * area};
-        tit_transform_colours(job->pixels->cells[from->y + y] + from->x, from->width, job->type, true, to);
+        tit_transform_colours(job->pixels->cells[from->y + y] + from->x, from->width, TRANSFORM, true, to);
     }
     if (job->channels == CHANNELS) {
         memset(w->samples + 3U * area, 0, area * sizeof *w->samples); /* the alpha of cells */
     }
 }
 
-/* Whether enough pixels of the lower rows of pairs are what stands left of them or above. */
-static bool is_repeated(const uint32_t *pixels, uint32_t width, uint32_t pairs) {
+/* Whether enough pixels of some rows are what stands left of them or above. */
+static bool is_repeated(const tit_pixels *p) {
+    const uint32_t rows = (p->height / 2U < LOOKED_AT) ? p->height / 2U : LOOKED_AT;
     size_t equal = 0;
-    for (uint32_t i = 0; i < pairs; ++i) {
-        const uint32_t *above = pixels + (size_t)i * 2U * width;
-        const uint32_t *row = above + width;
-        for (uint32_t x = 1; x < width; ++x) {
+    for (uint32_t i = 0; i < rows; ++i) {
+        const uint32_t y = (uint32_t)((2U * (uint64_t)i + 1U) * p->height / (2U * rows));
+        const uint32_t *row = p->cells[y];
+        const uint32_t *above = p->cells[y - 1U];
+        for (uint32_t x = 1; x < p->width; ++x) {
             equal += row[x] == row[x - 1U] || row[x] == above[x];
         }
     }
-    return (float)equal >= least_repeated * (float)((size_t)pairs * (width - 1U));
-}
-
-/*
- * Looks at some rows of the picture: whether it suits, and which transform does. All groups have the same one, so
- * that the tree knows what it asks about.
- */
-static bool look_over(groups_job *job, bool *suits) {
-    const tit_pixels *v = job->pixels;
-    const uint32_t pairs = (v->height / 2U < PRICED_PAIRS) ? v->height / 2U : PRICED_PAIRS;
-    const size_t count = (size_t)v->width * pairs * 2U;
-    uint32_t *pixels = tit_new(count * sizeof *pixels);
-    int16_t *samples = tit_new(count * 3U * sizeof *samples);
-    const bool ok = pixels != NULL && samples != NULL;
-    for (uint32_t i = 0; ok && i < pairs; ++i) {
-        const uint32_t y = (uint32_t)(((uint64_t)i * 2U + 1U) * v->height / (2U * pairs)) - 1U;
-        memcpy(pixels + (size_t)i * 2U * v->width, v->cells[y], v->width * sizeof *pixels);
-        memcpy(pixels + ((size_t)i * 2U + 1U) * v->width, v->cells[y + 1U], v->width * sizeof *pixels);
-    }
-    if (ok) {
-        int16_t *const planes[3] = {samples, samples + count, samples + 2U * count};
-        *suits = is_repeated(pixels, v->width, pairs);
-        job->type = *suits ? tit_choose_transform(pixels, v->width, pairs * 2U, 2U, true, planes) : 0U;
-    }
-    tit_drop(pixels);
-    tit_drop(samples);
-    return ok;
+    return (float)equal >= least_repeated * (float)((size_t)rows * (p->width - 1U));
 }
 
 /* Takes samples from a stretch that lies somewhere in its part of all pixels. */
@@ -208,7 +184,7 @@ static void cut_samples(void *context, uint32_t worker, uint32_t channel) {
 static bool learn(groups_job *job, tit_pool *pool) {
     const uint64_t pixels = (uint64_t)job->pixels->width * job->pixels->height;
     const uint64_t few = (pixels < LEAST_SAMPLES) ? pixels : LEAST_SAMPLES;
-    const uint64_t part = (pixels / 2U < few) ? few : pixels / 2U;
+    const uint64_t part = (pixels / 3U < few) ? few : pixels / 3U;
     const uint32_t most = MOST_SAMPLES / STRETCH - 1U;
     job->stretches = (part / STRETCH < most) ? (uint32_t)(part / STRETCH) : most;
     job->step = pixels / job->stretches;
@@ -282,11 +258,10 @@ static bool make_codes(groups_job *job) {
     return ok;
 }
 
-static void put_group_header(tit_bits *out, uint32_t type) {
-    static const tit_u32 type_field = {.offset = {6U, 0U, 2U, 10U}, .bits = {0U, 2U, 4U, 6U}};
+static void put_group_header(tit_bits *out) {
     tit_put(out, 1U | 1U << 1U | 1U << 2U, 4U); /* the shared tree, default weights, one transform */
-    tit_put(out, 0U, 2U + 5U); /* of colours, from the first channel */
-    tit_put_u32(out, &type_field, type);
+    tit_put(out, 0U,
+            2U + 5U + 2U); /* of colours, from the first channel, and TRANSFORM, which the format calls usual */
 }
 
 static void list_group(void *context, uint32_t worker, uint32_t index) {
@@ -307,7 +282,7 @@ static void list_group(void *context, uint32_t worker, uint32_t index) {
         tit_learned_list_symbols(job->codes, job->tree->first[c], job->leaves + at, job->numbers + at, area,
                                  s->items + c * area);
     }
-    put_group_header(out, job->type);
+    put_group_header(out);
 }
 
 /* Writes all groups in the codes. */
@@ -329,13 +304,7 @@ static bool put_groups(groups_job *job, tit_pool *pool) {
     return ok;
 }
 
-static bool run_job(groups_job *job, tit_pool *pool, bool *fits) {
-    if (!look_over(job, fits)) {
-        return false;
-    }
-    if (!*fits) {
-        return true;
-    }
+static bool run_job(groups_job *job, tit_pool *pool) {
     if (!learn(job, pool)) {
         return false;
     }
@@ -403,7 +372,8 @@ static bool code(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uin
     };
     assert(group_dim <= WIDEST && pixels->cells != NULL);
     *fits = false;
-    if (pixels->width < STRETCH || pixels->height < 2U || (uint64_t)pixels->width * pixels->height > MOST_PIXELS) {
+    if (pixels->width < STRETCH || pixels->height < 2U || (uint64_t)pixels->width * pixels->height > MOST_PIXELS ||
+        !is_repeated(pixels)) {
         return true;
     }
     *photo = (tit_photo){.group_count = job.count};
@@ -413,13 +383,13 @@ static bool code(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uin
     job.codes = tit_new_zeroed(1U, sizeof *job.codes);
     job.symbols = tit_new_zeroed(job.count, sizeof *job.symbols);
     const bool ok = photo->groups != NULL && photo->group_bits != NULL && job.workers != NULL && job.codes != NULL &&
-                    job.symbols != NULL && run_job(&job, pool, fits);
+                    job.symbols != NULL && run_job(&job, pool);
     close_job(&job);
-    if (!ok || !*fits) {
-        *fits = false;
+    if (!ok) {
         tit_photo_release(photo);
-        return ok;
+        return false;
     }
+    *fits = true;
     photo->shared = (tit_section){.data = photo->shared_bits.data, .size = photo->shared_bits.len};
     for (uint32_t i = 0; i < photo->group_count; ++i) {
         photo->groups[i] = (tit_section){.data = photo->group_bits[i].data, .size = photo->group_bits[i].len};

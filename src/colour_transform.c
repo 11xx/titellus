@@ -66,12 +66,12 @@ static int32_t clamped_gradient(int32_t left, int32_t up, int32_t up_left) {
     return (up_left >= high) ? low : (up_left <= low) ? high : left + up - up_left;
 }
 
-/* What the gradient leaves of some rows of three planes, about. */
-static float price(int16_t *const planes[3], uint32_t width, uint32_t height, uint32_t step) {
+/* What the gradient leaves of all rows of three planes but the first, about. */
+static float price(int16_t *const planes[3], uint32_t width, uint32_t height) {
     float bits = 0.0F;
     for (uint32_t k = 0; k < 3U; ++k) {
         uint32_t counts[PRICED_TOKENS] = {0};
-        for (uint32_t y = 1; y < height; y += step) {
+        for (uint32_t y = 1; y < height; ++y) {
             const int16_t *row = planes[k] + (size_t)y * width;
             const int16_t *up = row - width;
             for (uint32_t x = 1; x < width; ++x) {
@@ -87,13 +87,12 @@ static float price(int16_t *const planes[3], uint32_t width, uint32_t height, ui
     return bits;
 }
 
-uint32_t tit_choose_transform(const uint32_t *pixels, uint32_t width, uint32_t height, uint32_t step, bool are_cells,
-                              int16_t *const planes[3]) {
+uint32_t tit_choose_transform(const uint32_t *pixels, uint32_t width, uint32_t height, int16_t *const planes[3]) {
     uint32_t best = 0;
     float least = 0.0F;
     for (uint32_t i = 0; i < sizeof tried_types; ++i) {
-        tit_transform_colours(pixels, width * height, tried_types[i], are_cells, planes);
-        const float bits = price(planes, width, height, step);
+        tit_transform_colours(pixels, width * height, tried_types[i], false, planes);
+        const float bits = price(planes, width, height);
         if (i == 0U || bits < least) {
             least = bits;
             best = tried_types[i];
