@@ -17,7 +17,7 @@ enum {
     SPARSE_SLACK = 1024,
     DRAWING_PIXELS = 60000, /* in the box of a drawing, at least, */
     DRAWING_SHARE = 10, /* one in this many of which is marked */
-    WORDS_AT_ONCE = 64,
+    WORDS_AT_ONCE = 16,
     TANGLED = 4, /* cells for each pixel of the picture; pages of text have fewer than one */
 };
 
