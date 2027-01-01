@@ -1,6 +1,6 @@
 #include "read_levels.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     LANES = TIT_MOST_LANES,

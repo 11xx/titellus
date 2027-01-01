@@ -5,8 +5,8 @@
 #include "cpu.h"
 #include "learned_look.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 /*
@@ -136,7 +136,7 @@ tit_learned_walk *tit_learned_open_walk(const tit_tree *tree, uint32_t root, uin
         return NULL;
     }
     note_node(w, tree, root);
-    w->plain = plain || !tit_cpu_has_avx2();
+    w->plain = plain || !tit_cpu_has_vectors();
     bool ok = tit_open_look(&w->look, widest, w->look.properties, w->look.predictors);
     uint32_t steps = 0;
     for (uint32_t i = 0; ok && i < TIT_LEARNED_PROPERTIES; ++i) {
@@ -202,7 +202,7 @@ static void name_leaves_plainly(const leaf_set sets[AT_ONCE], finding found) {
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static void name_leaves_fast(const leaf_set sets[AT_ONCE], finding found) {
     static const uint8_t words[] = {0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 1, 0}; /* by which of the four are empty */
     for (uint32_t k = 0; k < AT_ONCE; ++k) {
@@ -283,7 +283,7 @@ static void walk_row_plainly(tit_learned_walk *w, const tit_learned_plane *p, ui
     walk_row(w, p, y, leaves, numbers, false);
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static void walk_row_fast(tit_learned_walk *w, const tit_learned_plane *p, uint32_t y, uint8_t *leaves,
                                    uint16_t *numbers) {
     walk_row(w, p, y, leaves, numbers, true);

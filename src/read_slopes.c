@@ -2,7 +2,7 @@
 
 #include "read_streams.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     LANES = TIT_LANES,
@@ -162,7 +162,7 @@ static bool is_shape_known(const tit_frame_context *c, const tit_read_frame *fra
 
 titellus_status tit_slope_lanes_open(const tit_frame_context *c, const tit_read_frame *frame, tit_slope_lanes **plan) {
     *plan = NULL;
-    if (!tit_cpu_has_avx2() || !is_shape_known(c, frame)) {
+    if (!tit_cpu_has_vectors() || !is_shape_known(c, frame)) {
         return TITELLUS_OK;
     }
     const tit_coding *coding = frame->coding;

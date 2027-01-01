@@ -12,8 +12,8 @@
 #include "memory.h"
 #include "prices.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -420,7 +420,7 @@ static uint64_t find_changes_plain(const uint32_t *row, const uint32_t *above, u
     return found;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static uint64_t find_changes_avx2(const uint32_t *row, const uint32_t *above) {
     enum { LANES = 8 };
     uint64_t found = 0;
@@ -446,8 +446,8 @@ TIT_AVX2 static uint64_t find_changes_avx2(const uint32_t *row, const uint32_t *
 #endif
 
 static uint64_t find_changes(const uint32_t *row, const uint32_t *above, uint32_t count) {
-#if TIT_X86
-    if (count >= LOOK_AT_ONCE && tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (count >= LOOK_AT_ONCE && tit_cpu_has_vectors()) {
         return find_changes_avx2(row, above);
     }
 #endif

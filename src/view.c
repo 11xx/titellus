@@ -15,9 +15,9 @@ static void load_plainly(const tit_view *v, uint32_t x, uint32_t y, uint32_t cou
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 /* Loads eight pixels at a time as long as that many bytes can be read, and returns how many. */
 TIT_AVX2 static uint32_t load_avx2(const tit_view *v, uint32_t x, uint32_t y, uint32_t count, uint32_t *restrict to) {
@@ -43,8 +43,8 @@ TIT_AVX2 static uint32_t load_avx2(const tit_view *v, uint32_t x, uint32_t y, ui
 
 void tit_load_pixels(const tit_view *v, uint32_t x, uint32_t y, uint32_t count, uint32_t *restrict to) {
     uint32_t done = 0;
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         done = load_avx2(v, x, y, count, to);
     }
 #endif

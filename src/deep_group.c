@@ -6,8 +6,8 @@
 #include "cpu.h"
 #include "memory.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -148,7 +148,7 @@ static void weigh_pixels(const colour_rows *rows, uint32_t x, uint32_t end, tit_
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 enum { LANES = 8 };
 
 TIT_AVX2 static ALWAYS_INLINE __m256i load(const int32_t *from) {
@@ -210,8 +210,8 @@ void tit_deep_weigh(const tit_deep_samples *samples, uint32_t width, uint32_t fi
         const size_t at = (size_t)y * STRIDE;
         const colour_rows rows = {{samples->channels[0] + at, samples->channels[1] + at, samples->channels[2] + at}};
         uint32_t x = 1;
-#if TIT_X86
-        if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+        if (tit_cpu_has_vectors()) {
             x = weigh_fast(&rows, x, width, costs);
         }
 #endif
@@ -246,7 +246,7 @@ static ALWAYS_INLINE void transform_rows(const tit_deep_samples *samples, uint32
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static void transform_fast(const tit_deep_samples *samples, uint32_t width, uint32_t first, uint32_t end,
                                     uint32_t transform) {
     transform_rows(samples, width, first, end, transform);
@@ -258,8 +258,8 @@ void tit_deep_transform(const tit_deep_samples *samples, uint32_t width, uint32_
     if (transform == TIT_NO_TRANSFORM) {
         return;
     }
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         transform_fast(samples, width, first, end, transform);
         return;
     }

@@ -2,9 +2,9 @@
 
 #include "cpu.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "weighted_lanes.h"
 
 /*
  * Lanes of 32 bits hold samples and errors in eighths. Errors of the parts go in pairs, 16 bits each, which suffice for
@@ -49,21 +49,10 @@ TIT_AVX2 static inline __m256i lower(__m256i v, int32_t first) {
     return _mm256_blend_epi32(turn_lanes(v), _mm256_castsi128_si256(_mm_cvtsi32_si128(first)), 1);
 }
 
-/* 2 to the power of 24 divided by numbers up to 64, rounded down. A float holds every quotient closely enough. */
-TIT_AVX2 static inline __m256i divide(__m256i by) {
-    return _mm256_cvttps_epi32(_mm256_div_ps(_mm256_set1_ps(16777216.0F), _mm256_cvtepi32_ps(by)));
-}
-
-/* The exponents of numbers, less that of the smallest that comes. */
-TIT_AVX2 static inline __m256i logarithm_above(__m256i v, int32_t least) {
-    const __m256i exponent = _mm256_srli_epi32(_mm256_castps_si256(_mm256_cvtepi32_ps(v)), 23);
-    return _mm256_sub_epi32(exponent, _mm256_set1_epi32(127 + least));
-}
-
 /* sizes only matter by their highest bits, which are those of the errors plus one, but at least that of 32. */
 TIT_AVX2 static inline __m256i weights_of(__m256i errors, __m256i sizes) {
-    const __m256i shift = logarithm_above(sizes, 5);
-    const __m256i quotient = divide(_mm256_add_epi32(_mm256_srlv_epi32(errors, shift), _mm256_set1_epi32(1)));
+    const __m256i shift = tit_logarithms_above(sizes, 5);
+    const __m256i quotient = tit_invert_lanes(_mm256_add_epi32(_mm256_srlv_epi32(errors, shift), _mm256_set1_epi32(1)));
     return _mm256_add_epi32(_mm256_srlv_epi32(_mm256_slli_epi32(quotient, 3), shift), _mm256_set1_epi32(4));
 }
 
@@ -80,7 +69,7 @@ TIT_AVX2 static inline __m256i weigh_lanes(const __m256i guesses[2], const __m25
     __m256i w3 = weights_of(_mm256_srli_epi32(errors[1], 16), _mm256_srli_epi32(sizes1, 16));
     __m256i sum = _mm256_add_epi32(_mm256_add_epi32(w0, w1), _mm256_add_epi32(w2, w3));
     /* Without the second highest bit, a conversion cannot round up to the next power of two. */
-    const __m256i shift = logarithm_above(_mm256_andnot_si256(_mm256_srli_epi32(sum, 1), sum), 4);
+    const __m256i shift = tit_logarithms_above(_mm256_andnot_si256(_mm256_srli_epi32(sum, 1), sum), 4);
     w0 = _mm256_srlv_epi32(w0, shift);
     w1 = _mm256_srlv_epi32(w1, shift);
     w2 = _mm256_srlv_epi32(w2, shift);
@@ -90,14 +79,8 @@ TIT_AVX2 static inline __m256i weigh_lanes(const __m256i guesses[2], const __m25
     sum = _mm256_madd_epi16(_mm256_add_epi16(pair0, pair1), one);
     __m256i total = _mm256_add_epi32(_mm256_madd_epi16(guesses[0], pair0), _mm256_madd_epi16(guesses[1], pair1));
     total = _mm256_add_epi32(total, _mm256_sub_epi32(_mm256_srli_epi32(sum, 1), _mm256_set1_epi32(1)));
-    const __m256i quotient = divide(sum);
-    const __m256i even = _mm256_mul_epi32(total, quotient);
-    const __m256i odd = _mm256_mul_epi32(_mm256_srli_epi64(total, 32), _mm256_srli_epi64(quotient, 32));
-    return _mm256_blend_epi32(_mm256_srli_epi64(even, 24), _mm256_slli_epi64(odd, 8), 0xAA);
-}
-
-TIT_AVX2 static inline __m256i pair(__m256i low, __m256i high) {
-    return _mm256_blend_epi16(low, _mm256_slli_epi32(high, 16), 0xAA);
+    const __m256i quotient = tit_invert_lanes(sum);
+    return tit_scaled_products(total, quotient);
 }
 
 /*
@@ -140,7 +123,7 @@ TIT_AVX2 static inline __attribute__((always_inline)) __m256i step_lanes(lane_st
         _mm256_add_epi32(_mm256_add_epi32(down, down), _mm256_add_epi32(across, _mm256_slli_epi32(across, 2)));
     const __m256i third = _mm256_add_epi32(_mm256_add_epi32(corners, error_right), slopes);
     const __m256i guess3 = _mm256_sub_epi32(up, _mm256_srai_epi32(third, 3));
-    const __m256i guesses[2] = {pair(guess0, guess1), pair(guess2, guess3)};
+    const __m256i guesses[2] = {tit_join_words(guess0, guess1), tit_join_words(guess2, guess3)};
 
     __m256i sums[2];
     for (uint32_t i = 0; i < 2U; ++i) {
@@ -171,7 +154,7 @@ TIT_AVX2 static inline __attribute__((always_inline)) __m256i step_lanes(lane_st
     guess = _mm256_blendv_epi8(_mm256_max_epi32(_mm256_min_epi32(guess, most), least), guess, alike);
     __m256i error = _mm256_sub_epi32(guess, sample);
 
-    const __m256i samples = pair(sample, sample);
+    const __m256i samples = tit_join_words(sample, sample);
     for (uint32_t i = 0; i < 2U; ++i) {
         const __m256i size = _mm256_abs_epi16(_mm256_sub_epi16(guesses[i], samples));
         s->parts[i] = _mm256_srli_epi16(_mm256_add_epi16(size, _mm256_set1_epi16(3)), 3);

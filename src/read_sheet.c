@@ -2,8 +2,8 @@
 
 #include "cpu.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -155,7 +155,7 @@ static void split_row(const int16_t *from, uint32_t width, uint32_t bytes, uint8
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* The bytes of eight pixels, which stand in 16 bits each; with 3 bytes for a pixel, the last 8 bytes are of no use. */
 TIT_AVX2 static inline __attribute__((always_inline)) __m256i join_bytes(__m256i first, __m256i second,
                                                                          uint32_t bytes) {
@@ -204,8 +204,8 @@ typedef struct lane_passage {
 static void split_rows(const tit_read_frame *sheet, const tit_lane_target *t, tit_area to) {
     const size_t stride = tit_ink_stride(sheet);
     const size_t bytes = (size_t)to.width * sheet->ink_bytes;
-#if TIT_X86
-    const bool has_avx2 = tit_cpu_has_avx2();
+#if TIT_VECTORS
+    const bool has_avx2 = tit_cpu_has_vectors();
 #endif
     for (uint32_t y = 0; y < to.height; ++y) {
         const int16_t *from = t->mixed + (ptrdiff_t)y * t->mixed_stride;
@@ -217,7 +217,7 @@ static void split_rows(const tit_read_frame *sheet, const tit_lane_target *t, ti
             __builtin_prefetch(later + i, 1);
             __builtin_prefetch(later + stride + i, 1);
         }
-#if TIT_X86
+#if TIT_VECTORS
         if (has_avx2) {
             split_row_avx2(from, to.width, sheet->ink_bytes, low, low + stride);
             continue;

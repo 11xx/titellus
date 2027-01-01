@@ -7,8 +7,8 @@
 #include "memory.h"
 #include "photo_fixed_plan.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -207,7 +207,7 @@ static void put_row(channel_stream *s, const tit_fixed_row *row, uint32_t width)
     s->ends_in_zero = row->errors[width - 1U] == 0;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 enum {
     WORD = 56, /* bits that can be put at once */
     BLOCK = 4 * TIT_FIXED_RUN, /* numbers that are written together */
@@ -302,7 +302,7 @@ TIT_AVX2 static inline __attribute__((always_inline)) block_codes find_codes(con
     const __m128i of_high = _mm_setr_epi8(0, 9, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 12, 12, 12, 12);
     const __m128i raw_bits = _mm_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 0, 0, 0);
     const __m128i raw_masks = _mm_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 7, 15, 31, 63, 127, 0, 0, 0);
-    const __m128i powers = _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, (char)128, 0, 0, 0, 0, 0, 0, 0, 0);
+    const __m128i powers = _mm_setr_epi8(1, 2, 4, 8, 16, 32, 64, -128, 0, 0, 0, 0, 0, 0, 0, 0);
     const __m256i nibble = _mm256_set1_epi8(15);
     const __m256i zero = _mm256_setzero_si256();
     const __m256i all = _mm256_set1_epi8(-1); /* also stands for larger numbers */

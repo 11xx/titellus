@@ -21,9 +21,9 @@ typedef struct tit_lane_slot {
     uint32_t other_first; /* added to the place in the slot */
 } tit_lane_slot;
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 enum {
     TIT_LANE_BITS = 25, /* that a word holds from any bit of its first byte on */
@@ -73,10 +73,6 @@ bool tit_lane_streams_join(tit_guard *guard, const tit_lane_stream *streams, tit
 #define TIT_LANE_INLINE TIT_AVX2 static inline __attribute__((always_inline))
 #endif
 
-TIT_LANE_INLINE __m256i tit_pair(__m256i low, __m256i high) {
-    return _mm256_blend_epi16(low, _mm256_slli_epi32(high, 16), 0xAA);
-}
-
 /* Numbers of lanes as they are used for addresses. Through memory they cost less than one by one out of the vector. */
 TIT_LANE_INLINE void tit_spread(uint32_t at[TIT_LANES], __m256i v) {
     _mm256_store_si256((__m256i *)(void *)at, v);
@@ -85,6 +81,9 @@ TIT_LANE_INLINE void tit_spread(uint32_t at[TIT_LANES], __m256i v) {
 
 /* Eight looks into a table of 32 bits, or at any byte. On Zen 3 single loads beat the gathering instruction. */
 TIT_LANE_INLINE __m256i tit_look_up(const void *table, __m256i places, size_t size) {
+#if TIT_ARM
+    return _mm256_i32gather_epi32(table, places, size);
+#else
     const uint8_t *from = table;
     uint32_t at[TIT_LANES] __attribute__((aligned(32)));
     int32_t v[TIT_LANES];
@@ -95,6 +94,7 @@ TIT_LANE_INLINE __m256i tit_look_up(const void *table, __m256i places, size_t si
     const __m128i low = _mm_setr_epi32(v[0], v[1], v[2], v[3]);
     const __m128i high = _mm_setr_epi32(v[4], v[5], v[6], v[7]);
     return _mm256_inserti128_si256(_mm256_castsi128_si256(low), high, 1);
+#endif
 }
 
 /* Slots that the lanes point to, as one vector for each of their fields. */
@@ -160,7 +160,7 @@ TIT_LANE_INLINE __m256i tit_take_parts(const tit_lane_source *s, tit_lane_state 
     const __m256i is_low = _mm256_cmpeq_epi32(_mm256_srli_epi32(states, 16), _mm256_setzero_si256());
     const __m256i taken = _mm256_and_si256(is_low, _mm256_set1_epi32(16));
     __m256i bits = tit_load_bits(s, at->places);
-    at->states = _mm256_blendv_epi8(states, _mm256_blend_epi16(bits, _mm256_slli_epi32(states, 16), 0xAA), is_low);
+    at->states = _mm256_blendv_epi8(states, tit_join_words(bits, states), is_low);
     const __m256i used = _mm256_add_epi32(taken, raw);
     const __m256i lacks = _mm256_cmpgt_epi32(used, _mm256_set1_epi32(TIT_LANE_BITS));
     bits = _mm256_srlv_epi32(bits, taken);

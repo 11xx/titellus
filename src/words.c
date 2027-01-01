@@ -10,8 +10,8 @@
 #include "deep.h"
 #include "memory.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -360,7 +360,7 @@ static void fill_deep_stretch(const search *s, uint32_t base, uint32_t y, uint32
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* Makes cells of pixels, eight at a time, as long as no more than what is there is read. Returns how many. */
 TIT_AVX2 static uint32_t spread_pixels_avx2(const uint8_t *from, uint32_t bytes, uint32_t count, uint32_t base,
                                             uint32_t *to) {
@@ -400,8 +400,8 @@ static void fill_stretch(const search *s, const tit_mark *mark, const tit_word *
     const bool is_last = y + 1U == s->view->height && end == s->view->width; /* no byte lies behind the last pixel */
     const uint32_t whole = (s->view->bytes == 3U && is_last) ? end - x - 1U : end - x;
     uint32_t i = 0;
-#if TIT_X86
-    if (whole >= LONG_STRETCH && tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (whole >= LONG_STRETCH && tit_cpu_has_vectors()) {
         i = spread_pixels_avx2(from, s->view->bytes, whole, base, to);
         from += (size_t)i * s->view->bytes;
     }

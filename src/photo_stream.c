@@ -5,8 +5,8 @@
 #include "cpu.h"
 #include "memory.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -138,7 +138,7 @@ static void put_streams(const tit_stream_codes *codes, const tit_stream streams[
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /*
  * The same in two steps for a few thousand numbers at a time. Only the states have to wait for each other, so what
  * they give up is written down first, and joined with the raw bits in vectors afterwards.
@@ -326,7 +326,7 @@ void tit_stream_write(const tit_stream_codes *codes, tit_stream streams[TIT_STRE
         stops[i] = streams[i].room + tit_stream_room(streams[i].count);
         ends[i] = (tit_backward){.at = streams[i].room + tit_stream_room(streams[i].count), .state = TIT_ANS_INITIAL};
     }
-#if TIT_X86
+#if TIT_VECTORS
     if (!plain) {
         put_streams_fast(codes, streams, ends);
     } else {

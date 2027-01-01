@@ -30,10 +30,11 @@ void tit_scan_row_plain(const tit_view *v, uint32_t y, uint64_t *like_left, uint
     like_up[words - 1U] |= (y > 0U) ? beyond(v->width) : 0U;
 }
 
+#if TIT_VECTORS
+
+#include "vectors.h"
+
 #if TIT_X86
-
-#include <immintrin.h>
-
 /* One bit for each three, set where all three are. The words hold 192 bits of 64 pixels. */
 TIT_AVX2 static inline uint64_t join_thirds(uint64_t a, uint64_t b, uint64_t c) {
     const uint64_t first = UINT64_C(0x9249249249249249);
@@ -82,6 +83,53 @@ TIT_AVX2 static inline uint64_t same_fours(const uint8_t *a, const uint8_t *b, _
     return same;
 }
 
+#else
+
+/* A bit for each byte of 64, which is 0x00 or 0xFF. */
+static inline uint64_t join_bytes(const uint8x16_t v[4]) {
+    const uint8x16_t bit = (uint8x16_t)vdupq_n_u64(0x8040201008040201U);
+    const uint8x16_t low = vpaddq_u8(v[0] & bit, v[1] & bit);
+    const uint8x16_t high = vpaddq_u8(v[2] & bit, v[3] & bit);
+    const uint8x16_t fours = vpaddq_u8(low, high);
+    return vgetq_lane_u64((uint64x2_t)vpaddq_u8(fours, fours), 0);
+}
+
+/* 64 pixels of three bytes. */
+static inline uint64_t same_threes(const uint8_t *a, const uint8_t *b) {
+    uint8x16_t unlike = vdupq_n_u8(0);
+    for (size_t i = 0; i < 192U; i += 32U) {
+        unlike |= (vld1q_u8(a + i) ^ vld1q_u8(b + i)) | (vld1q_u8(a + i + 16U) ^ vld1q_u8(b + i + 16U));
+    }
+    if (_mm_testz_si128(unlike, unlike) != 0) {
+        return ~UINT64_C(0);
+    }
+    uint8x16_t same[4];
+    for (size_t i = 0; i < 4U; ++i) {
+        const uint8x16x3_t x = vld3q_u8(a + i * 48U);
+        const uint8x16x3_t y = vld3q_u8(b + i * 48U);
+        same[i] = vceqzq_u8((x.val[0] ^ y.val[0]) | (x.val[1] ^ y.val[1]) | (x.val[2] ^ y.val[2]));
+    }
+    return join_bytes(same);
+}
+
+/* 64 pixels of four bytes, less the bits that have no meaning. */
+static inline uint64_t same_fours(const uint8_t *a, const uint8_t *b, __m256i ignored) {
+    uint8x16_t unlike[4];
+    for (size_t i = 0; i < 4U; ++i) {
+        uint16x8_t halves[2];
+        for (size_t k = 0; k < 2U; ++k) {
+            const uint8_t *x = a + i * 64U + k * 32U;
+            const uint8_t *y = b + i * 64U + k * 32U;
+            const uint32x4_t low = (uint32x4_t)vbicq_u8(vld1q_u8(x) ^ vld1q_u8(y), ignored.low);
+            const uint32x4_t high = (uint32x4_t)vbicq_u8(vld1q_u8(x + 16U) ^ vld1q_u8(y + 16U), ignored.low);
+            halves[k] = vuzp1q_u16((uint16x8_t)vtstq_u32(low, low), (uint16x8_t)vtstq_u32(high, high));
+        }
+        unlike[i] = vuzp1q_u8((uint8x16_t)halves[0], (uint8x16_t)halves[1]);
+    }
+    return ~join_bytes(unlike);
+}
+#endif
+
 TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, const uint64_t *left_above, uint64_t *like_left,
                                    uint64_t *like_up) {
     const uint8_t *row = v->pixels + y * v->stride;
@@ -129,8 +177,8 @@ TIT_AVX2 static void scan_row_avx2(const tit_view *v, uint32_t y, const uint64_t
 #endif
 
 void tit_scan_row(const tit_view *v, uint32_t y, const uint64_t *left_above, uint64_t *like_left, uint64_t *like_up) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         scan_row_avx2(v, y, left_above, like_left, like_up);
         return;
     }

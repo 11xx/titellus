@@ -7,8 +7,8 @@
 #include "deep.h"
 #include "memory.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -49,7 +49,7 @@ static uint32_t find_steps(const uint8_t *row, uint32_t first, uint32_t end, tit
     return count;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static uint32_t find_steps_avx2(const uint8_t *row, uint32_t first, uint32_t end, tit_step *to) {
     uint32_t count = 0;
     uint32_t x = first;
@@ -71,8 +71,8 @@ TIT_AVX2 static uint32_t find_steps_avx2(const uint8_t *row, uint32_t first, uin
 
 uint32_t tit_find_alpha_steps(const uint8_t *row, uint32_t width, tit_step *to) {
     to[0] = (tit_step){.x = 0U, .colour = row[3]};
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         return 1U + find_steps_avx2(row, 1U, width, to + 1);
     }
 #endif

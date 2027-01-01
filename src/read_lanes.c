@@ -4,8 +4,9 @@
 #include "read_numbers.h"
 #include "read_pairs.h"
 #include "read_set_lanes.h"
+#include "weighted_lanes.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     LANES = TIT_LANES,
@@ -348,7 +349,7 @@ titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_fr
     tit_lane_plan parts = {.channels = tit_plane_count(&c->kinds)};
     titellus_status status = TITELLUS_OK;
     *plan = NULL;
-    if (tit_cpu_has_avx2() && is_shape_known(c, frame)) {
+    if (tit_cpu_has_vectors() && is_shape_known(c, frame)) {
         status = open_photo(c, frame, plan);
         if (status == TITELLUS_OK && *plan == NULL) {
             status = tit_level_plan_open(c, frame, &parts.levels);
@@ -361,7 +362,7 @@ titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_fr
         status = tit_number_plan_open(c, frame, &parts.numbers);
     }
     bool is_other = parts.numbers != NULL || parts.levels != NULL || parts.pairs != NULL;
-    if (status == TITELLUS_OK && *plan == NULL && !is_other && tit_cpu_has_avx2() && is_shape_known(c, frame)) {
+    if (status == TITELLUS_OK && *plan == NULL && !is_other && tit_cpu_has_vectors() && is_shape_known(c, frame)) {
         status = tit_set_plan_open(c, frame, &parts.sets);
         is_other = parts.sets != NULL;
     }
@@ -479,21 +480,10 @@ TIT_LANE_INLINE __m256i widen(__m256i low, __m256i high, uint32_t half) {
     return (half == 0U) ? _mm256_unpacklo_epi16(low, high) : _mm256_unpackhi_epi16(low, high);
 }
 
-/* 2 to the power of 24 divided by numbers up to 64, rounded down. A float holds every quotient closely enough. */
-TIT_LANE_INLINE __m256i divide(__m256i by) {
-    return _mm256_cvttps_epi32(_mm256_div_ps(_mm256_set1_ps(16777216.0F), _mm256_cvtepi32_ps(by)));
-}
-
-/* The exponents of numbers, less that of the smallest that comes. */
-TIT_LANE_INLINE __m256i logarithm_above(__m256i v, int32_t least) {
-    const __m256i exponent = _mm256_srli_epi32(_mm256_castps_si256(_mm256_cvtepi32_ps(v)), 23);
-    return _mm256_sub_epi32(exponent, _mm256_set1_epi32(127 + least));
-}
-
 /* sizes have the leading bit of the errors plus one, or are 32 to 63 where that is less. */
 TIT_LANE_INLINE __m256i weights_of(__m256i errors, __m256i sizes) {
-    const __m256i shift = logarithm_above(sizes, 5);
-    const __m256i quotient = divide(_mm256_add_epi32(_mm256_srlv_epi32(errors, shift), _mm256_set1_epi32(1)));
+    const __m256i shift = tit_logarithms_above(sizes, 5);
+    const __m256i quotient = tit_invert_lanes(_mm256_add_epi32(_mm256_srlv_epi32(errors, shift), _mm256_set1_epi32(1)));
     return _mm256_add_epi32(_mm256_srlv_epi32(_mm256_slli_epi32(quotient, 3), shift), _mm256_set1_epi32(4));
 }
 
@@ -520,7 +510,7 @@ TIT_LANE_INLINE guess_weights find_weights(const __m256i errors[GUESSES], const 
     }
     const __m256i whole = _mm256_add_epi32(_mm256_add_epi32(w[0], w[1]), _mm256_add_epi32(w[2], w[3]));
     /* Without the second highest bit, a conversion cannot round up to the next power of two. */
-    const __m256i shift = logarithm_above(_mm256_andnot_si256(_mm256_srli_epi32(whole, 1), whole), 4);
+    const __m256i shift = tit_logarithms_above(_mm256_andnot_si256(_mm256_srli_epi32(whole, 1), whole), 4);
 #pragma GCC unroll 4
     for (uint32_t i = 0; i < GUESSES; ++i) {
         w[i] = _mm256_srlv_epi32(w[i], shift);
@@ -529,7 +519,7 @@ TIT_LANE_INLINE guess_weights find_weights(const __m256i errors[GUESSES], const 
     found.pairs[0] = _mm256_or_si256(w[0], _mm256_slli_epi32(w[1], 16));
     found.pairs[1] = _mm256_or_si256(w[2], _mm256_slli_epi32(w[3], 16));
     found.sum = _mm256_add_epi32(_mm256_add_epi32(w[0], w[1]), _mm256_add_epi32(w[2], w[3]));
-    found.quotient = divide(found.sum);
+    found.quotient = tit_invert_lanes(found.sum);
     return found;
 }
 
@@ -537,9 +527,7 @@ TIT_LANE_INLINE guess_weights find_weights(const __m256i errors[GUESSES], const 
 TIT_LANE_INLINE __m256i weigh_half(__m256i first, __m256i second, const guess_weights *w) {
     __m256i total = _mm256_add_epi32(_mm256_madd_epi16(first, w->pairs[0]), _mm256_madd_epi16(second, w->pairs[1]));
     total = _mm256_add_epi32(total, _mm256_sub_epi32(_mm256_srli_epi32(w->sum, 1), _mm256_set1_epi32(1)));
-    const __m256i even = _mm256_mul_epi32(total, w->quotient);
-    const __m256i odd = _mm256_mul_epi32(_mm256_srli_epi64(total, 32), _mm256_srli_epi64(w->quotient, 32));
-    return _mm256_blend_epi32(_mm256_srli_epi64(even, 24), _mm256_slli_epi64(odd, 8), 0xAA);
+    return tit_scaled_products(total, w->quotient);
 }
 
 TIT_LANE_INLINE __m256i weigh_guesses(const __m256i guesses[GUESSES], const guess_weights weights[HALVES],

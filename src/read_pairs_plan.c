@@ -2,7 +2,7 @@
 
 #include "frame.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     GIVEN = 56, /* bits that are put in front of a decoder to see what it makes of them */

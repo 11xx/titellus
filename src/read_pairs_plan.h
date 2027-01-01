@@ -33,7 +33,7 @@ typedef struct tit_pairs_plan {
     uint32_t pairs[TIT_PAIR_LEVELS << TIT_PAIR_CODE_LOOK];
 } tit_pairs_plan;
 
-#if TIT_X86
+#if TIT_VECTORS
 /* The frame has the shape of a photograph; see tit_lane_plan_open. plan stays null for other codes and trees. */
 titellus_status tit_pairs_plan_open(const tit_frame_context *c, const tit_read_frame *frame, tit_pairs_plan **plan);
 void tit_pairs_plan_close(tit_guard *guard, tit_pairs_plan *plan);

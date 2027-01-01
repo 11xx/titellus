@@ -2,7 +2,7 @@
 #include "read_numbers.h"
 #include "read_pairs.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     LANES = TIT_LANES,

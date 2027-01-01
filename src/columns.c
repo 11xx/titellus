@@ -75,9 +75,9 @@ static inline __attribute__((always_inline)) void sum_columns(column_sums *restr
     *sums = s;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 TIT_AVX2 static void sum_columns_avx2(column_sums *sums, const uint32_t *cells, uint32_t stride, uint32_t height,
                                       const tit_powers *powers) {
@@ -220,8 +220,8 @@ void tit_read_columns(const tit_words *found, const tit_word *w, const tit_power
     tit_column *columns = found->columns + w->columns;
     column_sums sums;
     uint32_t x = 0;
-#if TIT_X86
-    for (; tit_cpu_has_avx2() && x + TIT_BOX_STEP <= w->width; x += TIT_BOX_STEP) {
+#if TIT_VECTORS
+    for (; tit_cpu_has_vectors() && x + TIT_BOX_STEP <= w->width; x += TIT_BOX_STEP) {
         sum_columns_avx2(&sums, cells + x, w->width, w->height, powers);
         put_columns(columns + x, &sums, powers, 0U, TIT_BOX_STEP);
     }
@@ -234,9 +234,9 @@ void tit_read_columns(const tit_words *found, const tit_word *w, const tit_power
 }
 
 bool tit_can_read_boxes(const tit_view *view) {
-#if TIT_X86
+#if TIT_VECTORS
     const bool are_differences = view->deep == NULL || view->deep->scale > 0; /* and not names */
-    return are_differences && tit_cpu_has_avx2() && view->width >= TIT_BOX_STEP;
+    return are_differences && tit_cpu_has_vectors() && view->width >= TIT_BOX_STEP;
 #else
     (void)view;
     return false;
@@ -244,7 +244,7 @@ bool tit_can_read_boxes(const tit_view *view) {
 }
 
 bool tit_read_box(const tit_words *found, const tit_word *w, const tit_box_bits *bits, const tit_powers *powers) {
-#if TIT_X86
+#if TIT_VECTORS
     static const block_reader readers[2][2] = {{read_threes, read_fours}, {read_masked_threes, read_masked_fours}};
     const tit_view *v = found->view;
     const block_reader read = readers[bits->are_marks ? 1 : 0][(v->bytes == 4U) ? 1 : 0];
