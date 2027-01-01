@@ -299,6 +299,10 @@ TIT_AVX2 static void check_masks(const lanes *p, const lanes *q) {
     CHECK((uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(x)) == pairs);
     CHECK((_mm256_testz_si256(x, load(q)) != 0) == is_apart);
     CHECK((_mm256_testz_si256(x, x) != 0) == is_empty);
+    const uint32_t kept = a.u8[1] % 64U; /* bits, below others that do not count */
+    CHECK(_bzhi_u32(a.u32[1], (q->u32[0] & ~0xFFU) | kept) ==
+          ((kept < 32U) ? a.u32[1] & ((1U << kept) - 1U) : a.u32[1]));
+    CHECK(_lzcnt_u64(a.u64[2]) == ((a.u64[2] == 0U) ? 64U : (uint64_t)__builtin_clzll(a.u64[2])));
 
     union {
         uint64_t u64[64];

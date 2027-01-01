@@ -446,8 +446,9 @@ TIT_OF_TWO(scaled_products, scaled_products,
 #define tit_upper_products _mm256_upper_products
 #define tit_scaled_products _mm256_scaled_products
 
-static inline uint32_t _bzhi_u32(uint32_t v, uint32_t count) { /* below 32 */
-    return v & ((1U << count) - 1U);
+/* As the instruction does, this takes the count from the lowest byte, which has to be below 64. */
+static inline uint32_t _bzhi_u32(uint32_t v, uint32_t count) {
+    return v & (uint32_t)((UINT64_C(1) << (count % 64U)) - 1U);
 }
 
 static inline uint64_t _lzcnt_u64(uint64_t v) {
