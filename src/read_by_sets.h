@@ -1,8 +1,8 @@
 #ifndef TIT_READ_BY_SETS_H
 #define TIT_READ_BY_SETS_H
 
-#include "read_leaf_sets.h"
 #include "read_modular.h"
+#include "read_questions.h"
 
 /*
  * Reads rows of planes whose trees were learned from pictures and may ask about anything nearby. See

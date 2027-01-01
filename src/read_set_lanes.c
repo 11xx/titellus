@@ -1,5 +1,6 @@
 #include "read_set_lanes.h"
 
+#include "read_leaf_parts.h"
 #include "read_leaf_sets.h"
 
 #if TIT_X86
@@ -8,8 +9,9 @@ enum {
     LANES = TIT_LANES,
     SAMPLE = TIT_SET_SAMPLE,
     REACH = TIT_SET_REACH,
-    MOST_WORDS = TIT_SET_MOST_WORDS,
-    VECTOR_WORDS = 4,
+    HERE_AXES = 5, /* values that wait for the sample to the left, without the weighted error, */
+    PLAIN_AXES = HERE_AXES + 4, /* and those of the row above */
+    MOST_AXES = PLAIN_AXES + 2 * TIT_SET_BEFORE,
     /* An answer: the predictor, then how many low bits of a number stand in its token, and above them the offset. */
     PREDICTOR_BITS = 4,
     LOW_BITS = 4,
@@ -20,10 +22,24 @@ enum {
     CANCEL_ROWS = 64,
 };
 
+typedef struct leaf_answer {
+    uint32_t first; /* where the slots of its code start */
+    int32_t told; /* the rest of the answer */
+} leaf_answer;
+
 typedef struct set_channel {
-    tit_leaf_sets *sets;
-    int32_t answers[64 * MOST_WORDS]; /* of each leaf */
+    tit_leaf_sets *sets; /* or null when there are */
+    tit_leaf_parts *parts;
+    leaf_answer *answers;
 } set_channel;
+
+/* What stands in the tables of either kind. */
+typedef struct channel_view {
+    const uint16_t (*levels)[TIT_SET_VALUES];
+    const uint64_t *sets;
+    const leaf_answer *answers;
+    const tit_leaf_parts *parts; /* or null */
+} channel_view;
 
 struct tit_set_plan {
     uint32_t first; /* the streams that it is for, both within */
@@ -34,22 +50,25 @@ struct tit_set_plan {
     set_channel of[TIT_LANE_CHANNELS];
 };
 
-/* Whether lanes can add what the leaves say. */
-static bool pack_answers(set_channel *c, const tit_codes *codes, const tit_read_tree *tree) {
-    uint32_t leaves = 0;
+/* Packs what the leaves say for lanes. answers stays null when they cannot add it. */
+static titellus_status pack_answers(tit_guard *guard, set_channel *c, const tit_codes *codes,
+                                    const tit_read_tree *tree) {
     for (uint32_t i = 0; i < tree->count; ++i) {
         const tit_read_node *n = &tree->nodes[i];
-        leaves += (n->property == TIT_READ_LEAF) ? 1U : 0U;
         if (n->property == TIT_READ_LEAF && (n->value < -MOST_OFFSET || n->value > MOST_OFFSET)) {
-            return false;
+            return TITELLUS_OK;
         }
     }
-    for (uint32_t i = 0; i < leaves; ++i) {
-        const tit_leaf_answer *a = &c->sets->answers[i];
-        const uint32_t low = codes->configs[a->code].lsb;
-        c->answers[i] = a->offset * (1 << OFFSET_SHIFT) + (int32_t)(low << PREDICTOR_BITS | a->predictor);
+    const tit_leaf_answer *from = (c->parts != NULL) ? c->parts->answers : c->sets->answers;
+    const uint32_t count = (c->parts != NULL) ? c->parts->tables * TIT_PART_ANSWERS : (tree->count + 1U) / 2U;
+    c->answers = tit_guard_alloc(guard, count, sizeof *c->answers);
+    for (uint32_t i = 0; c->answers != NULL && i < count; ++i) {
+        const uint32_t low = codes->configs[from[i].code].lsb;
+        c->answers[i].first = from[i].first;
+        c->answers[i].told =
+            from[i].offset * (1 << OFFSET_SHIFT) + (int32_t)(low << PREDICTOR_BITS | from[i].predictor);
     }
-    return true;
+    return tit_guard_status(guard);
 }
 
 /* Narrows a range of streams, both ends within, to one for which a tree always says the same. */
@@ -76,8 +95,20 @@ static titellus_status open_channel(tit_guard *guard, const tit_coding *coding, 
         return tit_guard_status(guard);
     }
     const uint32_t earlier = (pruned->earlier < channel) ? pruned->earlier : channel;
-    const titellus_status status = tit_leaf_sets_open(guard, pruned, earlier, coding->codes.log_alphabet, &c->sets);
-    *fits = c->sets != NULL && c->sets->words <= (uint32_t)MOST_WORDS && pack_answers(c, &coding->codes, pruned);
+    tit_questions *questions;
+    titellus_status status = tit_questions_open(guard, pruned, earlier, &questions);
+    if (questions == NULL) {
+        return status;
+    }
+    status = tit_leaf_sets_open(guard, questions, coding->codes.log_alphabet, &c->sets);
+    if (status == TITELLUS_OK && c->sets == NULL) {
+        status = tit_leaf_parts_open(guard, questions, coding->codes.log_alphabet, &c->parts);
+    }
+    tit_questions_close(guard, questions);
+    if (status == TITELLUS_OK && (c->sets != NULL || c->parts != NULL)) {
+        status = pack_answers(guard, c, &coding->codes, pruned);
+    }
+    *fits = c->answers != NULL;
     return status;
 }
 
@@ -122,6 +153,8 @@ void tit_set_plan_close(tit_guard *guard, tit_set_plan *plan) {
     if (plan != NULL) {
         for (uint32_t i = 0; i < TIT_LANE_CHANNELS; ++i) {
             tit_leaf_sets_close(guard, plan->of[i].sets);
+            tit_leaf_parts_close(guard, plan->of[i].parts);
+            tit_guard_free(guard, plan->of[i].answers);
         }
         tit_guard_free(guard, plan->slots);
         tit_guard_free(guard, plan);
@@ -144,18 +177,33 @@ typedef struct near_lanes {
     __m256i guess; /* of the gradient, for the sample to the left */
 } near_lanes;
 
+/* Axes as lanes count them, behind those of the sample to the left. */
+enum {
+    UP = HERE_AXES,
+    UPPER_SLOPE,
+    UP_SLOPE,
+    RIGHT_SLOPE,
+};
+
+typedef enum set_kind {
+    ONE_WORD = 0,
+    ONE_VECTOR,
+    IN_PARTS,
+} set_kind;
+
 /* Where a row and those that it depends on lie, and what is known of it before it is read. */
 typedef struct row_view {
-    const set_channel *channel;
-    const uint64_t *row_set;
+    channel_view of;
+    const tit_set_stretch *row; /* the stretch that it lies in */
+    const tit_set_stretch *columns; /* or null */
     int16_t *here;
     const int16_t *up;
     const int16_t *up_up;
     size_t to_channel; /* from a sample to the same one of the next channel */
     uint32_t earlier;
-    uint32_t asked; /* of the pairs that hang on the sample to the left */
+    bool asks_left; /* for more than how far the sample to the left is from its upper one */
     bool is_top;
-    uint32_t vectors; /* of a set, or 0 for sets of one word */
+    set_kind kind;
 } row_view;
 
 /* Differences of samples, one of each lane, as places in a list of levels. */
@@ -191,85 +239,107 @@ TIT_LANE_INLINE __m256i load_set(const uint64_t *from) {
     return _mm256_loadu_si256((const __m256i *)(const void *)from);
 }
 
-/* The only leaf that is in all of some sets, each of so many vectors. */
-TIT_LANE_INLINE uint32_t find_leaf(const uint64_t *const *of, uint32_t sets, uint32_t vectors) {
-    uint32_t empty = 0;
-    __m256i any = _mm256_setzero_si256();
-#pragma GCC unroll 1
-    for (uint32_t i = 0; i < vectors; ++i) {
-        __m256i set = load_set(of[0] + (size_t)i * VECTOR_WORDS);
+/* The only leaf that is in all of some sets of one vector. */
+TIT_LANE_INLINE uint32_t find_in_vectors(const uint64_t *const *of, uint32_t sets) {
+    __m256i set = load_set(of[0]);
 #pragma GCC unroll 10
-        for (uint32_t k = 1; k < sets; ++k) {
-            set = _mm256_and_si256(set, load_set(of[k] + (size_t)i * VECTOR_WORDS));
-        }
-        const __m256i is_empty = _mm256_cmpeq_epi64(set, _mm256_setzero_si256());
-        empty |= (uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(is_empty)) << (VECTOR_WORDS * i);
-        any = _mm256_or_si256(any, set);
+    for (uint32_t k = 1; k < sets; ++k) {
+        set = _mm256_and_si256(set, load_set(of[k]));
     }
-    const __m128i half = _mm_or_si128(_mm256_castsi256_si128(any), _mm256_extracti128_si256(any, 1));
+    const __m256i is_empty = _mm256_cmpeq_epi64(set, _mm256_setzero_si256());
+    const uint32_t empty = (uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(is_empty));
+    const __m128i half = _mm_or_si128(_mm256_castsi256_si128(set), _mm256_extracti128_si256(set, 1));
     const __m128i one = _mm_or_si128(half, _mm_unpackhi_epi64(half, half));
     return (uint32_t)__builtin_ctz(~empty) * 64U + (uint32_t)__builtin_ctzll((uint64_t)_mm_cvtsi128_si64(one));
 }
 
-/* Finds the leaf of each lane at a column. */
-TIT_LANE_INLINE void find_leaves(const row_view *v, const near_lanes *n, uint32_t x, const uint64_t *column_set,
-                                 uint32_t leaves[LANES]) {
-    enum { SLOPES = 9 };
-    const tit_leaf_sets *s = v->channel->sets;
-    lane_values values[SLOPES + 2 * TIT_SET_BEFORE];
+/* The differences that questions are about, by their axes without the weighted error. */
+TIT_LANE_INLINE void find_values(const row_view *v, const near_lanes *n, uint32_t x, lane_values values[MOST_AXES]) {
     const __m256i right = v->is_top ? n->up : tit_load_lanes(v->up + (size_t)(x + 1U) * LANES);
     const __m256i up_up = v->is_top ? n->up : tit_load_lanes(v->up_up + (size_t)x * LANES);
     const __m256i slope = _mm256_sub_epi32(n->left, n->up_left);
-    const bool asks_left = (v->asked >> TIT_PAIR_LEFT & 1U) != 0U;
-    const bool asks_miss = (v->asked >> TIT_PAIR_MISS & 1U) != 0U;
-    if (asks_left) {
+    if (v->asks_left) {
         spread_values(&values[TIT_SET_LEFT], n->left);
         spread_values(&values[TIT_SET_OUTER_SLOPE], _mm256_sub_epi32(n->left, n->before));
+        spread_values(&values[TIT_SET_LEFT_LESS_GUESS], _mm256_sub_epi32(n->left, n->guess));
     }
     spread_values(&values[TIT_SET_GRADIENT], _mm256_add_epi32(slope, n->up));
     spread_values(&values[TIT_SET_LEFT_SLOPE], slope);
-    if (asks_miss) {
-        spread_values(&values[TIT_SET_LEFT_LESS_GUESS], _mm256_sub_epi32(n->left, n->guess));
-    }
-    lane_values *above = &values[5];
-    spread_values(&above[0], n->up);
-    spread_values(&above[1], _mm256_sub_epi32(n->up, up_up));
-    spread_values(&above[2], _mm256_sub_epi32(n->up_left, n->up));
-    spread_values(&above[3], _mm256_sub_epi32(n->up, right));
-    for (uint32_t k = 0; k < v->earlier; ++k) {
-        look_before(v, x, k, &values[SLOPES + 2U * k], &values[SLOPES + 2U * k + 1U]);
-    }
-#pragma GCC unroll 8
-    for (uint32_t i = 0; i < LANES; ++i) {
-        const uint64_t *of[2 + TIT_SET_PAIRS] = {v->row_set, column_set};
-        uint32_t pairs = 2;
-        of[pairs++] = s->sets + s->levels[TIT_SET_GRADIENT][values[TIT_SET_GRADIENT].of[i]] +
-                      s->levels[TIT_SET_LEFT_SLOPE][values[TIT_SET_LEFT_SLOPE].of[i]];
-        of[pairs++] = s->sets + s->levels[TIT_SET_UP][above[0].of[i]] + s->levels[TIT_SET_UPPER_SLOPE][above[1].of[i]];
-        of[pairs++] =
-            s->sets + s->levels[TIT_SET_UP_SLOPE][above[2].of[i]] + s->levels[TIT_SET_RIGHT_SLOPE][above[3].of[i]];
-        if (asks_left) {
-            of[pairs++] = s->sets + s->levels[TIT_SET_LEFT][values[TIT_SET_LEFT].of[i]] +
-                          s->levels[TIT_SET_OUTER_SLOPE][values[TIT_SET_OUTER_SLOPE].of[i]];
-        }
-        if (asks_miss) {
-            of[pairs++] = s->sets + s->levels[TIT_SET_LEFT_LESS_GUESS][values[TIT_SET_LEFT_LESS_GUESS].of[i]];
-        }
+    spread_values(&values[UP], n->up);
+    spread_values(&values[UPPER_SLOPE], _mm256_sub_epi32(n->up, up_up));
+    spread_values(&values[UP_SLOPE], _mm256_sub_epi32(n->up_left, n->up));
+    spread_values(&values[RIGHT_SLOPE], _mm256_sub_epi32(n->up, right));
 #pragma GCC unroll 3
-        for (uint32_t k = 0; k < v->earlier; ++k) {
-            of[pairs++] = s->sets + s->levels[TIT_SET_BEFORE_VALUES + 2U * k][values[SLOPES + 2U * k].of[i]] +
-                          s->levels[TIT_SET_BEFORE_VALUES + 2U * k + 1U][values[SLOPES + 2U * k + 1U].of[i]];
-        }
-        if (v->vectors > 0U) {
-            leaves[i] = find_leaf(of, pairs, v->vectors);
-        } else {
-            uint64_t set = of[0][0];
+    for (uint32_t k = 0; k < v->earlier; ++k) {
+        look_before(v, x, k, &values[PLAIN_AXES + 2U * k], &values[PLAIN_AXES + 2U * k + 1U]);
+    }
+}
+
+/* Where the set for a value of one lane lies, or how far on from the one of another value. */
+TIT_LANE_INLINE size_t place_of(const row_view *v, const lane_values *values, uint32_t axis, uint32_t lane) {
+    return v->of.levels[axis + ((axis >= HERE_AXES) ? 1U : 0U)][values[axis].of[lane]];
+}
+
+TIT_LANE_INLINE const uint64_t *set_of_pair(const row_view *v, const lane_values *values, uint32_t axis, uint32_t other,
+                                            uint32_t lane) {
+    return v->of.sets + place_of(v, values, axis, lane) + place_of(v, values, other, lane);
+}
+
+/* Finds the leaf of one lane in tables for pairs of values. */
+TIT_LANE_INLINE uint32_t find_in_sets(const row_view *v, const lane_values *values, uint32_t lane) {
+    const uint64_t *of[2 + TIT_SET_PAIRS] = {v->of.sets + v->row->place};
+    uint32_t sets = 1;
+    of[sets++] = set_of_pair(v, values, TIT_SET_GRADIENT, TIT_SET_LEFT_SLOPE, lane);
+    of[sets++] = set_of_pair(v, values, UP, UPPER_SLOPE, lane);
+    of[sets++] = set_of_pair(v, values, UP_SLOPE, RIGHT_SLOPE, lane);
+    if (v->asks_left) {
+        of[sets++] = set_of_pair(v, values, TIT_SET_LEFT, TIT_SET_OUTER_SLOPE, lane);
+        of[sets++] = v->of.sets + place_of(v, values, TIT_SET_LEFT_LESS_GUESS, lane);
+    }
+#pragma GCC unroll 3
+    for (uint32_t k = 0; k < v->earlier; ++k) {
+        of[sets++] = set_of_pair(v, values, PLAIN_AXES + 2U * k, PLAIN_AXES + 2U * k + 1U, lane);
+    }
+    if (v->columns != NULL) {
+        of[sets++] = v->of.sets + v->columns->place;
+    }
+    if (v->kind == ONE_VECTOR) {
+        return find_in_vectors(of, sets);
+    }
+    uint64_t set = of[0][0];
 #pragma GCC unroll 10
-            for (uint32_t k = 1; k < pairs; ++k) {
-                set &= of[k][0];
-            }
-            leaves[i] = (uint32_t)__builtin_ctzll(set);
+    for (uint32_t k = 1; k < sets; ++k) {
+        set &= of[k][0];
+    }
+    return (uint32_t)__builtin_ctzll(set);
+}
+
+/* The same in the tables of a tree in parts. */
+TIT_LANE_INLINE uint32_t find_in_parts(const row_view *v, const lane_values *values, uint32_t lane) {
+    size_t places[MOST_AXES + 2];
+    uint32_t count = 0;
+    uint64_t allowed = UINT64_MAX;
+#pragma GCC unroll 16
+    for (uint32_t i = 0; i < PLAIN_AXES + 2U * v->earlier; ++i) {
+        places[count] = place_of(v, values, i, lane);
+        allowed &= v->of.sets[places[count++]];
+    }
+    places[count] = v->row->place;
+    allowed &= v->of.sets[places[count++]];
+    places[count] = (v->columns != NULL) ? v->columns->place : v->row->place;
+    allowed &= v->of.sets[places[count++]];
+    for (;;) { /* more than once only when a part has leaves for all levels, but none for them together */
+        const uint32_t part = (uint32_t)__builtin_ctzll(allowed);
+        const uint64_t *table = v->of.sets + v->of.parts->starts[part];
+        uint64_t set = UINT64_MAX;
+#pragma GCC unroll 18
+        for (uint32_t i = 0; i < count; ++i) {
+            set &= table[places[i]];
         }
+        if (set != 0U) {
+            return v->of.parts->first_answers[part] + (uint32_t)__builtin_ctzll(set);
+        }
+        allowed &= allowed - 1U;
     }
 }
 
@@ -295,25 +365,25 @@ TIT_LANE_INLINE __m256i guess_by(__m256i answers, const near_lanes *n) {
 }
 
 /* Reads one sample of every lane. ended has all bits of the lanes that are behind the end of their row. */
-TIT_LANE_INLINE void step(reader *r, const row_view *v, near_lanes *n, uint32_t x, const uint64_t *column_set,
-                          __m256i ended) {
-    uint32_t leaves[LANES] __attribute__((aligned(32)));
+TIT_LANE_INLINE void step(reader *r, const row_view *v, near_lanes *n, uint32_t x, __m256i ended) {
+    lane_values values[MOST_AXES];
     const uint8_t *from[LANES];
     uint32_t inside[LANES] __attribute__((aligned(32)));
-    int32_t answers[LANES];
+    int32_t told_of[LANES];
     if (v->is_top) {
         n->up = n->up_left = n->left;
     }
-    find_leaves(v, n, x, column_set, leaves);
+    find_values(v, n, x, values);
     tit_spread(inside, tit_slot_numbers(&r->source, r->at.states));
 #pragma GCC unroll 8
     for (uint32_t i = 0; i < LANES; ++i) {
-        from[i] = (const uint8_t *)(r->source.slots + (v->channel->sets->answers[leaves[i]].first + inside[i]));
-        answers[i] = v->channel->answers[leaves[i]];
+        const uint32_t leaf = (v->kind == IN_PARTS) ? find_in_parts(v, values, i) : find_in_sets(v, values, i);
+        from[i] = (const uint8_t *)(r->source.slots + (v->of.answers[leaf].first + inside[i]));
+        told_of[i] = v->of.answers[leaf].told;
     }
     const __m256i told =
-        _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_setr_epi32(answers[0], answers[1], answers[2], answers[3])),
-                                _mm_setr_epi32(answers[4], answers[5], answers[6], answers[7]), 1);
+        _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_setr_epi32(told_of[0], told_of[1], told_of[2], told_of[3])),
+                                _mm_setr_epi32(told_of[4], told_of[5], told_of[6], told_of[7]), 1);
     __m256i slot[4];
     tit_load_slots(from, slot);
     const tit_lane_state start = r->at;
@@ -341,102 +411,101 @@ TIT_LANE_INLINE void step(reader *r, const row_view *v, near_lanes *n, uint32_t 
     }
 }
 
-#define ALL_4 UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX
-
-TIT_LANE_INLINE void read_row(reader *r, row_view v, const uint32_t widths[LANES], uint32_t asked, uint32_t earlier,
-                              bool is_top, uint32_t vectors) {
-    static const uint64_t all[MOST_WORDS] = {ALL_4, ALL_4, ALL_4, ALL_4};
-    const tit_leaf_sets *s = v.channel->sets;
-    const tit_set_stretch *column = s->columns;
+TIT_LANE_INLINE void read_row(reader *r, row_view v, const uint32_t widths[LANES]) {
     reader local = *r; /* a copy that nothing else points to stays in registers */
-    v.asked = asked;
-    v.earlier = earlier;
-    v.is_top = is_top;
-    v.vectors = vectors;
     uint32_t widest = 0;
     for (uint32_t i = 0; i < LANES; ++i) {
         widest = (widths[i] > widest) ? widths[i] : widest;
     }
     near_lanes n;
-    n.up = is_top ? _mm256_setzero_si256() : tit_load_lanes(v.up);
+    n.up = v.is_top ? _mm256_setzero_si256() : tit_load_lanes(v.up);
     n.left = n.before = n.up_left = n.up;
     n.guess = _mm256_setzero_si256();
     const __m256i ends = _mm256_loadu_si256((const __m256i *)(const void *)widths);
     for (uint32_t x = 0; x < widest; ++x) {
-        const uint64_t *column_set = all;
-        if (column != NULL) {
-            column += (x > column->last) ? 1U : 0U;
-            column_set = s->sets + column->place;
+        if (v.columns != NULL) {
+            v.columns += (x > v.columns->last) ? 1U : 0U;
         }
-        step(&local, &v, &n, x, column_set, _mm256_cmpgt_epi32(_mm256_set1_epi32((int32_t)x + 1), ends));
+        step(&local, &v, &n, x, _mm256_cmpgt_epi32(_mm256_set1_epi32((int32_t)x + 1), ends));
     }
     *r = local;
 }
 
 typedef void (*row_reader)(reader *r, row_view v, const uint32_t widths[LANES]);
 
-#define ROW_READER(name, asked, earlier, is_top, vectors)                                                              \
+/* A loop of its own for what stays the same all the way. */
+#define ROW_READER(name, the_kind, the_asks_left, the_earlier, the_is_top)                                             \
     TIT_AVX2 static void name(reader *r, row_view v, const uint32_t widths[LANES]) {                                   \
-        read_row(r, v, widths, asked, earlier, is_top, vectors);                                                       \
+        v.kind = the_kind;                                                                                             \
+        v.asks_left = the_asks_left;                                                                                   \
+        v.earlier = the_earlier;                                                                                       \
+        v.is_top = the_is_top;                                                                                         \
+        read_row(r, v, widths);                                                                                        \
     }
 
-/* For sets of one word and of one vector, by the number of earlier channels that are asked for. */
-#define ROW_READERS(name, asked)                                                                                       \
-    ROW_READER(name##_narrow_0, asked, 0U, false, 0U)                                                                  \
-    ROW_READER(name##_narrow_1, asked, 1U, false, 0U)                                                                  \
-    ROW_READER(name##_narrow_2, asked, 2U, false, 0U)                                                                  \
-    ROW_READER(name##_wide_0, asked, 0U, false, 1U)                                                                    \
-    ROW_READER(name##_wide_1, asked, 1U, false, 1U)                                                                    \
-    ROW_READER(name##_wide_2, asked, 2U, false, 1U)                                                                    \
-    static const row_reader name[2][MOST_BEFORE + 1] = {{name##_narrow_0, name##_narrow_1, name##_narrow_2},           \
-                                                        {name##_wide_0, name##_wide_1, name##_wide_2}};
+/* By the number of earlier channels that are asked for. */
+#define ROW_READERS(name, kind, asks_left)                                                                             \
+    ROW_READER(name##_0, kind, asks_left, 0U, false)                                                                   \
+    ROW_READER(name##_1, kind, asks_left, 1U, false)                                                                   \
+    ROW_READER(name##_2, kind, asks_left, 2U, false)
 
-enum {
-    ASKS_SLOPE = 1 << TIT_PAIR_GRADIENT,
-    ASKS_ALL = ASKS_SLOPE | 1 << TIT_PAIR_LEFT | 1 << TIT_PAIR_MISS,
-};
+ROW_READERS(word_by_slope, ONE_WORD, false)
+ROW_READERS(word_by_left, ONE_WORD, true)
+ROW_READERS(vector_by_slope, ONE_VECTOR, false)
+ROW_READERS(vector_by_left, ONE_VECTOR, true)
+ROW_READERS(parts, IN_PARTS, true)
+ROW_READER(read_any, v.kind, true, v.earlier, v.is_top)
 
-ROW_READERS(by_slope, ASKS_SLOPE)
-ROW_READERS(by_all, ASKS_ALL)
-ROW_READER(read_any, ASKS_ALL, v.earlier, false, v.vectors)
-ROW_READER(read_top, ASKS_ALL, v.earlier, true, v.vectors)
+static row_reader find_reader(const row_view *v) {
+    static const row_reader readers[3][2][MOST_BEFORE + 1] = {
+        [ONE_WORD] = {{word_by_slope_0, word_by_slope_1, word_by_slope_2},
+                      {word_by_left_0, word_by_left_1, word_by_left_2}},
+        [ONE_VECTOR] = {{vector_by_slope_0, vector_by_slope_1, vector_by_slope_2},
+                        {vector_by_left_0, vector_by_left_1, vector_by_left_2}},
+        [IN_PARTS] = {{parts_0, parts_1, parts_2}, {parts_0, parts_1, parts_2}},
+    };
+    return (v->is_top || v->earlier > MOST_BEFORE) ? read_any : readers[v->kind][v->asks_left ? 1U : 0U][v->earlier];
+}
 
-static row_reader find_reader(const tit_leaf_sets *s, bool is_top) {
-    if (is_top) {
-        return read_top;
+static row_view open_view(const set_channel *c) {
+    const uint32_t beside_slope = 1U << TIT_PAIR_LEFT | 1U << TIT_PAIR_MISS;
+    if (c->parts != NULL) {
+        const tit_leaf_parts *p = c->parts;
+        return (row_view){.of = {p->levels, p->sets_of, c->answers, p},
+                          .row = p->rows,
+                          .columns = p->columns,
+                          .earlier = p->earlier,
+                          .asks_left = true,
+                          .kind = IN_PARTS};
     }
-    if (s->words > VECTOR_WORDS || s->earlier > MOST_BEFORE) {
-        return read_any;
-    }
-    const uint32_t is_wide = (s->words > 1U) ? 1U : 0U;
-    return ((s->asked & (ASKS_ALL & ~ASKS_SLOPE)) == 0U) ? by_slope[is_wide][s->earlier] : by_all[is_wide][s->earlier];
+    const tit_leaf_sets *s = c->sets;
+    return (row_view){.of = {s->levels, s->sets, c->answers, NULL},
+                      .row = s->rows,
+                      .columns = s->columns,
+                      .earlier = s->earlier,
+                      .asks_left = (s->asked & beside_slope) != 0U,
+                      .kind = (s->words == 1U) ? ONE_WORD : ONE_VECTOR};
 }
 
 static titellus_status read_channels(tit_guard *guard, const tit_set_plan *plan, reader *r, tit_lane_batch *b) {
     for (uint32_t c = 0; c < plan->channels; ++c) {
-        const tit_leaf_sets *s = plan->of[c].sets;
-        const tit_set_stretch *stretch = s->rows;
+        row_view v = open_view(&plan->of[c]);
         if (!tit_guard_spend(guard, (uint64_t)b->width * b->height * LANES)) {
             return tit_guard_status(guard);
         }
         for (uint32_t y = 0; y < b->height; ++y) {
             int16_t *here = b->samples + c * b->channel + y * b->row;
-            stretch += (y > stretch->last) ? 1U : 0U;
-            const row_view v = {
-                .channel = &plan->of[c],
-                .row_set = s->sets + stretch->place,
-                .here = here,
-                .up = here - ((y > 0U) ? b->row : 0U),
-                .up_up = here - ((y < 2U) ? y : 2U) * b->row,
-                .to_channel = b->channel,
-                .earlier = s->earlier,
-                .vectors = s->words / VECTOR_WORDS,
-            };
+            v.row += (y > v.row->last) ? 1U : 0U;
+            v.here = here;
+            v.up = here - ((y > 0U) ? b->row : 0U);
+            v.up_up = here - ((y < 2U) ? y : 2U) * b->row;
+            v.to_channel = b->channel;
+            v.is_top = y == 0U;
             uint32_t widths[LANES];
             for (uint32_t i = 0; i < LANES; ++i) {
                 widths[i] = (y < r->heights[i]) ? r->widths[i] : 0U;
             }
-            find_reader(s, y == 0U)(r, v, widths);
+            find_reader (&v)(r, v, widths);
             /* What stands to the upper right of the last column is what stands above it. */
             for (uint32_t i = 0; i < LANES; ++i) {
                 if (widths[i] > 0U) {
