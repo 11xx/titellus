@@ -88,6 +88,24 @@ void tit_number_row(const tit_pixel_row *row, const uint16_t *ways, uint32_t sta
     number_row(row, ways, start, numbers, symbols);
 }
 
+#if TIT_X86
+TIT_AVX2 static void make_symbols_avx2(const uint16_t *numbers, const uint16_t *ways, uint32_t count, uint32_t *wide,
+                                       tit_symbol *symbols) {
+    find_symbols(numbers, ways, count, wide, symbols);
+}
+#endif
+
+void tit_make_symbols(const uint16_t *numbers, const uint16_t *ways, uint32_t count, tit_symbol *symbols) {
+    uint32_t wide[TIT_MOST_IN_ROW]; /* which nobody asks for */
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        make_symbols_avx2(numbers, ways, count, wide, symbols);
+        return;
+    }
+#endif
+    find_symbols(numbers, ways, count, wide, symbols);
+}
+
 /* The token of tit_indexed_config for each change, as find_symbols has it. */
 static inline __attribute__((always_inline)) void
 find_tokens(const uint16_t *restrict here, const uint16_t *restrict from, uint32_t width, uint8_t *restrict tokens) {
@@ -147,8 +165,8 @@ uint32_t tit_sum_costs(const tit_symbol *symbols, uint32_t count, const tit_toke
     return sum;
 }
 
-/* Counts symbols. Those of even areas are all alike, and adding them one by one would wait for each sum in turn. */
-static void count_symbols(tit_counts *counts, const tit_symbol *symbols, uint32_t count) {
+/* Those of even areas are all alike, and adding them one by one would wait for each sum in turn. */
+void tit_count_symbols(tit_counts *counts, const tit_symbol *symbols, uint32_t count) {
     enum { TOGETHER = 4 };
     uint32_t i = 0;
     for (; i + TOGETHER <= count; i += TOGETHER) {
@@ -173,7 +191,7 @@ void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copies *copies, 
     uint32_t at = 0;
     for (size_t i = 0; i <= copies->count; ++i) {
         const uint32_t next = (i < copies->count) ? copies->items[i].at : count;
-        count_symbols(s->counts, all + at, next - at);
+        tit_count_symbols(s->counts, all + at, next - at);
         if (i > 0U) {
             memmove(s->items + s->count, all + at, (next - at) * sizeof *all);
         }

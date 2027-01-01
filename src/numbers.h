@@ -35,6 +35,12 @@ static inline uint16_t tit_way_of(uint32_t context, tit_predictor predictor) {
 void tit_number_row(const tit_pixel_row *row, const uint16_t *ways, uint32_t start, uint32_t *numbers,
                     tit_symbol *symbols);
 
+/* The symbols of at most TIT_MOST_IN_ROW numbers, in the contexts of their ways. They are not counted. */
+void tit_make_symbols(const uint16_t *numbers, const uint16_t *ways, uint32_t count, tit_symbol *symbols);
+
+/* Counts symbols, which is fastest where many are alike. */
+void tit_count_symbols(tit_counts *counts, const tit_symbol *symbols, uint32_t count);
+
 enum { TIT_GUESSES = 3 }; /* of what a pixel counts from: the start, the pixel to the left, the one above */
 
 /* The tokens that the pixels of a row would have with each of the guesses for all of them. */
