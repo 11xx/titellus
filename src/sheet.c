@@ -24,7 +24,10 @@ enum {
     SPARSE_SHEET = 4, /* so many pixels are covered at least on a sheet that needs no more care */
     LEAST_RECUT = 1 << 14, /* pixels of a sheet that is worth it */
     PLACE_PIXELS = 64, /* that take as long as one more place, about */
-    LOW_SHEET = 320, /* rows of letters that are in groups as wide as the sheet */
+    DENSE_FILL = 5, /* the same for letters */
+    DENSE_SHEET = 6,
+    LOW_SHEET = 128, /* rows of letters that are in groups as wide as the sheet */
+    LINE_ROWS = 16, /* of a sheet, for each of which one more may be there so that letters do not lie across lines */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
 
@@ -35,6 +38,7 @@ typedef struct sheet {
     tit_sheet_kind kind;
     bool is_part; /* of a long page, which has more sheets like it */
     tit_spot *corners; /* of each piece, whatever its sheet */
+    uint32_t grid; /* as for the packing of boxes */
     uint32_t width;
     uint32_t height;
     tit_stretch stretches[TIT_MAX_CLASSES];
@@ -66,6 +70,7 @@ static void fill_shelves(sheet *s, const uint64_t *keys, uint32_t count, uint32_
         const bool new_class = k > 0U && pixel_class != last;
         const bool new_height = s->kind == TIT_MAPS && k > 0U && size.y != height;
         height = size.y;
+        x = tit_clear_of_lines(x, size.x, s->grid);
         if (x + size.x > limit || new_class || new_height) {
             x = 0;
             y += shelf;
@@ -76,6 +81,7 @@ static void fill_shelves(sheet *s, const uint64_t *keys, uint32_t count, uint32_
             s->classes += 1U;
         }
         last = pixel_class;
+        y = (x == 0U) ? tit_clear_of_lines(y, size.y, s->grid) : y;
         s->corners[i] = (tit_spot){.x = x, .y = y};
         x += size.x;
         s->width = (x > s->width) ? x : s->width;
@@ -86,7 +92,7 @@ static void fill_shelves(sheet *s, const uint64_t *keys, uint32_t count, uint32_
 
 /* Fills the sheet more densely below what is there, which takes longer: what is left empty costs time for all. */
 static bool fill_densely(sheet *s, const uint64_t *keys, uint32_t count, uint32_t limit) {
-    const uint32_t top = s->height;
+    const tit_packing packing = {.limit = limit, .top = s->height, .grid = s->grid};
     tit_box *boxes = tit_new((size_t)count * sizeof *boxes);
     if (boxes == NULL) {
         return false;
@@ -95,12 +101,12 @@ static bool fill_densely(sheet *s, const uint64_t *keys, uint32_t count, uint32_
         const tit_spot size = size_of(s, (uint32_t)keys[k]);
         boxes[k] = (tit_box){.width = size.x, .height = size.y};
     }
-    const bool ok = tit_pack_boxes(boxes, count, limit);
+    const bool ok = tit_pack_boxes(boxes, count, &packing);
     for (uint32_t k = 0; ok && k < count; ++k) {
         const tit_box *b = &boxes[k];
-        s->corners[(uint32_t)keys[k]] = (tit_spot){.x = b->x, .y = top + b->y};
+        s->corners[(uint32_t)keys[k]] = (tit_spot){.x = b->x, .y = b->y};
         s->width = (b->x + b->width > s->width) ? b->x + b->width : s->width;
-        s->height = (top + b->y + b->height > s->height) ? top + b->y + b->height : s->height;
+        s->height = (b->y + b->height > s->height) ? b->y + b->height : s->height;
     }
     tit_drop(boxes);
     return ok;
@@ -149,6 +155,9 @@ static bool arrange(sheet *s) {
     if (keys == NULL) {
         return false;
     }
+    s->width = 0;
+    s->height = 0;
+    s->classes = 0;
     uint32_t own = 0;
     uint32_t limit = (s->kind == TIT_LETTERS) ? TIT_LETTER_WIDTH : TIT_PHOTO_WIDTH;
     uint64_t area = 0;
@@ -172,7 +181,7 @@ static bool arrange(sheet *s) {
         ok = fill_densely(s, keys, own, limit);
     } else {
         fill_shelves(s, keys, own, limit);
-        const bool is_sparse = (uint64_t)s->width * s->height * SPARSE_FILL > area * SPARSE_SHEET;
+        const bool is_sparse = (uint64_t)s->width * s->height * DENSE_FILL > area * DENSE_SHEET;
         if (s->kind == TIT_LETTERS && own <= MOST_PACKED && is_sparse) {
             ok = fill_classes_densely(s, keys, own, limit);
         }
@@ -182,6 +191,24 @@ static bool arrange(sheet *s) {
     tit_drop(keys);
     if (ok && s->kind == TIT_LETTERS) {
         settle_rows(s);
+    }
+    return ok;
+}
+
+/*
+ * A border between groups cuts letters, and hides from each side what the other holds. A low sheet has none. On higher
+ * ones, whose small groups readers take many at once, letters stay clear of them unless it takes too many rows.
+ */
+static bool arrange_letters(sheet *s) {
+    bool ok = arrange(s);
+    const uint32_t rows = s->height;
+    if (ok && rows > LOW_SHEET) {
+        s->grid = TIT_LETTER_GROUP;
+        ok = arrange(s);
+    }
+    if (ok && s->height > rows + rows / LINE_ROWS) {
+        s->grid = 0;
+        ok = arrange(s);
     }
     return ok;
 }
@@ -508,10 +535,6 @@ static bool choose_letters(tit_pool *pool, const tit_words *words, tit_matches *
     return ok;
 }
 
-/*
- * A border between groups cuts letters, and hides from each side what the other holds. Only on a higher sheet are there
- * enough small groups for readers to take many of them at once, which saves more time than the borders cost.
- */
 static uint32_t group_dim_of(const sheet *s) {
     if (s->kind != TIT_LETTERS) {
         return tit_drawing_group_dim(s->width, s->height);
@@ -618,7 +641,7 @@ static bool measure_recut(const tit_matches *m, tit_sheet_kind kind, uint32_t ro
         for (uint32_t i = 0; i < count; ++i) {
             boxes[i] = (tit_box){.width = (uint32_t)keys[i], .height = rows - (uint32_t)(keys[i] >> 32U)};
         }
-        ok = tit_pack_boxes(boxes, count, limit);
+        ok = tit_pack_boxes(boxes, count, &(tit_packing){.limit = limit});
     }
     uint64_t width = 0;
     uint64_t height = 0;
@@ -680,9 +703,6 @@ static bool cut_tall_pieces(sheet_work *w) {
     for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
         w->sheets[kind].corners = corners;
     }
-    s->width = 0;
-    s->height = 0;
-    s->classes = 0;
     return arrange(s);
 }
 
@@ -724,7 +744,7 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
     if (ok) {
         tit_pool_run(pool, 2U, do_first_job, &w);
         ok = !atomic_load(&w.failed) && cut_tall_pieces(&w) && tit_join_letters(&w.joined, matches) &&
-             arrange(&w.sheets[TIT_LETTERS]);
+             arrange_letters(&w.sheets[TIT_LETTERS]);
         corners = w.sheets[0].corners;
     }
     if (ok) {

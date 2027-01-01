@@ -8,12 +8,12 @@
 
 enum {
     USE_BITS = 14, /* that one more place of a cut takes, about, */
-    SOURCE_BITS = 36, /* and a cut besides */
-    PIXELS_OF_A_BIT = 4, /* empty ones on the sheet that cost as much */
+    SOURCE_BITS = 36, /* and a cut besides; an empty pixel on the sheet costs one at most */
     MAX_GAP = 24, /* columns between letters that follow each other */
     MAX_HEIGHT = 64, /* of a row */
+    MOST_GAIN = (1 << 16) - 1, /* that pairs are told apart by */
     LINE = 8, /* rows of the page that are looked at together */
-    ROUNDS = 3, /* each of which can double the letters in a cut */
+    ROUNDS = 2, /* each of which can double the letters in a cut */
     MOST_PLACES = 1 << 23, /* so that the table of pairs has free slots */
 };
 
@@ -70,6 +70,7 @@ static bool find_behind(joiner *w) {
     const tit_joined *j = w->to;
     uint32_t count = 0;
     uint32_t bottom = 0;
+    uint32_t right = 1;
     uint64_t *keys = tit_new((2U * (size_t)j->place_count + 1U) * sizeof *keys);
     for (uint32_t i = 0; keys != NULL && i < j->place_count; ++i) {
         const tit_place *p = &j->places[i];
@@ -77,6 +78,7 @@ static bool find_behind(joiner *w) {
         w->behind[i] = NONE;
         if (w->pieces[cut->piece].sheet == TIT_LETTERS) {
             keys[count++] = (uint64_t)p->x << 32U | i;
+            right |= p->x;
             bottom = (p->y + cut->height > bottom) ? p->y + cut->height : bottom;
         }
     }
@@ -88,7 +90,7 @@ static bool find_behind(joiner *w) {
         return false;
     }
     memset(last, UINT8_MAX, lines * sizeof *last);
-    tit_sort_keys(keys, keys + j->place_count, count, 32U, 64U);
+    tit_sort_keys(keys, keys + j->place_count, count, 32U, 64U - (uint32_t)__builtin_clz(right));
     for (uint32_t k = 0; k < count; ++k) {
         const uint32_t i = (uint32_t)keys[k];
         const tit_place *p = &j->places[i];
@@ -184,8 +186,7 @@ static bool join_rows(joiner *w, const pair *p, int64_t gain) {
     box.box_bottom = (other->box_bottom + y > head->box_bottom) ? other->box_bottom + y : head->box_bottom;
     box.box_width = x + other->box_width;
     const int64_t empty = area_of(&box) - area_of(head) - area_of(other);
-    if (box.box_width > TIT_MAX_PIECE_WIDTH || box.box_bottom - box.box_top > MAX_HEIGHT ||
-        empty >= gain * PIXELS_OF_A_BIT) {
+    if (box.box_width > TIT_MAX_PIECE_WIDTH || box.box_bottom - box.box_top > MAX_HEIGHT || empty >= gain) {
         return false;
     }
     *head = box;
@@ -262,13 +263,13 @@ static bool join_pairs(joiner *w, bool *has_joined) {
     for (uint32_t i = 0; keys != NULL && i < w->pair_count; ++i) {
         const int64_t gain = gain_of(w, &w->pairs[i]);
         if (gain > 0) {
-            keys[count++] = (uint64_t)(UINT32_MAX - (uint32_t)gain) << 32U | i;
+            keys[count++] = (uint64_t)(MOST_GAIN - ((gain < MOST_GAIN) ? gain : MOST_GAIN)) << 32U | i;
         }
     }
     if (keys == NULL) {
         return false;
     }
-    tit_sort_keys(keys, keys + w->pair_count, count, 32U, 64U);
+    tit_sort_keys(keys, keys + w->pair_count, count, 32U, 48U);
     for (uint32_t i = 0; i < w->to->cut_count; ++i) {
         w->reaches[i].has_changed = false;
     }
