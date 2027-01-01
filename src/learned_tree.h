@@ -17,7 +17,6 @@ typedef struct tit_learned_tree {
     uint16_t roots[TIT_LEARNED_PARTS]; /* the nodes that the branches of the parts begin with */
     uint16_t first[TIT_LEARNED_PARTS]; /* and the first leaf of each */
     uint32_t leaves;
-    float bits; /* of all numbers of the planes and their codes, about */
 } tit_learned_tree;
 
 /*

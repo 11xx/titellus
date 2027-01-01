@@ -590,7 +590,6 @@ static void choose_leaves(void *context, uint32_t worker, uint32_t index) {
 static uint32_t add_node(const joiner *j, const grower *g, uint32_t index) {
     const grown_node *n = &g->nodes[index];
     if (n->turn >= g->taken) {
-        j->out->bits += n->bits * g->samples->share;
         j->out->leaves += 1U;
         return tit_add_leaf(&j->out->tree, (tit_predictor)n->predictor, n->offset, 0U);
     }

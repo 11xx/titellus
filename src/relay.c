@@ -18,9 +18,10 @@ static bool finishes(const tit_relay *r) {
     return r->keeps || r->count - r->next >= r->threads;
 }
 
-/* Whether a resting piece can. The gate of one that is taken may be changing, so callers look at the state first. */
+/* Whether a piece rests and can go on. The gate of one that is taken may be changing, so its state comes first. */
 static bool can_go_on(const tit_relay_piece *p, uint32_t kind) {
-    return (kind == 0U || p->kind == kind) && (p->gate == NULL || atomic_load(p->gate));
+    return p->state == TIT_RELAY_RESTING && (kind == 0U || p->kind == kind) &&
+           (p->gate == NULL || atomic_load(p->gate));
 }
 
 /* The piece that is best taken next, or count. Only of the kind, if that is not 0. */
@@ -29,7 +30,7 @@ static uint32_t find_piece(const tit_relay *r, uint32_t last, uint32_t kind, uin
     const bool is_orderly = finishes(r);
     for (uint32_t i = 0; i < r->next; ++i) {
         const tit_relay_piece *p = &r->pieces[i];
-        if (p->state != TIT_RELAY_RESTING || !can_go_on(p, kind)) {
+        if (!can_go_on(p, kind)) {
             continue;
         }
         if (best == r->count || (is_orderly ? p->left < r->pieces[best].left : p->left > r->pieces[best].left)) {
@@ -41,8 +42,7 @@ static uint32_t find_piece(const tit_relay *r, uint32_t last, uint32_t kind, uin
     const bool is_new_better =
         is_new_there && (best == r->count || (!is_orderly && r->pieces[r->next].left > r->pieces[best].left));
     best = is_new_better ? r->next : best;
-    const bool is_former_fine = former < r->next && r->pieces[former].state == TIT_RELAY_RESTING &&
-                                can_go_on(&r->pieces[former], kind) &&
+    const bool is_former_fine = former < r->next && can_go_on(&r->pieces[former], kind) &&
                                 r->pieces[best].left - r->pieces[former].left <= r->pieces[best].left / CLEARLY;
     return (!is_orderly && is_former_fine) ? former : best;
 }
