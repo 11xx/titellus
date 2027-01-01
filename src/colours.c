@@ -79,6 +79,76 @@ uint32_t tit_colours_search(tit_colours *c, uint32_t value, uint32_t uses) {
     return c->count++;
 }
 
+static bool add_row_plain(tit_colours *c, const uint32_t *values, uint32_t count, uint32_t uses, uint16_t *numbers) {
+    bool ok = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t number = tit_colours_add(c, values[i], uses);
+        ok = ok && number != UINT32_MAX;
+        numbers[i] = (uint16_t)number;
+    }
+    return ok;
+}
+
+#if TIT_X86
+
+#include <immintrin.h>
+
+/* Looks for eight values at once in the slots where they are mostly found. The others are then added in their order. */
+TIT_AVX2 static bool add_eight(tit_colours *c, const uint32_t *values, uint32_t uses, uint16_t *numbers) {
+    enum { LANES = 8, SWAPPED = 0xD8 /* with the middle quarters in each other's place, as the slots come */ };
+    const __m256i value = _mm256_loadu_si256((const __m256i *)(const void *)values);
+    const __m256i mixed = _mm256_xor_si256(_mm256_mullo_epi32(value, _mm256_set1_epi32((int32_t)0x9E3779B1U)),
+                                           _mm256_srli_epi32(value, 15));
+    const __m256i slot = _mm256_srl_epi32(_mm256_mullo_epi32(mixed, _mm256_set1_epi32((int32_t)0x85EBCA77U)),
+                                          _mm_cvtsi32_si128((int32_t)(32U - c->bits)));
+    const long long *slots = (const long long *)(const void *)c->slots;
+    const __m256 low = _mm256_castsi256_ps(_mm256_i32gather_epi64(slots, _mm256_castsi256_si128(slot), 8));
+    const __m256 high = _mm256_castsi256_ps(_mm256_i32gather_epi64(slots, _mm256_extracti128_si256(slot, 1), 8));
+    const __m256i found = _mm256_castps_si256(_mm256_shuffle_ps(low, high, 0xDD));
+    const __m256i above = _mm256_castps_si256(_mm256_shuffle_ps(low, high, 0x88)); /* one more than the numbers */
+    const __m256i is_there = _mm256_andnot_si256(_mm256_cmpeq_epi32(above, _mm256_setzero_si256()),
+                                                 _mm256_cmpeq_epi32(found, _mm256_permute4x64_epi64(value, SWAPPED)));
+    const __m256i number = _mm256_permute4x64_epi64(_mm256_add_epi32(above, _mm256_set1_epi32(-1)), SWAPPED);
+    uint32_t all[LANES];
+    _mm256_storeu_si256((__m256i *)(void *)all, number);
+    const __m256i known = _mm256_permute4x64_epi64(is_there, SWAPPED);
+    const uint32_t others = (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(known)) ^ 0xFFU;
+    for (uint32_t left = others; left != 0U; left &= left - 1U) {
+        const uint32_t i = (uint32_t)__builtin_ctz(left);
+        all[i] = tit_colours_search(c, values[i], uses);
+        if (all[i] == UINT32_MAX) {
+            return false;
+        }
+    }
+    for (uint32_t i = 0; i < LANES; ++i) {
+        c->uses[all[i]] += ((others >> i & 1U) == 0U) ? uses : 0U;
+        numbers[i] = (uint16_t)all[i];
+    }
+    return true;
+}
+
+TIT_AVX2 static bool add_row_avx2(tit_colours *c, const uint32_t *values, uint32_t count, uint32_t uses,
+                                  uint16_t *numbers) {
+    enum { LANES = 8 };
+    uint32_t i = 0;
+    bool ok = true;
+    for (; ok && i + LANES <= count; i += LANES) {
+        ok = add_eight(c, values + i, uses, numbers + i);
+    }
+    return ok && add_row_plain(c, values + i, count - i, uses, numbers + i);
+}
+
+#endif
+
+bool tit_colours_add_row(tit_colours *c, const uint32_t *values, uint32_t count, uint32_t uses, uint16_t *numbers) {
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        return add_row_avx2(c, values, count, uses, numbers);
+    }
+#endif
+    return add_row_plain(c, values, count, uses, numbers);
+}
+
 /* Numbers of uses that are told apart, each with up to eight times as many uses as the one before. */
 static uint32_t use_class(uint32_t uses) {
     return (uses <= 2U) ? 0U : (32U - (uint32_t)__builtin_clz(uses)) / 3U;
@@ -131,8 +201,6 @@ static uint32_t find_near_plain(const chain *c, uint32_t from, uint32_t count) {
 }
 
 #if TIT_X86
-
-#include <immintrin.h>
 
 /* The squares of both differences of eight colours from the last one, added. */
 TIT_AVX2 static inline __m256i distances(const two_channels *colours, two_channels last) {

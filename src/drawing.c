@@ -217,11 +217,24 @@ static uint32_t count_alike(const tit_drawing *d, const group *g, uint32_t y) {
     return count;
 }
 
+/* Whether so many pixels are unlike their left that looking for each colour takes less than finding those pixels. */
+static bool is_busy(const row_bits *b, uint32_t width) {
+    enum { BUSY_SHARE = 4 };
+    uint32_t starts = 0;
+    for (uint32_t i = 0; i < TIT_DRAWING_GROUP / 64; ++i) {
+        starts += (uint32_t)__builtin_popcountll(b->starts[i]);
+    }
+    return starts * BUSY_SHARE > width;
+}
+
 /* Numbers the colours of a row that comes so many times, and returns false when memory runs out. */
 static bool number_colours(tit_colours *colours, const uint32_t *row, const uint32_t *above, uint32_t width,
                            uint32_t times, uint16_t *to) {
     row_bits bits;
     compare_row(row, (above != NULL) ? above : row, width, &bits);
+    if (is_busy(&bits, width)) {
+        return tit_colours_add_row(colours, row, width, times, to);
+    }
     for (uint32_t x = 0; x < width;) {
         const uint32_t end = next_start(&bits, x + 1U, width);
         const uint32_t uses = (end - x) * times;
