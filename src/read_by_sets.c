@@ -57,7 +57,7 @@ static bool is_small(const int32_t *row, uint32_t width) {
     return outside == 0U;
 }
 
-typedef uint16_t level_list[TIT_SET_VALUES];
+typedef uint16_t level_list[TIT_SET_LIST];
 
 /* Where the set for this value lies, or how far on from the one of another value. */
 TIT_NUMBER_INLINE size_t place_of(const level_list *levels, tit_set_axis axis, ptrdiff_t value) {
@@ -108,13 +108,15 @@ typedef struct row_kind {
 } row_kind;
 
 static inline row_view open_view(const tit_set_reader *r, uint32_t y, int32_t *row) {
+    const tit_leaf_sets *sets = r->sets;
+    const tit_leaf_parts *parts = r->parts;
     const int32_t *up = row - r->plane->stride;
     return (row_view){
-        .levels = (r->parts != NULL) ? r->parts->levels : r->sets->levels,
-        .answers = (r->parts != NULL) ? r->parts->answers : r->sets->answers,
-        .sets = (r->parts != NULL) ? r->parts->sets_of : r->sets->sets,
+        .levels = (parts != NULL) ? parts->levels : sets->levels,
+        .answers = (parts != NULL) ? parts->answers : sets->answers,
+        .sets = (parts != NULL) ? parts->sets_of : sets->sets,
         .above = r->above,
-        .parts = r->parts,
+        .parts = parts,
         .above_parts = r->above_parts,
         .above_count = r->above_count,
         .up = up,
