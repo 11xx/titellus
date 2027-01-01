@@ -11,7 +11,7 @@ enum {
     SAMPLED_ROWS = 16, /* of a group, to choose its transform */
     BANDS = 8, /* strips of rows that are looked at in all groups together, about, and at least one in each */
     MOST_BANDS = 4, /* in a group */
-    CELLS = TIT_ERROR_LEVELS * TIT_SLOPE_LEVELS, /* the channel before says the same whatever the way */
+    CELLS = TIT_ERROR_LEVELS * TIT_SLOPE_LEVELS, /* at most: the channel before says the same whatever the way */
 };
 
 /* What the numbers of a channel are: those of the usual way, for either guess, and those of the light way. */
@@ -68,11 +68,12 @@ static void count_row(const ways_job *job, ways_worker *w, uint32_t channel, uin
     const uint32_t *numbers = s->numbers + row * s->stride;
     const uint16_t *cells = s->cells + row * s->stride;
     const bool is_light = s->is_light[channel];
+    const uint32_t slopes = tit_slope_levels(is_light);
     tit_token_counts *gradients = w->counts + place_of(channel, is_light ? LIGHT : BY_GRADIENT, 0U);
     tit_token_counts *weighted = w->counts + place_of(channel, BY_WEIGHTED, 0U);
     for (uint32_t x = 0; x < width; ++x) {
-        const uint32_t level = cells[x] / (TIT_BEFORE_LEVELS * TIT_SLOPE_LEVELS);
-        const uint32_t cell = level * TIT_SLOPE_LEVELS + cells[x] % TIT_SLOPE_LEVELS;
+        const uint32_t level = cells[x] / (TIT_BEFORE_LEVELS * slopes);
+        const uint32_t cell = level * slopes + cells[x] % slopes;
         gradients[cell][token_of(job, numbers[x], TIT_GUESS_GRADIENT)] += 1U;
         if (!is_light) {
             weighted[cell][token_of(job, numbers[x], TIT_GUESS_WEIGHTED)] += 1U;

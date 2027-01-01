@@ -11,6 +11,8 @@ enum {
     LANES = TIT_LANES,
     ERROR_SHIFT = 6, /* where the levels stand in the number of a cell */
     BEFORE_SHIFT = 3,
+    LIGHT_ERROR_SHIFT = 7, /* and where nothing is weighed, as there are more levels of slopes then */
+    LIGHT_BEFORE_SHIFT = 4,
     MOST_BEFORE = 7,
     MOST_SLOPES = 7,
     MOST_ERRORS = TIT_LANE_LEVELS - 1,
@@ -22,13 +24,18 @@ enum {
     HALVES = TIT_MOST_LANES / TIT_LANES,
     FEW_ERRORS = 8, /* limits that most trees do with */
     FEW_SLOPES = 5,
+    LIGHT_ERRORS = 3, /* as many as there may be where nothing is weighed */
+    LIGHT_SLOPES = 10,
+    LIGHT_FEW_ERRORS = 2,
+    LIGHT_FEW_SLOPES = 6,
+    AXES = 6,
     MOST_ALONE = 3, /* groups of numbers that are read sooner one by one */
 };
 
 /* A box of levels that lead to a node. Those of errors and slopes have a sign. */
 typedef struct box {
-    int8_t least[4]; /* of error, channel before, left slope and upper slope */
-    int8_t most[4];
+    int8_t least[AXES]; /* as the axes are */
+    int8_t most[AXES];
 } box;
 
 typedef enum axis {
@@ -36,9 +43,11 @@ typedef enum axis {
     AXIS_BEFORE,
     AXIS_LEFT_SLOPE,
     AXIS_UP_SLOPE,
+    AXIS_RIGHT_SLOPE, /* this one and the next only count where nothing is weighed */
+    AXIS_UPPER_SLOPE,
 } axis;
 
-static int32_t axis_of(int16_t property) {
+static int32_t axis_of(int16_t property, bool is_light) {
     switch (property) {
     case TIT_WEIGHTED_ERROR:
     case TIT_LEFT_LESS_GUESS: /* never both in one channel */
@@ -49,6 +58,10 @@ static int32_t axis_of(int16_t property) {
         return AXIS_LEFT_SLOPE;
     case TIT_UP_SLOPE:
         return AXIS_UP_SLOPE;
+    case TIT_RIGHT_SLOPE:
+        return is_light ? AXIS_RIGHT_SLOPE : -1;
+    case TIT_UPPER_SLOPE:
+        return is_light ? AXIS_UPPER_SLOPE : -1;
     default:
         return -1;
     }
@@ -103,7 +116,8 @@ static bool is_leaf_known(const tit_read_node *n, bool is_light) {
 
 /* Lists the limits of a tree in which only the known properties are asked for. */
 static bool find_limits(const tit_read_tree *tree, bool is_light, limit_list lists[3]) {
-    static const uint32_t most[3] = {MOST_ERRORS, MOST_BEFORE, MOST_SLOPES};
+    static const uint32_t most[2][3] = {{MOST_ERRORS, MOST_BEFORE, MOST_SLOPES},
+                                        {LIGHT_ERRORS, MOST_BEFORE, LIGHT_SLOPES}};
     for (uint32_t i = 0; i < tree->count; ++i) {
         const tit_read_node *n = &tree->nodes[i];
         if (n->property == TIT_READ_LEAF) {
@@ -112,12 +126,13 @@ static bool find_limits(const tit_read_tree *tree, bool is_light, limit_list lis
             }
             continue;
         }
-        const int32_t a = axis_of(n->property);
+        const int32_t a = axis_of(n->property, is_light);
         if (a < 0 || (a == AXIS_BEFORE && n->value < 0)) {
             return false;
         }
         const uint32_t list = (a > AXIS_BEFORE) ? 2U : (uint32_t)a;
-        if (!is_out_of_reach(n->value) && !add_limit(&lists[list], size_limit(n->value), most[list])) {
+        if (!is_out_of_reach(n->value) &&
+            !add_limit(&lists[list], size_limit(n->value), most[is_light ? 1 : 0][list])) {
             return false;
         }
     }
@@ -152,11 +167,18 @@ static int32_t larger(int32_t a, int32_t b) {
 
 /* Gives a leaf to all cells of a box. False when a cell would need two. */
 static bool fill_box(tit_lane_channel *c, const box *b, uint16_t leaf) {
-    const int32_t first_slope = larger(smallest_size(b, AXIS_LEFT_SLOPE), smallest_size(b, AXIS_UP_SLOPE));
-    const int32_t last_slope = larger(largest_size(b, AXIS_LEFT_SLOPE), largest_size(b, AXIS_UP_SLOPE));
+    const uint32_t error_shift = c->is_light ? LIGHT_ERROR_SHIFT : ERROR_SHIFT;
+    const uint32_t before_shift = c->is_light ? LIGHT_BEFORE_SHIFT : BEFORE_SHIFT;
+    const int32_t axes = c->is_light ? AXES : AXIS_RIGHT_SLOPE;
+    int32_t first_slope = 0;
+    int32_t last_slope = 0;
+    for (int32_t a = AXIS_LEFT_SLOPE; a < axes; ++a) {
+        first_slope = larger(first_slope, smallest_size(b, (axis)a));
+        last_slope = larger(last_slope, largest_size(b, (axis)a));
+    }
     for (int32_t e = smallest_size(b, AXIS_ERROR); e <= largest_size(b, AXIS_ERROR); ++e) {
         for (int32_t k = b->least[AXIS_BEFORE]; k <= b->most[AXIS_BEFORE]; ++k) {
-            uint16_t *cells = c->leaves + ((e << ERROR_SHIFT) | (k << BEFORE_SHIFT));
+            uint16_t *cells = c->leaves + ((e << error_shift) | (k << before_shift));
             for (int32_t s = first_slope; s <= last_slope; ++s) {
                 if (cells[s] != UNSET && cells[s] != leaf) {
                     return false;
@@ -179,13 +201,19 @@ static bool fill_channel(tit_lane_channel *c, const tit_read_tree *tree, const t
     memset(c->leaves, 0xFF, sizeof c->leaves);
     const int8_t errors = (int8_t)lists[0].count;
     const int8_t slopes = (int8_t)lists[2].count;
-    boxes[0] = (box){.least = {(int8_t)-errors, 0, (int8_t)-slopes, (int8_t)-slopes},
-                     .most = {errors, (int8_t)lists[1].count, slopes, slopes}};
+    for (uint32_t k = 0; k < AXES; ++k) {
+        boxes[0].least[k] = (int8_t)-slopes;
+        boxes[0].most[k] = slopes;
+    }
+    boxes[0].least[AXIS_ERROR] = (int8_t)-errors;
+    boxes[0].most[AXIS_ERROR] = errors;
+    boxes[0].least[AXIS_BEFORE] = 0;
+    boxes[0].most[AXIS_BEFORE] = (int8_t)lists[1].count;
     for (uint32_t i = 0; i < tree->count; ++i) {
         const tit_read_node *n = &tree->nodes[i];
         const box here = boxes[i];
         bool is_empty = false;
-        for (uint32_t k = 0; k < 4U; ++k) {
+        for (uint32_t k = 0; k < AXES; ++k) {
             is_empty = is_empty || here.least[k] > here.most[k];
         }
         if (n->property == TIT_READ_LEAF) {
@@ -196,7 +224,7 @@ static bool fill_channel(tit_lane_channel *c, const tit_read_tree *tree, const t
             }
             continue;
         }
-        const int32_t a = axis_of(n->property);
+        const int32_t a = axis_of(n->property, c->is_light);
         box *above = &boxes[n->next];
         box *below = above + 1;
         *above = *below = here;
@@ -214,7 +242,7 @@ static bool fill_channel(tit_lane_channel *c, const tit_read_tree *tree, const t
     for (uint32_t i = 0; i < MOST_ERRORS; ++i) {
         c->error_limits[i] = (i < lists[0].count) ? (int16_t)lists[0].of[i] : (int16_t)INT16_MAX;
     }
-    for (uint32_t i = 0; i < MOST_SLOPES; ++i) {
+    for (uint32_t i = 0; i < TIT_LANE_LEVELS - 1; ++i) {
         c->slope_limits[i] = (i < lists[2].count) ? (int16_t)lists[2].of[i] : (int16_t)INT16_MAX;
     }
     c->error_count = lists[0].count;
@@ -264,7 +292,7 @@ static bool is_shape_known(const tit_frame_context *c, const tit_read_frame *fra
 static bool is_weighted(const tit_read_frame *frame) {
     const tit_codes *codes = &frame->coding->codes;
     const uint32_t odd = 1U << TIT_CHANNEL | 1U << TIT_WEIGHTED_ERROR | 1U << TIT_LEFT_LESS_GUESS |
-                         1U << TIT_LEFT_SLOPE | 1U << TIT_UP_SLOPE;
+                         1U << TIT_LEFT_SLOPE | 1U << TIT_UP_SLOPE | 1U << TIT_RIGHT_SLOPE | 1U << TIT_UPPER_SLOPE;
     return !codes->prefix && !codes->copies && (frame->coding->tree.asked & ~odd) == 0U &&
            frame->coding->tree.earlier <= 1U;
 }
@@ -383,6 +411,7 @@ typedef struct near_lanes {
     __m256i parts_up[GUESSES];
     __m256i parts_before[GUESSES]; /* sums of the last step */
     __m256i miss; /* the last sample less its gradient, where nothing is weighed */
+    __m256i up_right; /* kept there as well */
 } near_lanes;
 
 /* What is known about a row before it is read. */
@@ -545,7 +574,8 @@ TIT_LANE_INLINE __m256i find_cells(const tit_lane_channel *c, __m256i error, __m
                                    row_kind kind) {
     const __m256i errors = count_exceeded(error, c->error_limits, kind.errors);
     const __m256i slopes = count_exceeded(slope, c->slope_limits, kind.slopes);
-    const __m256i cells = _mm256_add_epi16(_mm256_slli_epi16(errors, ERROR_SHIFT), slopes);
+    const __m256i cells =
+        _mm256_add_epi16(_mm256_slli_epi16(errors, kind.is_light ? LIGHT_ERROR_SHIFT : ERROR_SHIFT), slopes);
     if (!kind.has_before) {
         return _mm256_sub_epi16(_mm256_setzero_si256(), cells);
     }
@@ -732,16 +762,22 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
 
 /* The same for a channel in which nothing is weighed: samples are predicted by the gradient, or the mean of two. */
 TIT_LANE_INLINE void step_light(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
-                                row_kind kind, bool is_first) {
+                                row_kind kind, bool is_first, bool may_end, __m256i is_last) {
     const uint32_t lanes = kind.lanes;
     n->corner = kind.is_top ? n->left : n->up;
-    n->up = kind.is_top ? n->left : load_row(rows.up + (size_t)x * lanes, lanes);
+    n->up = kind.is_top ? n->left : is_first ? load_row(rows.up, lanes) : n->up_right;
     if (is_first) {
         n->left = n->corner = n->miss = n->up;
     }
     const __m256i across = _mm256_sub_epi16(n->left, n->corner);
-    const __m256i slope =
-        _mm256_max_epi16(_mm256_abs_epi16(across), _mm256_abs_epi16(_mm256_sub_epi16(n->corner, n->up)));
+    __m256i slope = _mm256_max_epi16(_mm256_abs_epi16(across), _mm256_abs_epi16(_mm256_sub_epi16(n->corner, n->up)));
+    if (!kind.is_top) {
+        n->up_right = load_row(rows.up + (size_t)(x + 1U) * lanes, lanes);
+        const __m256i right = may_end ? _mm256_blendv_epi8(n->up_right, n->up, is_last) : n->up_right;
+        const __m256i above = load_row(rows.above + (size_t)x * lanes, lanes);
+        slope = _mm256_max_epi16(slope, _mm256_max_epi16(_mm256_abs_epi16(_mm256_sub_epi16(n->up, right)),
+                                                         _mm256_abs_epi16(_mm256_sub_epi16(n->up, above))));
+    }
     const __m256i cells = find_cells(c, _mm256_abs_epi16(n->miss), slope, r->before + (size_t)x * lanes, kind);
     const uint8_t *from[HALVES][LANES];
     find_slots(r, c, cells, lanes, from);
@@ -768,7 +804,7 @@ TIT_LANE_INLINE void step_light(reader *r, const tit_lane_channel *c, near_lanes
 TIT_LANE_INLINE void step_either(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
                                  row_kind kind, bool is_first, bool may_end, __m256i is_last) {
     if (kind.is_light) {
-        step_light(r, c, n, rows, x, kind, is_first);
+        step_light(r, c, n, rows, x, kind, is_first, may_end, is_last);
     } else {
         step(r, c, n, rows, x, kind, is_first, may_end, is_last);
     }
@@ -842,7 +878,7 @@ TIT_AVX2 static void find_before(const tit_lane_channel *c, const int16_t *row, 
         for (uint32_t i = 0; i < c->before_count; ++i) {
             levels = _mm256_sub_epi16(levels, _mm256_cmpgt_epi16(size, _mm256_set1_epi16(c->before_limits[i])));
         }
-        levels = _mm256_slli_epi16(levels, BEFORE_SHIFT);
+        levels = _mm256_slli_epi16(levels, c->is_light ? LIGHT_BEFORE_SHIFT : BEFORE_SHIFT);
         const __m256i packed = _mm256_permute4x64_epi64(_mm256_packus_epi16(levels, levels), 0x08);
         _mm_storeu_si128((__m128i *)(void *)(to + x), _mm256_castsi256_si128(packed));
     }
@@ -859,6 +895,8 @@ typedef void (*row_reading)(reader *r, const tit_lane_channel *c, step_rows rows
 
 #define TIT_FEW .errors = FEW_ERRORS, .slopes = FEW_SLOPES
 #define TIT_ALL .errors = MOST_ERRORS, .slopes = MOST_SLOPES
+#define TIT_LIGHT_FEW .errors = LIGHT_FEW_ERRORS, .slopes = LIGHT_FEW_SLOPES, .is_light = true
+#define TIT_LIGHT_ALL .errors = LIGHT_ERRORS, .slopes = LIGHT_SLOPES, .is_light = true
 TIT_ROW_READING(read_top, .lanes = LANES, TIT_ALL, .is_top = true, .has_before = true)
 TIT_ROW_READING(read_wide_top, .lanes = TIT_MOST_LANES, TIT_ALL, .is_top = true, .has_before = true)
 TIT_ROW_READING(read_few_alone, .lanes = LANES, TIT_FEW)
@@ -867,13 +905,12 @@ TIT_ROW_READING(read_all_behind, .lanes = LANES, TIT_ALL, .has_before = true)
 TIT_ROW_READING(read_wide_few_alone, .lanes = TIT_MOST_LANES, TIT_FEW)
 TIT_ROW_READING(read_wide_few_behind, .lanes = TIT_MOST_LANES, TIT_FEW, .has_before = true)
 TIT_ROW_READING(read_wide_all_behind, .lanes = TIT_MOST_LANES, TIT_ALL, .has_before = true)
-TIT_ROW_READING(read_light_top, .lanes = LANES, TIT_ALL, .is_top = true, .has_before = true, .is_light = true)
-TIT_ROW_READING(read_light_few, .lanes = LANES, TIT_FEW, .has_before = true, .is_light = true)
-TIT_ROW_READING(read_light_all, .lanes = LANES, TIT_ALL, .has_before = true, .is_light = true)
-TIT_ROW_READING(read_wide_light_top, .lanes = TIT_MOST_LANES, TIT_ALL, .is_top = true, .has_before = true,
-                .is_light = true)
-TIT_ROW_READING(read_wide_light_few, .lanes = TIT_MOST_LANES, TIT_FEW, .has_before = true, .is_light = true)
-TIT_ROW_READING(read_wide_light_all, .lanes = TIT_MOST_LANES, TIT_ALL, .has_before = true, .is_light = true)
+TIT_ROW_READING(read_light_top, .lanes = LANES, TIT_LIGHT_ALL, .is_top = true, .has_before = true)
+TIT_ROW_READING(read_light_few, .lanes = LANES, TIT_LIGHT_FEW, .has_before = true)
+TIT_ROW_READING(read_light_all, .lanes = LANES, TIT_LIGHT_ALL, .has_before = true)
+TIT_ROW_READING(read_wide_light_top, .lanes = TIT_MOST_LANES, TIT_LIGHT_ALL, .is_top = true, .has_before = true)
+TIT_ROW_READING(read_wide_light_few, .lanes = TIT_MOST_LANES, TIT_LIGHT_FEW, .has_before = true)
+TIT_ROW_READING(read_wide_light_all, .lanes = TIT_MOST_LANES, TIT_LIGHT_ALL, .has_before = true)
 
 /* Rows with many limits are read as if there were a channel before: that costs them little. */
 static row_reading find_reading(const tit_lane_channel *c, bool has_before, bool is_top, uint32_t lanes) {
@@ -885,7 +922,8 @@ static row_reading find_reading(const tit_lane_channel *c, bool has_before, bool
         {read_light_top, read_light_few, read_light_all},
         {read_wide_light_top, read_wide_light_few, read_wide_light_all},
     };
-    const bool is_few = c->error_count <= FEW_ERRORS && c->slope_count <= FEW_SLOPES;
+    const bool is_few = c->error_count <= (c->is_light ? LIGHT_FEW_ERRORS : FEW_ERRORS) &&
+                        c->slope_count <= (c->is_light ? LIGHT_FEW_SLOPES : FEW_SLOPES);
     if (c->is_light) {
         return light[(lanes == LANES) ? 0 : 1][is_top ? 0 : is_few ? 1 : 2];
     }

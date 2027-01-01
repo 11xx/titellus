@@ -1,4 +1,5 @@
 #include "photo.h"
+#include "learned_groups.h"
 #include "photo_pairs.h"
 #include "photo_quick.h"
 #include "photo_rows.h"
@@ -471,6 +472,85 @@ static void check_columns(tit_pool *pool, uint8_t *rgba) {
     CHECK(even <= halves + halves / SHARE);
 }
 
+/* Icons of soft discs, each of its own colour, on a ground that is the same as before. Some cells are negative. */
+static uint32_t icon_at(uint32_t x, uint32_t y, bool is_signed) {
+    const uint32_t icon = x / 40U + y / 40U * 5U;
+    const int32_t dx = (int32_t)(x % 40U) - 12;
+    const int32_t dy = (int32_t)(y % 40U) - 10;
+    const int32_t height = 80 - dx * dx - dy * dy;
+    if (height <= 0) {
+        return 0U;
+    }
+    const int32_t red = height * 2 + (int32_t)(icon % 7U) * 9;
+    const int32_t green = 255 - height - (int32_t)(icon % 5U) * 20;
+    const int32_t blue = is_signed ? -3 * height : (int32_t)(icon * 31U % 200U);
+    return ((uint32_t)red & 511U) | ((uint32_t)green & 511U) << 9U | ((uint32_t)blue & 511U) << 18U;
+}
+
+/* Sheets with a tree that is learned from them. */
+static void check_icons(tit_pool *one, tit_pool *many, uint32_t width, uint32_t height, uint32_t kind) {
+    uint32_t *cells = malloc((size_t)width * height * sizeof *cells);
+    const uint32_t **rows = malloc(height * sizeof *rows);
+    CHECK(cells != NULL && rows != NULL);
+    for (uint32_t y = 0; y < height; ++y) {
+        rows[y] = cells + (size_t)y * width;
+        for (uint32_t x = 0; x < width; ++x) {
+            cells[(size_t)y * width + x] = icon_at(x, y, (kind & 1U) != 0U);
+        }
+    }
+    const tit_pixels p = {.cells = rows, .width = width, .height = height, .has_alpha = (kind & 2U) != 0U};
+    const uint32_t group_dim = ((kind & 4U) != 0U) ? 256U : 128U;
+    tit_photo plain;
+    tit_photo fast;
+    tit_photo shared_out;
+    tit_photo usual;
+    bool fits[3];
+    CHECK(tit_learned_groups_code_plainly(&plain, one, &p, group_dim, &fits[0]));
+    CHECK(tit_learned_groups_code(&fast, one, &p, group_dim, &fits[1]));
+    CHECK(tit_learned_groups_code(&shared_out, many, &p, group_dim, &fits[2]));
+    CHECK(fits[0] && fits[1] && fits[2] && is_same(&plain, &fast) && is_same(&plain, &shared_out));
+    check_reading(&plain, &p, group_dim);
+    CHECK(tit_photo_code(&usual, many, &p, group_dim));
+    CHECK(width * height < 10000U || size_of(&plain) * 10U < size_of(&usual) * 9U);
+    tit_photo_release(&plain);
+    tit_photo_release(&fast);
+    tit_photo_release(&shared_out);
+    tit_photo_release(&usual);
+    free(rows);
+    free(cells);
+}
+
+/* Only sheets that are often repeated, and neither too narrow nor too low for that, get a tree of their own. */
+static void check_others(tit_pool *pool) {
+    enum { SIDE = 64 };
+    uint32_t cells[SIDE][SIDE];
+    const uint32_t *rows[SIDE];
+    uint32_t random = 9U;
+    for (uint32_t y = 0; y < SIDE; ++y) {
+        rows[y] = cells[y];
+        for (uint32_t x = 0; x < SIDE; ++x) {
+            cells[y][x] = next_random(&random) & 0xFF01FEU;
+        }
+    }
+    static const uint32_t sizes[][2] = {{SIDE, SIDE}, {15, SIDE}, {SIDE, 1}};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        const tit_pixels p = {.cells = rows, .width = sizes[i][0], .height = sizes[i][1]};
+        tit_photo photo;
+        bool fits = true;
+        CHECK(tit_learned_groups_code(&photo, pool, &p, TIT_MIN_GROUP_DIM, &fits) && !fits);
+    }
+}
+
+static void check_all_icons(tit_pool *one, tit_pool *many) {
+    static const uint32_t sizes[][2] = {{16, 2}, {17, 40}, {128, 128}, {129, 127}, {300, 200}, {1000, 90}, {256, 257}};
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+        for (uint32_t kind = 0; kind < 8U; ++kind) {
+            check_icons(one, many, sizes[i][0], sizes[i][1], kind);
+        }
+    }
+    check_others(one);
+}
+
 static void draw_all(tit_view *v, uint8_t *rgba, drawing kind, uint32_t *random) {
     for (size_t k = 0; k < (size_t)v->width * v->height * 4U; ++k) {
         const uint32_t pixel = (uint32_t)(k / 4U);
@@ -530,6 +610,7 @@ int main(void) {
     check_surprise(one, many, LARGE_WIDTH, LARGE_HEIGHT, 2U * TIT_MIN_GROUP_DIM);
     check_signed_cells(one, many, 300U, 270U, 31U);
     check_signed_cells(one, many, 300U, 60U, 511U);
+    check_all_icons(one, many);
     check_long_numbers(one, many);
     check_highest_state(one, many);
     check_columns(many, rgba);

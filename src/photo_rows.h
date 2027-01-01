@@ -16,6 +16,10 @@ enum {
     TIT_BEFORE_LEVELS = 6, /* of the gradient's error in the channel before */
     TIT_SLOPE_LEVELS = 6, /* of the larger of two slopes */
     TIT_CHANNEL_CELLS = TIT_ERROR_LEVELS * TIT_BEFORE_LEVELS * TIT_SLOPE_LEVELS,
+    /* Where nothing is weighed, slopes tell the most, and there are fewer cells: */
+    TIT_MISS_LEVELS = 4, /* of how far the last sample is from the plane through its neighbours */
+    TIT_STEEP_LEVELS = 11, /* of the largest of four slopes */
+    TIT_MOST_SLOPE_LEVELS = TIT_STEEP_LEVELS,
     TIT_PHOTO_CELLS = TIT_PHOTO_CHANNELS * TIT_CHANNEL_CELLS,
 };
 
@@ -24,11 +28,17 @@ static inline bool tit_has_before(uint32_t channel) {
     return channel == 1U || channel == 2U;
 }
 
+/* The cells of a channel go by errors, then by the channel before and then by slopes, which have so many levels. */
+static inline uint32_t tit_slope_levels(bool is_light) {
+    return is_light ? TIT_STEEP_LEVELS : TIT_SLOPE_LEVELS;
+}
+
 /* A number is on the level that says how many of these it is greater than. */
 extern const int16_t tit_error_limits[TIT_ERROR_LEVELS - 1];
-extern const int16_t tit_miss_limits[TIT_ERROR_LEVELS - 1]; /* in the place of these where nothing is weighed */
 extern const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1];
 extern const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1];
+extern const int16_t tit_miss_limits[TIT_MISS_LEVELS - 1]; /* where nothing is weighed, as the next ones */
+extern const int16_t tit_steep_limits[TIT_STEEP_LEVELS - 1];
 
 /* The constants of the weighted predictor, by their places in the header of a group. */
 typedef struct tit_weighting {

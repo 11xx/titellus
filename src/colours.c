@@ -241,7 +241,7 @@ static uint32_t find_near(const chain *c, uint32_t count) {
     return find_near_plain(c, 0U, count) % CHAINED;
 }
 
-/* Orders colours, whose numbers the keys hold, so that each one is near to the one before it, and the first to start. */
+/* Orders colours, whose numbers the keys hold, so that each is near to the one before it, and the first to start. */
 static void chain_colours(chain *c, uint64_t *keys, uint32_t count, const uint32_t *values, uint32_t bits,
                           uint32_t start) {
     uint32_t numbers[CHAINED];

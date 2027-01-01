@@ -11,6 +11,7 @@
 
 enum {
     STRIP = 16, /* rows done at once; their numbers for all lanes fit the second cache */
+    ROWS_ABOVE = 2, /* that they look at */
     AT_ONCE = 32, /* samples */
     NIBBLE = 16, /* what a shuffle looks up */
     LEAST_MOST_LANES = 11, /* in use, from which on sixteen are quicker than eight */
@@ -59,7 +60,7 @@ static void fill_levels(level_table *t, const int16_t *limits, uint32_t count) {
     }
 }
 
-/* The numbers of a strip for each lane, then its samples with a row above them, then what the streams become. */
+/* The numbers of a strip for each lane, then its samples with the rows above them, then what the streams become. */
 static size_t strip_numbers(uint32_t width) {
     return (size_t)width * STRIP + AT_ONCE;
 }
@@ -70,7 +71,7 @@ static size_t row_stride(uint32_t width) {
 
 static size_t room_for(uint32_t width, uint32_t height, uint32_t channels, uint32_t lanes) {
     return strip_numbers(width) * lanes * sizeof(tit_packed) +
-           row_stride(width) * (STRIP + 1U) * TIT_PHOTO_CHANNELS * sizeof(int16_t) +
+           row_stride(width) * (STRIP + ROWS_ABOVE) * TIT_PHOTO_CHANNELS * sizeof(int16_t) +
            tit_stream_room((size_t)width * height * channels) * lanes;
 }
 
@@ -111,10 +112,18 @@ TIT_AVX2 static inline __m256i miss_gradient(__m256i value, const around *a) {
     return _mm256_sub_epi16(value, _mm256_max_epi16(_mm256_min_epi16(sum, high), low));
 }
 
-/* The larger slope between the samples around. */
-TIT_AVX2 static inline __m256i slope_of(const around *a) {
-    return _mm256_max_epi16(_mm256_abs_epi16(_mm256_sub_epi16(a->left, a->up_left)),
-                            _mm256_abs_epi16(_mm256_sub_epi16(a->up_left, a->up)));
+TIT_AVX2 static inline __m256i larger_size(__m256i a, __m256i b) {
+    return _mm256_max_epi16(_mm256_abs_epi16(a), _mm256_abs_epi16(b));
+}
+
+/* The largest slope between the samples around, of which there are none with slopes in the first row. */
+TIT_AVX2 static inline __attribute__((always_inline)) __m256i slope_of(const int16_t *up, const int16_t *above,
+                                                                       const around *a, bool has_up) {
+    if (!has_up) {
+        return _mm256_setzero_si256();
+    }
+    return _mm256_max_epi16(larger_size(_mm256_sub_epi16(a->left, a->up_left), _mm256_sub_epi16(a->up_left, a->up)),
+                            larger_size(_mm256_sub_epi16(a->up, load(up + 1)), _mm256_sub_epi16(a->up, load(above))));
 }
 
 /* How far the samples to the left are from the plane through their own neighbours. */
@@ -141,17 +150,19 @@ TIT_AVX2 static inline __m256i pack(const int *places, __m256i cells, __m256i va
 typedef struct light_rows {
     int16_t *at;
     int16_t *up;
+    const int16_t *above; /* the row over that one */
     int16_t *before;
     int16_t *before_up;
 } light_rows;
 
-/* The samples that stand in for those left of a row. */
-static void put_edge(int16_t *at, int16_t *up, bool has_up) {
+/* The samples that stand in for those left of a row, and for the one behind the row above. */
+static void put_edge(int16_t *at, int16_t *up, uint32_t width, bool has_up) {
     const int16_t first = has_up ? up[0] : 0;
     at[-1] = first;
     at[-2] = 0;
     up[-1] = first;
     up[-2] = first;
+    up[width] = up[width - 1U];
 }
 
 /* Packs a row, and up to 31 numbers more. */
@@ -160,14 +171,15 @@ TIT_AVX2 static inline __attribute__((always_inline)) void pack_row(const light_
                                                                     bool has_before, tit_packed *out) {
     enum { HALF = AT_ONCE / 2 };
     const __m256i zero = _mm256_setzero_si256();
-    const __m256i steps = _mm256_set1_epi16(TIT_BEFORE_LEVELS * TIT_SLOPE_LEVELS | TIT_SLOPE_LEVELS << 8);
+    const __m256i steps = _mm256_set1_epi16(TIT_BEFORE_LEVELS * TIT_STEEP_LEVELS | TIT_STEEP_LEVELS << 8);
     for (uint32_t x = 0; x < width; x += AT_ONCE) {
         const int16_t *at[2] = {r->at + x, r->at + x + HALF};
         const int16_t *up[2] = {r->up + x, r->up + x + HALF};
         const around a[2] = {look_around(at[0], up[0], has_up), look_around(at[1], up[1], has_up)};
         const __m256i miss =
             levels(last_miss(at[0], up[0], &a[0], has_up), last_miss(at[1], up[1], &a[1], has_up), &w->misses);
-        const __m256i slope = levels(slope_of(&a[0]), slope_of(&a[1]), &w->slopes);
+        const __m256i slope = levels(slope_of(up[0], r->above + x, &a[0], has_up),
+                                     slope_of(up[1], r->above + x + HALF, &a[1], has_up), &w->slopes);
         __m256i before = zero;
         if (has_before) {
             const int16_t *b[2] = {r->before + x, r->before + x + HALF};
@@ -185,33 +197,34 @@ TIT_AVX2 static inline __attribute__((always_inline)) void pack_row(const light_
     }
 }
 
-/* Packs a strip of one channel of a group. rows holds its samples, those of the row above first. */
+/* Packs a strip of one channel of a group. rows holds its samples, those of the rows above first. */
 TIT_AVX2 static void pack_strip(const light_writer *w, const tit_photo_group *g, uint32_t channel, uint32_t first,
                                 uint32_t end, int16_t *rows, tit_packed *out) {
     const size_t stride = row_stride(g->width);
     const int *places = (const int *)(const void *)(w->photo->places + (size_t)channel * TIT_CHANNEL_CELLS);
     int16_t *of[TIT_PHOTO_CHANNELS];
     for (uint32_t c = 0; c < TIT_PHOTO_CHANNELS; ++c) {
-        of[c] = rows + c * (STRIP + 1U) * stride + TIT_PHOTO_PADDING;
+        of[c] = rows + c * (STRIP + ROWS_ABOVE) * stride + TIT_PHOTO_PADDING;
     }
-    for (uint32_t y = (first > 0U) ? first - 1U : 0U; y < end; ++y) {
+    for (uint32_t y = (first > 0U) ? first - ROWS_ABOVE : 0U; y < end; ++y) {
         int16_t *to[TIT_PHOTO_CHANNELS];
         for (uint32_t c = 0; c < TIT_PHOTO_CHANNELS; ++c) {
-            to[c] = of[c] + (y + 1U - first) * stride;
+            to[c] = of[c] + (y + ROWS_ABOVE - first) * stride;
         }
         tit_photo_load_row(g, y, to, false);
     }
     const bool has_before = tit_has_before(channel);
     for (uint32_t y = first; y < end; ++y, out += g->width) {
-        const size_t row = (y + 1U - first) * stride;
+        const size_t row = (y + ROWS_ABOVE - first) * stride;
         const light_rows r = {
             .at = of[channel] + row,
             .up = of[channel] + row - stride,
+            .above = of[channel] + row - ((y > 1U) ? 2U : 1U) * stride,
             .before = of[has_before ? channel - 1U : 0U] + row,
             .before_up = of[has_before ? channel - 1U : 0U] + row - stride,
         };
-        put_edge(r.at, r.up, y > 0U);
-        put_edge(r.before, r.before_up, y > 0U);
+        put_edge(r.at, r.up, g->width, y > 0U);
+        put_edge(r.before, r.before_up, g->width, y > 0U);
         if (y == 0U) {
             pack_row(w, places, &r, g->width, false, has_before, out);
         } else if (has_before) {
@@ -232,7 +245,7 @@ static bool write_groups(const light_writer *w, void *room, const light_batch *b
     const uint32_t width = groups[0].width;
     tit_packed *numbers = room;
     int16_t *rows = (int16_t *)room + strip_numbers(width) * batch->lanes;
-    uint8_t *streams = (uint8_t *)(rows + row_stride(width) * (STRIP + 1U) * TIT_PHOTO_CHANNELS);
+    uint8_t *streams = (uint8_t *)(rows + row_stride(width) * (STRIP + ROWS_ABOVE) * TIT_PHOTO_CHANNELS);
     const size_t each = tit_stream_room((size_t)width * groups[0].height * groups[0].channels);
     const tit_packed *from[TIT_MOST_STREAM_LANES];
     tit_backward ends[TIT_MOST_STREAM_LANES];
@@ -310,9 +323,9 @@ bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out
     bool ok = w->order != NULL && w->batches != NULL && w->rooms != NULL;
     if (ok) {
         tit_lanes_prepare(&w->codes, photo->codes, photo->code_count);
-        fill_levels(&w->misses, tit_miss_limits, TIT_ERROR_LEVELS - 1U);
+        fill_levels(&w->misses, tit_miss_limits, TIT_MISS_LEVELS - 1U);
         fill_levels(&w->befores, tit_before_limits, TIT_BEFORE_LEVELS - 1U);
-        fill_levels(&w->slopes, tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
+        fill_levels(&w->slopes, tit_steep_limits, TIT_STEEP_LEVELS - 1U);
         make_batches(w, groups);
         tit_pool_run(pool, w->batch_count, write_batch, w);
         ok = !atomic_load(&w->failed);
