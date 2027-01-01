@@ -20,8 +20,8 @@ enum {
     AROUND = 2, /* rows above a stretch, and samples beside it, that are looked at for it */
     WINDOW = STRETCH + 2 * AROUND,
     STRETCHES_AT_ONCE = 64,
-    MOST_SAMPLES = 1 << 15, /* of each channel, but for the last stretch; otherwise a third of the pixels, */
-    LEAST_SAMPLES = 1 << 12, /* or so many */
+    MOST_SAMPLES = 1 << 15, /* of each channel, but for the last stretch; otherwise a sixth of the pixels, */
+    LEAST_SAMPLES = 1 << 11, /* or so many */
 };
 
 static const float least_repeated = 0.55F; /* of the pixels: in photographs about a fifth is */
@@ -184,7 +184,7 @@ static void cut_samples(void *context, uint32_t worker, uint32_t channel) {
 static bool learn(groups_job *job, tit_pool *pool) {
     const uint64_t pixels = (uint64_t)job->pixels->width * job->pixels->height;
     const uint64_t few = (pixels < LEAST_SAMPLES) ? pixels : LEAST_SAMPLES;
-    const uint64_t part = (pixels / 3U < few) ? few : pixels / 3U;
+    const uint64_t part = (pixels / 6U < few) ? few : pixels / 6U;
     const uint32_t most = MOST_SAMPLES / STRETCH - 1U;
     job->stretches = (part / STRETCH < most) ? (uint32_t)(part / STRETCH) : most;
     job->step = pixels / job->stretches;
