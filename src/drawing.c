@@ -61,6 +61,8 @@ typedef struct coder {
     tit_drawing_leaves leaves;
     tit_counts *symbol_counts;
     tit_codes codes;
+    tit_symbols palette; /* of the first stream, which are the numbers of the shared palette */
+    tit_bits front; /* all in front of the groups */
     _Atomic bool failed;
     _Atomic bool fits;
 } coder;
@@ -709,22 +711,27 @@ static void number_group(void *context, uint32_t worker, uint32_t index) {
     tit_drop(numbers);
 }
 
-/* Writes the pixels of all groups, each behind a header of its own. */
-static bool put_groups(coder *c) {
-    tit_bits **out = tit_new(c->count * sizeof *out);
-    const tit_symbols **symbols = tit_new(c->count * sizeof *symbols);
+/* Writes the pixels of all groups, each behind a header of its own, and beside them the shared palette, if any. */
+static bool put_streams(coder *c) {
+    tit_bits **out = tit_new(((size_t)c->count + 1U) * sizeof *out);
+    const tit_symbols **symbols = tit_new(((size_t)c->count + 1U) * sizeof *symbols);
     bool ok = out != NULL && symbols != NULL;
+    uint32_t count = 0;
+    if (ok && c->palette.count > 0U) { /* often the longest one, so that it should not come last */
+        out[count] = &c->front;
+        symbols[count++] = &c->palette;
+    }
     for (uint32_t i = 0; ok && i < c->count; ++i) {
         group *g = &c->groups[i];
-        out[i] = &g->out;
-        symbols[i] = &g->symbols;
+        out[count] = &g->out;
+        symbols[count++] = &g->symbols;
         ok = tit_bits_reserve(&g->out, 16U);
         if (ok) {
             tit_put_palette_header(&g->out, g->colours, (c->shared.count > 0U) ? 1U : c->channels);
         }
     }
-    ok = ok && tit_put_all_streams(c->pool, out, &c->codes, symbols, c->count);
-    for (uint32_t i = 0; ok && c->count > 1U && i < c->count; ++i) { /* a lone group goes on where the codes end */
+    ok = ok && tit_put_all_streams(c->pool, out, &c->codes, symbols, count);
+    for (uint32_t i = 0; ok && c->count > 1U && i < count; ++i) { /* a lone group goes on where the codes end */
         tit_align(out[i]);
     }
     tit_drop(out);
@@ -732,30 +739,27 @@ static bool put_groups(coder *c) {
     return ok;
 }
 
-/* The stream before those of the groups, which holds the shared palette or nothing. */
-static bool put_first_stream(const coder *c, tit_bits *out, const tit_symbols *palette) {
+/* Starts the stream before those of the groups, which holds the shared palette or nothing. */
+static void start_first_stream(coder *c) {
     if (c->shared.count > 0U) {
-        tit_put_palette_header(out, c->shared.count, c->channels);
-        if (!tit_put_symbols(out, &c->codes, palette)) {
-            return false;
-        }
-    } else {
-        tit_put(out, 3U, 4U); /* the shared tree, default weights, no transforms */
-        tit_put(out, TIT_ANS_INITIAL, 32U); /* some readers want the state even of a stream without numbers */
+        tit_put_palette_header(&c->front, c->shared.count, c->channels);
+        return;
     }
-    tit_align(out);
-    return true;
+    tit_put(&c->front, 3U, 4U); /* the shared tree, default weights, no transforms */
+    tit_put(&c->front, TIT_ANS_INITIAL, 32U); /* some readers want the state even of a stream without numbers */
+    tit_align(&c->front);
 }
 
-/* The tree and the codes, and in a picture of several groups the first stream behind them. */
-static bool put_shared(coder *c, tit_bits *out) {
+/* The tree and the codes, and in a picture of several groups the start of the first stream behind them. */
+static bool put_front(coder *c) {
+    tit_bits *out = &c->front;
     const uint32_t contexts = FIRST_LEAF + c->leaves.count + 1U;
     tit_code_scratch *scratch = tit_new(sizeof *scratch);
     uint8_t *map = tit_new(TIT_TREE_LEAVES + 1U);
     uint32_t leaves = 0;
-    tit_symbols palette = {.counts = c->symbol_counts};
+    c->palette.counts = c->symbol_counts;
     bool ok = scratch != NULL && map != NULL && tit_bits_reserve(out, 64U) &&
-              push_keys(c, &palette, c->shared.keys, c->shared.count) &&
+              push_keys(c, &c->palette, c->shared.keys, c->shared.count) &&
               tit_group_contexts(&c->codes, c->symbol_counts, contexts, true);
     if (ok) {
         tit_put(out, 1U | 1U << 1U, 2U); /* default scales, a tree for all */
@@ -775,8 +779,9 @@ static bool put_shared(coder *c, tit_bits *out) {
         ok = tit_put_codes(out, c->pool, &c->codes, c->symbol_counts, contexts, &kind, scratch) &&
              tit_bits_reserve(out, 64U);
     }
-    ok = ok && (c->count == 1U || put_first_stream(c, out, &palette));
-    tit_drop(palette.items);
+    if (ok && c->count > 1U) {
+        start_first_stream(c);
+    }
     tit_drop(map);
     tit_drop(scratch);
     return ok;
@@ -801,13 +806,11 @@ static bool grow_tree(coder *c) {
 }
 
 static bool add_frame(coder *c, tit_file *file) {
-    tit_bits shared = {0};
     tit_section *sections = tit_new(c->count * sizeof *sections);
-    bool ok = sections != NULL && put_shared(c, &shared);
-    ok = ok && put_groups(c);
+    bool ok = sections != NULL && put_front(c) && put_streams(c);
     if (ok && c->count == 1U) {
-        ok = tit_put_bits(&shared, &c->groups[0].out);
-        tit_align(&shared);
+        ok = tit_put_bits(&c->front, &c->groups[0].out);
+        tit_align(&c->front);
     }
     if (!ok) {
         return false;
@@ -815,11 +818,12 @@ static bool add_frame(coder *c, tit_file *file) {
     for (uint32_t i = 0; i < c->count; ++i) {
         sections[i] = (tit_section){c->groups[i].out.data, c->groups[i].out.len};
     }
+    const tit_section front = {c->front.data, c->front.len};
     if (c->count == 1U) {
-        sections[0] = (tit_section){shared.data, shared.len};
+        sections[0] = front;
     }
     tit_frame frame = c->drawing->frame;
-    frame.shared = (tit_section){shared.data, shared.len};
+    frame.shared = front;
     frame.groups = sections;
     return tit_add_frame(file, &frame);
 }
@@ -835,6 +839,7 @@ static void free_coder(coder *c) {
     tit_drop(c->counts);
     tit_drop(c->symbol_counts);
     tit_drop(c->shared.keys);
+    tit_drop(c->palette.items);
     tit_free_codes(&c->codes);
     tit_drop(c);
 }

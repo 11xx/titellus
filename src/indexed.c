@@ -357,7 +357,7 @@ static bool put_shared(tit_indexed_code *code, tit_pool *pool, const tit_indexed
                 palette->count += x->groups[0].count;
             }
         }
-        ok = ok && tit_put_symbols(out, codes, palette);
+        ok = ok && (!one_group || tit_put_symbols(out, codes, palette));
     }
     tit_drop(b);
     tit_drop(planners);
@@ -365,22 +365,27 @@ static bool put_shared(tit_indexed_code *code, tit_pool *pool, const tit_indexed
     return ok;
 }
 
-/* Writes the pixels of all groups. */
-static bool put_groups(tit_pool *pool, const tit_indexed *x, const tit_codes *codes, tit_bits *sections,
-                       uint32_t count) {
+/* Writes the palette behind the codes, and the pixels of all groups beside it. */
+static bool put_streams(tit_indexed_code *code, tit_pool *pool, const tit_indexed *x, const tit_codes *codes,
+                        const tit_symbols *palette) {
+    const uint32_t count = code->count + 1U;
     tit_bits **out = tit_new(count * sizeof *out);
     const tit_symbols **symbols = tit_new(count * sizeof *symbols);
     bool ok = out != NULL && symbols != NULL;
-    for (uint32_t i = 0; ok && i < count; ++i) {
-        out[i] = &sections[i];
-        symbols[i] = &x->groups[i];
+    if (ok) {
+        out[0] = &code->front;
+        symbols[0] = palette;
+    }
+    for (uint32_t i = 1; ok && i < count; ++i) {
+        out[i] = &code->sections[i - 1U];
+        symbols[i] = &x->groups[i - 1U];
         ok = tit_bits_reserve(out[i], 16U);
         if (ok) {
             tit_put(out[i], 1U | 1U << 1U, 4U); /* the shared tree, default weights, no transform */
         }
     }
     ok = ok && tit_put_all_streams(pool, out, codes, symbols, count);
-    for (uint32_t i = 0; ok && i < count; ++i) {
+    for (uint32_t i = 1; ok && i < count; ++i) {
         tit_align(out[i]);
     }
     tit_drop(out);
@@ -403,7 +408,7 @@ bool tit_code_indexed(tit_indexed_code *code, tit_pool *pool, const tit_indexed 
         code->sections != NULL && (!code->fits || (tit_push_palette(&palette, x->palette, x->colours, x->channels) &&
                                                    put_shared(code, pool, x, &codes, &palette)));
     if (ok && code->fits && count > 1U) {
-        ok = put_groups(pool, x, &codes, code->sections, count);
+        ok = put_streams(code, pool, x, &codes, &palette);
     }
     if (!code->fits) {
         tit_drop(code->front.data);
