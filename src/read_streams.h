@@ -3,6 +3,7 @@
 
 #include "cpu.h"
 #include "read_frame.h"
+#include "watched.h"
 
 /*
  * Reads numbers from eight streams at once, one in each lane of a vector. The streams share their codes, and each lane
@@ -65,7 +66,12 @@ bool tit_lane_stream_from(const tit_in *in, uint32_t state, const uint8_t *start
 bool tit_lane_streams_join(tit_guard *guard, const tit_lane_stream *streams, tit_lane_source *source,
                            tit_lane_state *state);
 
+/* Under sanitizers, loops with everything inside them would take minutes to compile. */
+#if TIT_WATCHED
+#define TIT_LANE_INLINE TIT_AVX2 static inline
+#else
 #define TIT_LANE_INLINE TIT_AVX2 static inline __attribute__((always_inline))
+#endif
 
 TIT_LANE_INLINE __m256i tit_pair(__m256i low, __m256i high) {
     return _mm256_blend_epi16(low, _mm256_slli_epi32(high, 16), 0xAA);

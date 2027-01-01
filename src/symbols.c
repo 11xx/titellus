@@ -1,5 +1,6 @@
 #include "symbols.h"
 
+#include <float.h>
 #include <stdatomic.h>
 
 #include "cpu.h"
@@ -117,16 +118,16 @@ typedef struct dense_counts {
     uint32_t *own;
     uint32_t *sums;
     uint32_t tokens; /* in a row; a multiple of LANES */
-    uint32_t totals[TIT_MAX_CONTEXTS];
+    uint32_t totals[TIT_MOST_SHARING];
 } dense_counts;
 
-static bool gather_counts(dense_counts *d, const tit_counts *counts, uint32_t contexts) {
+static bool gather_counts(dense_counts *d, const uint32_t (*counts)[TIT_TOKENS], uint32_t contexts) {
     uint32_t any[TIT_TOKENS] = {0};
     for (uint32_t c = 0; c < contexts; ++c) {
         uint32_t total = 0;
         for (uint32_t t = 0; t < TIT_TOKENS; ++t) {
-            any[t] |= counts->of[c][t];
-            total += counts->of[c][t];
+            any[t] |= counts[c][t];
+            total += counts[c][t];
         }
         d->totals[c] = total;
     }
@@ -145,7 +146,7 @@ static bool gather_counts(dense_counts *d, const tit_counts *counts, uint32_t co
     d->sums = d->own + (size_t)contexts * d->tokens;
     for (uint32_t c = 0; c < contexts; ++c) {
         for (uint32_t i = 0; d->totals[c] != 0U && i < used; ++i) {
-            d->own[(size_t)c * d->tokens + i] = counts->of[c][list[i]];
+            d->own[(size_t)c * d->tokens + i] = counts[c][list[i]];
         }
     }
     return true;
@@ -183,20 +184,20 @@ static uint8_t cheapest_code(const float *token_bits, const uint32_t *own, uint3
     return (uint8_t)best;
 }
 
-bool tit_group_contexts(tit_codes *codes, const tit_counts *counts, uint32_t contexts, bool has_copies) {
+bool tit_share_codes(const uint32_t (*counts)[TIT_TOKENS], uint32_t contexts, uint32_t most, uint8_t *map,
+                     uint32_t *codes) {
     static const uint32_t none[TIT_TOKENS] = {0};
-    const uint32_t shared = has_copies ? contexts - 1U : contexts;
     dense_counts d;
-    if (!gather_counts(&d, counts, shared)) {
+    if (!gather_counts(&d, counts, contexts)) {
         return false;
     }
     float costs[TIT_MAX_CONTEXTS];
     float *token_bits = NULL;
-    memset(codes->map, 0, sizeof codes->map);
-    codes->count = 0;
-    for (uint32_t round = 0; round < shared; ++round) {
+    memset(map, 0, contexts * sizeof *map);
+    *codes = 0;
+    for (uint32_t round = 0; round < contexts; ++round) {
         uint32_t next = 0; /* the context with the most numbers that has no code yet */
-        for (uint32_t c = 1; c < shared; ++c) {
+        for (uint32_t c = 1; c < contexts; ++c) {
             next = (d.totals[c] > d.totals[next]) ? c : next;
         }
         if (d.totals[next] == 0U) {
@@ -205,41 +206,51 @@ bool tit_group_contexts(tit_codes *codes, const tit_counts *counts, uint32_t con
         const uint32_t total = d.totals[next];
         d.totals[next] = 0;
         const uint32_t *own = d.own + (size_t)next * d.tokens;
-        if (total < FEW && codes->count > 0U) { /* from here on */
-            token_bits = (token_bits == NULL) ? price_tokens(&d, codes->count) : token_bits;
+        if (total < FEW && *codes > 0U) { /* from here on */
+            token_bits = (token_bits == NULL) ? price_tokens(&d, *codes) : token_bits;
             if (token_bits == NULL) {
                 tit_drop(d.own);
                 return false;
             }
-            codes->map[next] = cheapest_code(token_bits, own, d.tokens, codes->count);
+            map[next] = cheapest_code(token_bits, own, d.tokens, *codes);
             continue;
         }
-        float best = cost_together(own, none, d.tokens);
-        uint32_t code = codes->count;
-        for (uint32_t k = 0; k < codes->count; ++k) {
+        float best = (*codes < most) ? cost_together(own, none, d.tokens) : FLT_MAX;
+        uint32_t code = *codes;
+        for (uint32_t k = 0; k < *codes; ++k) {
             const float more = cost_together(d.sums + (size_t)k * d.tokens, own, d.tokens) - costs[k];
             if (more < best) {
                 best = more;
                 code = k;
             }
         }
-        if (code == codes->count) {
+        if (code == *codes) {
             costs[code] = 0.0F;
-            codes->count += 1U;
+            *codes += 1U;
         }
         uint32_t *sums = d.sums + (size_t)code * d.tokens;
         for (uint32_t t = 0; t < d.tokens; ++t) {
             sums[t] += own[t];
         }
         costs[code] += best;
-        codes->map[next] = (uint8_t)code;
+        map[next] = (uint8_t)code;
     }
-    codes->count = (codes->count == 0U) ? 1U : codes->count;
+    *codes = (*codes == 0U) ? 1U : *codes;
+    tit_drop(token_bits);
+    tit_drop(d.own);
+    return true;
+}
+
+bool tit_group_contexts(tit_codes *codes, const tit_counts *counts, uint32_t contexts, bool has_copies) {
+    const uint32_t shared = has_copies ? contexts - 1U : contexts;
+    memset(codes->map, 0, sizeof codes->map);
+    if (!tit_share_codes((const uint32_t (*)[TIT_TOKENS])counts->of, shared, TIT_MAX_CONTEXTS, codes->map,
+                         &codes->count)) {
+        return false;
+    }
     if (has_copies) {
         codes->map[shared] = (uint8_t)codes->count++;
     }
-    tit_drop(token_bits);
-    tit_drop(d.own);
     return true;
 }
 

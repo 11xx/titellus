@@ -9,6 +9,7 @@
 #include "join.h"
 #include "letters.h"
 #include "logarithm.h"
+#include "learned_groups.h"
 #include "memory.h"
 #include "packing.h"
 #include "photo.h"
@@ -491,6 +492,15 @@ static bool list_patches(const tit_matches *m, const sheet *sheets, tit_patch *l
     return true;
 }
 
+/* Codes pixels that are often repeated with a tree that is learned from them, and others as a photograph. */
+static bool code_photos(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim) {
+    bool fits = false;
+    if (!tit_learned_groups_code(photo, pool, pixels, group_dim, &fits)) {
+        return false;
+    }
+    return fits || tit_photo_code(photo, pool, pixels, group_dim);
+}
+
 static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, const uint32_t *cells,
                        const tit_deep *deep) {
     if (deep != NULL) {
@@ -512,7 +522,7 @@ static bool add_photos(tit_file *file, tit_pool *pool, const tit_frame *frame, c
     tit_photo photo = {0};
     tit_frame whole = *frame;
     whole.group_dim = tit_photo_group_dim(&pixels);
-    bool ok = tit_photo_code(&photo, pool, &pixels, whole.group_dim);
+    bool ok = code_photos(&photo, pool, &pixels, whole.group_dim);
     tit_drop(rows);
     if (ok) {
         whole.shared = photo.shared;

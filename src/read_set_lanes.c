@@ -18,7 +18,7 @@ enum {
     OFFSET_SHIFT = PREDICTOR_BITS + LOW_BITS,
     MOST_OFFSET = 1 << 15,
     SIMPLE = (1 << (TIT_PREDICT_GRADIENT + 1)) - 1, /* the first six predictors */
-    MOST_BEFORE = 2, /* earlier channels that loops of their own are made for */
+    MOST_BEFORE = 1, /* earlier channels that loops of their own are made for */
     CANCEL_ROWS = 64,
 };
 
@@ -500,8 +500,7 @@ typedef void (*row_reader)(reader *r, row_view v, const uint32_t widths[LANES]);
 /* By the number of earlier channels that are asked for. */
 #define ROW_READERS(name, kind, asks_left)                                                                             \
     ROW_READER(name##_0, kind, asks_left, 0U, false)                                                                   \
-    ROW_READER(name##_1, kind, asks_left, 1U, false)                                                                   \
-    ROW_READER(name##_2, kind, asks_left, 2U, false)
+    ROW_READER(name##_1, kind, asks_left, 1U, false)
 
 ROW_READERS(word_by_slope, ONE_WORD, false)
 ROW_READERS(word_by_left, ONE_WORD, true)
@@ -512,11 +511,9 @@ ROW_READER(read_any, v.kind, true, v.earlier, v.is_top)
 
 static row_reader find_reader(const row_view *v) {
     static const row_reader readers[IN_PARTS][2][MOST_BEFORE + 1] = {
-        [ONE_WORD] = {{word_by_slope_0, word_by_slope_1, word_by_slope_2},
-                      {word_by_left_0, word_by_left_1, word_by_left_2}},
-        [ONE_VECTOR] = {{vector_by_slope_0, vector_by_slope_1, vector_by_slope_2},
-                        {vector_by_left_0, vector_by_left_1, vector_by_left_2}},
-        [VECTORS] = {{vectors_0, vectors_1, vectors_2}, {vectors_0, vectors_1, vectors_2}},
+        [ONE_WORD] = {{word_by_slope_0, word_by_slope_1}, {word_by_left_0, word_by_left_1}},
+        [ONE_VECTOR] = {{vector_by_slope_0, vector_by_slope_1}, {vector_by_left_0, vector_by_left_1}},
+        [VECTORS] = {{vectors_0, vectors_1}, {vectors_0, vectors_1}},
     };
     const bool is_rare = v->is_top || v->kind == IN_PARTS || v->earlier > MOST_BEFORE;
     return is_rare ? read_any : readers[v->kind][v->asks_left ? 1U : 0U][v->earlier];

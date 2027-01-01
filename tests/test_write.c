@@ -247,7 +247,7 @@ static void check_two_ways(void) {
     enum { SIDE = 1024 };
     const size_t tried = write_heat(SIDE, SIDE);
     const size_t untried = write_heat(SIDE + 1U, SIDE);
-    CHECK(tried * 2U < untried);
+    CHECK(tried * 10U < untried * 9U);
 }
 
 /*

@@ -11,6 +11,7 @@
  */
 enum {
     TIT_MAX_CONTEXTS = 256,
+    TIT_MOST_SHARING = 1024, /* contexts that are shared out among as many codes as there can be contexts */
     TIT_FIRST_LENGTH = 96, /* the token of the shortest copy here, above those of all numbers in streams with copies */
     TIT_TOKENS = 176, /* which leaves room for a copy of all pixels of the largest group */
     TIT_MIN_COPY = 3,
@@ -90,6 +91,13 @@ void tit_add_counts(tit_counts *sum, const tit_counts *more, uint32_t contexts);
 
 /* The bits that the counts of this many tokens take with a code of their own, and those of the code's description. */
 float tit_counts_cost(const uint32_t *counts, uint32_t tokens);
+
+/*
+ * Shares out contexts, whose tokens were counted, among as few codes as pay, and not more than most. map gets the code
+ * of each. False when memory runs out.
+ */
+bool tit_share_codes(const uint32_t (*counts)[TIT_TOKENS], uint32_t contexts, uint32_t most, uint8_t *map,
+                     uint32_t *codes);
 
 /*
  * Shares out the contexts among codes. The last one is for the distances of copies if there are any, and keeps a code

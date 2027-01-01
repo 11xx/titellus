@@ -247,7 +247,7 @@ static void price_tokens(tit_counts *counts) {
             total += of[t];
         }
         for (uint32_t t = 0; t < TIT_FIRST_LENGTH; ++t) {
-            of[t] = (of[t] != 0U) ? (uint32_t)((tit_log2(total) - tit_log2(of[t])) * TIT_COST_BIT) : 0U;
+            of[t] = (of[t] != 0U) ? (uint32_t)((tit_log2(total) - tit_log2(of[t])) * (float)TIT_COST_BIT) : 0U;
         }
     }
 }

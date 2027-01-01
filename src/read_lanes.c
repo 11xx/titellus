@@ -356,14 +356,15 @@ titellus_status tit_lane_plan_open(const tit_frame_context *c, const tit_read_fr
         if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL) {
             status = tit_pairs_plan_open(c, frame, &parts.pairs);
         }
-        if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL && parts.pairs == NULL) {
-            status = tit_set_plan_open(c, frame, &parts.sets);
-        }
     }
-    if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL && parts.pairs == NULL && parts.sets == NULL) {
+    if (status == TITELLUS_OK && *plan == NULL && parts.levels == NULL && parts.pairs == NULL) {
         status = tit_number_plan_open(c, frame, &parts.numbers);
     }
-    const bool is_other = parts.numbers != NULL || parts.levels != NULL || parts.pairs != NULL || parts.sets != NULL;
+    bool is_other = parts.numbers != NULL || parts.levels != NULL || parts.pairs != NULL;
+    if (status == TITELLUS_OK && *plan == NULL && !is_other && tit_cpu_has_avx2() && is_shape_known(c, frame)) {
+        status = tit_set_plan_open(c, frame, &parts.sets);
+        is_other = parts.sets != NULL;
+    }
     return (status == TITELLUS_OK && is_other) ? wrap_plan(c->guard, &parts, plan) : status;
 }
 
