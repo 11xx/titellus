@@ -116,13 +116,13 @@ static bool fill_sheet(folded *f) {
     return f->pixels != NULL;
 }
 
-static bool add_sheet(tit_file *file, const folded *f, bool has_time) {
+static bool add_sheet(tit_file *file, const folded *f, tit_photo_pace pace) {
     const tit_pixels pixels = {
         .view = &f->sheet,
         .width = f->sheet.width,
         .height = f->sheet.height,
         .has_alpha = true,
-        .has_time = has_time,
+        .pace = pace,
     };
     tit_photo photo = {0};
     const uint32_t group_dim = tit_photo_group_dim(&pixels);
@@ -241,7 +241,7 @@ static bool code_ground(tit_indexed_code *code, folded *f) {
     return ok;
 }
 
-bool tit_add_folded(tit_file *file, tit_pool *pool, const tit_view *view, bool has_time, bool *fits) {
+bool tit_add_folded(tit_file *file, tit_pool *pool, const tit_view *view, tit_photo_pace pace, bool *fits) {
     folded f = {.view = view, .pool = pool};
     tit_indexed_code ground = {0};
     tit_bits patches = {0};
@@ -254,7 +254,7 @@ bool tit_add_folded(tit_file *file, tit_pool *pool, const tit_view *view, bool h
     }
     if (ok && *fits) {
         file->is_wide = file->is_wide || ground.is_wide;
-        ok = add_sheet(file, &f, has_time) && put_patches(&patches, &f) && tit_add_indexed(file, &ground, &patches);
+        ok = add_sheet(file, &f, pace) && put_patches(&patches, &f) && tit_add_indexed(file, &ground, &patches);
     }
     for (uint32_t b = 0; f.bands != NULL && b < f.band_count; ++b) {
         tit_free_band(&f.bands[b]);

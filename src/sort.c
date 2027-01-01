@@ -26,15 +26,19 @@ void tit_sort_keys(uint64_t *keys, uint64_t *scratch, size_t count, uint32_t fir
     }
     uint64_t *from = keys;
     uint64_t *to = scratch;
-    for (uint32_t shift = first_bit; shift < last_bit; shift += DIGIT_BITS) {
+    uint64_t unlike = 0; /* bits that are not the same in all keys; each digit begins with one of them */
+    for (size_t i = 0; i < count; ++i) {
+        unlike |= keys[i] ^ keys[0];
+    }
+    unlike = ((last_bit < 64U) ? unlike & ((UINT64_C(1) << last_bit) - 1U) : unlike) >> first_bit << first_bit;
+    while (unlike != 0U) {
+        const uint32_t shift = (uint32_t)__builtin_ctzll(unlike);
         const uint32_t bits = (last_bit - shift < DIGIT_BITS) ? last_bit - shift : DIGIT_BITS;
         const uint32_t mask = (1U << bits) - 1U;
+        unlike &= ~((uint64_t)mask << shift);
         size_t starts[1U << DIGIT_BITS] = {0};
         for (size_t i = 0; i < count; ++i) {
             starts[from[i] >> shift & mask] += 1U;
-        }
-        if (starts[from[0] >> shift & mask] == count) {
-            continue;
         }
         size_t sum = 0;
         for (uint32_t d = 0; d <= mask; ++d) {

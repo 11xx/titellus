@@ -88,6 +88,24 @@ void tit_number_row(const tit_pixel_row *row, const uint16_t *ways, uint32_t sta
     number_row(row, ways, start, numbers, symbols);
 }
 
+#if TIT_X86
+TIT_AVX2 static void make_symbols_avx2(const uint16_t *numbers, const uint16_t *ways, uint32_t count, uint32_t *wide,
+                                       tit_symbol *symbols) {
+    find_symbols(numbers, ways, count, wide, symbols);
+}
+#endif
+
+void tit_make_symbols(const uint16_t *numbers, const uint16_t *ways, uint32_t count, tit_symbol *symbols) {
+    uint32_t wide[TIT_MOST_IN_ROW]; /* which nobody asks for */
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        make_symbols_avx2(numbers, ways, count, wide, symbols);
+        return;
+    }
+#endif
+    find_symbols(numbers, ways, count, wide, symbols);
+}
+
 /* The token of tit_indexed_config for each change, as find_symbols has it. */
 static inline __attribute__((always_inline)) void
 find_tokens(const uint16_t *restrict here, const uint16_t *restrict from, uint32_t width, uint8_t *restrict tokens) {
@@ -147,17 +165,38 @@ uint32_t tit_sum_costs(const tit_symbol *symbols, uint32_t count, const tit_toke
     return sum;
 }
 
+/* Those of even areas are all alike, and adding them one by one would wait for each sum in turn. */
+void tit_count_symbols(tit_counts *counts, const tit_symbol *symbols, uint32_t count) {
+    enum { TOGETHER = 4 };
+    uint32_t i = 0;
+    for (; i + TOGETHER <= count; i += TOGETHER) {
+        const tit_symbol *s = symbols + i;
+        const uint32_t tag = s[0].tag;
+        if (((tag ^ s[1].tag) | (tag ^ s[2].tag) | (tag ^ s[3].tag)) == 0U) {
+            counts->of[tit_symbol_context(s[0])][tit_symbol_token(s[0])] += TOGETHER;
+            continue;
+        }
+        for (uint32_t k = 0; k < TOGETHER; ++k) {
+            tit_count_symbol(counts, s[k]);
+        }
+    }
+    for (; i < count; ++i) {
+        tit_count_symbol(counts, symbols[i]);
+    }
+}
+
 void tit_keep_symbols(tit_symbols *s, uint32_t count, const tit_copies *copies, uint32_t distances, uint32_t width,
                       bool copied[TIT_MAX_CONTEXTS]) {
     const tit_symbol *all = s->items + s->count; /* those that are kept never overtake those that are read */
     uint32_t at = 0;
     for (size_t i = 0; i <= copies->count; ++i) {
         const uint32_t next = (i < copies->count) ? copies->items[i].at : count;
-        for (; at < next; ++at) {
-            const tit_symbol symbol = all[at];
-            tit_count_symbol(s->counts, symbol);
-            s->items[s->count++] = symbol;
+        tit_count_symbols(s->counts, all + at, next - at);
+        if (i > 0U) {
+            memmove(s->items + s->count, all + at, (next - at) * sizeof *all);
         }
+        s->count += next - at;
+        at = next;
         if (i == copies->count) {
             break;
         }

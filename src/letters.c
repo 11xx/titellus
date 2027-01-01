@@ -234,7 +234,7 @@ static void write_group(void *context, uint32_t worker, uint32_t index) {
     bool ok = numbers != NULL && tit_symbols_reserve(&c->groups[index], count + 2U);
     if (ok) {
         number_pixels(c, index, numbers, numbers + count);
-        ok = tit_find_copies(&copies, numbers, numbers + count, count);
+        ok = tit_find_copies(&copies, numbers, numbers + count, count, c->letters->frame.group_dim > TIT_MIN_GROUP_DIM);
     }
     if (ok) {
         const tit_letters *l = c->letters;

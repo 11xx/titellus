@@ -29,6 +29,23 @@ typedef struct tit_stream_codes {
 /* Appends what the codes of a plan look like, and prepares them. False when memory runs out. */
 bool tit_stream_put_codes(tit_bits *out, const tit_photo_plan *plan, tit_stream_codes *codes);
 
+/* A stream that grows from its end towards its start, as the code demands. */
+typedef struct tit_backward {
+    uint8_t *at;
+    uint64_t bits;
+    uint32_t count;
+    uint32_t state;
+} tit_backward;
+
+/* Puts numbers in front of what is there, the last one first. */
+void tit_backward_put(tit_backward *b, const tit_stream_codes *codes, const tit_packed *numbers, size_t count);
+
+/*
+ * Appends a stream that ended where its memory does, with all bits moved by those that stand in the last byte of its
+ * header. False when memory runs out.
+ */
+bool tit_backward_append(tit_bits *out, tit_backward *b, const uint8_t *end);
+
 typedef struct tit_stream {
     const tit_packed *numbers;
     size_t count;

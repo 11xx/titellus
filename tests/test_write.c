@@ -136,15 +136,16 @@ static void check_highest_state(void) {
 }
 
 /* An icon on a ground, 1,121 pixels wide, so that the maps go on for 31 behind each row. Those are no marks. */
-static void check_padding(void) {
-    enum { WIDTH = 1121, HEIGHT = 61, CLEAR = 42, ENOUGH = 2750 };
+static void check_icon(uint32_t clear, bool stripes, size_t enough) {
+    enum { WIDTH = 1121, HEIGHT = 61, STRIPES = 130 };
     static uint8_t rgba[HEIGHT][WIDTH][4];
     for (uint32_t y = 0; y < HEIGHT; ++y) {
         for (uint32_t x = 0; x < WIDTH; ++x) {
-            const uint8_t alpha = (x < CLEAR) ? (uint8_t)(37U * x + 53U * y + 17U * x * y) : 255U;
+            const uint8_t alpha = (x < clear) ? (uint8_t)(37U * x + 53U * y + 17U * x * y) : 255U;
             const uint8_t ground[4] = {213U, 177U, 13U, alpha};
             const uint8_t last[4] = {19U, 251U, 87U, 255U};
-            memcpy(rgba[y][x], (x + 1U == WIDTH) ? last : ground, sizeof ground);
+            const bool mark = stripes ? x >= WIDTH - 5U * STRIPES && x % 5U >= 3U && y % 8U != 1U : x + 1U == WIDTH;
+            memcpy(rgba[y][x], mark ? last : ground, sizeof ground);
         }
     }
     const titellus_picture page = {
@@ -152,7 +153,7 @@ static void check_padding(void) {
     uint8_t *file = NULL;
     size_t size = 0;
     CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
-    CHECK(size < ENOUGH); /* in one piece; as a page it takes 2,858 */
+    CHECK(size < enough);
     check_file(&page, file, size, 1U);
     titellus_free(file);
 }
@@ -217,6 +218,36 @@ static void check_patterns(void) {
         check_file(&page, file, size, 2U);
         titellus_free(file);
     }
+}
+
+/* A table of heat in small tiles, which takes several times as much as a page. Returns the size of its file. */
+static size_t write_heat(uint32_t width, uint32_t height) {
+    uint8_t *rgb = malloc((size_t)width * height * 3U);
+    CHECK(rgb != NULL);
+    for (uint32_t i = 0; i < width * height; ++i) {
+        const uint32_t x = i % width;
+        const uint32_t y = i / width;
+        const uint32_t heat = (y / 18U + ((x / 3U * 7919U + y / 9U * 104729U) * 2654435761U >> 28U)) % 61U;
+        memcpy(rgb + (size_t)i * 3U,
+               (const uint8_t[3]){(uint8_t)(4U * heat), (uint8_t)(250U - 4U * heat), (uint8_t)heat}, 3U);
+    }
+    const titellus_picture page = {
+        .pixels = rgb, .stride = (size_t)width * 3U, .width = width, .height = height, .layout = TITELLUS_RGB};
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
+    check_file(&page, file, size, 1U);
+    titellus_free(file);
+    free(rgb);
+    return size;
+}
+
+/* Pages of up to 2^20 pixels are tried in one piece too, and larger ones are not. */
+static void check_two_ways(void) {
+    enum { SIDE = 1024 };
+    const size_t tried = write_heat(SIDE, SIDE);
+    const size_t untried = write_heat(SIDE + 1U, SIDE);
+    CHECK(tried * 2U < untried);
 }
 
 /*
@@ -441,9 +472,11 @@ int main(void) {
     check_limits();
     check_equal_hashes();
     check_highest_state();
-    check_padding();
+    check_icon(42U, false, 2750U); /* the padding would put the cost per mark below the threshold */
+    check_icon(240U, true, 13000U); /* about 14,900 as a page, 11,400 in one piece */
     check_table();
     check_patterns();
+    check_two_ways();
     check_tangle();
     check_many_colours(33000U);
     check_many_colours(66000U);

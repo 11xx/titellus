@@ -14,6 +14,8 @@ typedef enum subject {
     NOISE,
     HIDDEN, /* colours that nobody sees, as alpha is 0 */
     COLUMNS, /* one colour each, so that a palette may be as large as the picture */
+    TILES, /* of 8 by 8 pixels of noise */
+    STAMPS, /* small, all alike and half clear */
     SUBJECTS,
 } subject;
 
@@ -27,7 +29,7 @@ static void draw_pixel(subject kind, uint32_t x, uint32_t y, uint32_t side, uint
     const int32_t dy = (int32_t)(2U * y) - (int32_t)side;
     const int32_t edge = (int32_t)(side * side) - dx * dx - dy * dy;
     const uint8_t shade = (uint8_t)((edge <= 0) ? 0 : (edge >= 255) ? 255 : edge);
-    const uint32_t noise = next(random);
+    uint32_t noise = next(random);
     switch (kind) {
     case DISC:
         memcpy(pixel, (const uint8_t[4]){40U, 120U, (uint8_t)(200U + y % 32U), shade}, 4U);
@@ -44,6 +46,17 @@ static void draw_pixel(subject kind, uint32_t x, uint32_t y, uint32_t side, uint
         break;
     case COLUMNS:
         memcpy(pixel, (const uint8_t[4]){(uint8_t)(x * 37U), (uint8_t)(x * 101U >> 3U), (uint8_t)(x * x), 255U}, 4U);
+        break;
+    case TILES:
+        noise = (y % 8U * 8U + x % 8U + 1U) * 2654435761U;
+        memcpy(pixel,
+               (const uint8_t[4]){(uint8_t)(noise >> 8U), (uint8_t)(noise >> 16U), (uint8_t)(noise >> 24U), 255U}, 4U);
+        break;
+    case STAMPS:
+        memcpy(pixel,
+               (const uint8_t[4]){(uint8_t)(x % 9U * 28U), (uint8_t)(y % 7U * 32U), (uint8_t)((x + y) % 3U * 127U),
+                                  (uint8_t)((x + y) % 2U * 255U)},
+               4U);
         break;
     default:
         memcpy(pixel, &noise, 3U);
@@ -74,7 +87,7 @@ static size_t check_subject(subject kind, uint32_t width, uint32_t height, titel
         CHECK(titellus_write(&picture, &options, &files[i], &sizes[i]) == TITELLUS_OK);
     }
     CHECK(sizes[0] == sizes[1] && memcmp(files[0], files[1], sizes[0]) == 0);
-    CHECK(count_frames(files[0], sizes[0]) == 1U);
+    CHECK(count_frames(files[0], sizes[0]) == 1U || kind == TILES || kind == STAMPS);
     CHECK(titellus_read(files[0], sizes[0], NULL, layout, back, stride) == TITELLUS_OK);
     CHECK(memcmp(pixels, back, stride * height) == 0);
     titellus_free(files[0]);
@@ -97,13 +110,17 @@ static void check_sizes(void) {
     }
 }
 
-/* Files that are larger than this have lost what the tree is for. */
+/* Files that are larger than this have lost what the tree is for, or the copies where a small part tells all. */
 static void check_gain(void) {
     enum { SIDE = 128, DISC_BYTES = 800, SLOPES_BYTES = 2900, STRIPES_BYTES = 300, COLUMNS_BYTES = 400 };
+    enum { FEW = 32, FEW_TILES_BYTES = 520, TILES_BYTES = 700, WIDE = 1024, LOW = 16, STAMPS_BYTES = 2500 };
     CHECK(check_subject(DISC, SIDE, SIDE, TITELLUS_RGBA) < DISC_BYTES);
     CHECK(check_subject(SLOPES, SIDE, SIDE, TITELLUS_RGB) < SLOPES_BYTES);
     CHECK(check_subject(STRIPES, SIDE, SIDE, TITELLUS_RGB) < STRIPES_BYTES);
     CHECK(check_subject(COLUMNS, SIDE, SIDE, TITELLUS_RGB) < COLUMNS_BYTES);
+    CHECK(check_subject(TILES, FEW, FEW, TITELLUS_RGB) < FEW_TILES_BYTES);
+    CHECK(check_subject(TILES, SIDE, SIDE, TITELLUS_RGB) < TILES_BYTES);
+    CHECK(check_subject(STAMPS, WIDE, LOW, TITELLUS_RGBA) < STAMPS_BYTES);
 }
 
 int main(void) {

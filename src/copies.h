@@ -25,11 +25,11 @@ typedef struct tit_copies {
 
 /*
  * Adds the copies among count numbers to a list. spent holds, for each of them and for the end, what all numbers before
- * it cost when none are copied. False when memory runs out.
+ * it cost when none are copied. A wide search keeps more places and tries cheaper runs. False when memory runs out.
  */
-bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count);
+bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t *spent, uint32_t count, bool wide);
 
-/* The number by which the format tells a distance: small steps up and left have short ones of their own. */
+/* The number by which the format tells a distance: short steps have codes of their own unless width is 0. */
 uint32_t tit_distance_code(uint32_t distance, uint32_t width);
 
 #endif

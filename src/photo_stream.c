@@ -60,15 +60,7 @@ size_t tit_stream_room(size_t count) {
     return count * ROOM_PER_NUMBER + ROOM_SLACK;
 }
 
-/* A stream that grows from its end towards its start, as the code demands. */
-typedef struct backward {
-    uint8_t *at;
-    uint64_t bits;
-    uint32_t count;
-    uint32_t state;
-} backward;
-
-static inline __attribute__((always_inline)) void put_number(backward *b, const tit_stream_codes *codes,
+static inline __attribute__((always_inline)) void put_number(tit_backward *b, const tit_stream_codes *codes,
                                                              tit_packed packed) {
     const tit_stream_symbol *s = &codes->symbols[codes->symbol_of[packed]];
     const uint32_t raw = s->raw_bits;
@@ -83,16 +75,15 @@ static inline __attribute__((always_inline)) void put_number(backward *b, const 
 }
 
 /* Moves whole bytes out. Two numbers may be put before each of these. */
-static inline __attribute__((always_inline)) void flush(backward *b) {
+static inline __attribute__((always_inline)) void flush(tit_backward *b) {
     const uint64_t word = b->bits << (63U - b->count) << 1U;
     memcpy(b->at - sizeof word, &word, sizeof word);
     b->at -= b->count >> 3U;
     b->count &= 7U;
 }
 
-static inline __attribute__((always_inline)) void put_rest(backward *b, const tit_stream_codes *codes,
-                                                           const tit_packed *numbers, size_t count) {
-    backward at = *b;
+void tit_backward_put(tit_backward *b, const tit_stream_codes *codes, const tit_packed *numbers, size_t count) {
+    tit_backward at = *b;
     if ((count & 1U) != 0U) {
         put_number(&at, codes, numbers[--count]);
         flush(&at);
@@ -105,8 +96,7 @@ static inline __attribute__((always_inline)) void put_rest(backward *b, const ti
     *b = at;
 }
 
-/* Puts what a stream made behind its header, with all bits moved by those that stand in the header's last byte. */
-static bool append(tit_bits *out, backward *b, const uint8_t *end) {
+bool tit_backward_append(tit_bits *out, tit_backward *b, const uint8_t *end) {
     b->bits = b->bits << 32U | b->state;
     b->count += 32U;
     flush(b);
@@ -115,26 +105,15 @@ static bool append(tit_bits *out, backward *b, const uint8_t *end) {
         return false;
     }
     tit_put(out, b->bits & ((1U << b->count) - 1U), b->count);
-    size_t i = 0;
-    for (; i + 8U <= bytes; i += 8U) {
-        uint64_t word;
-        memcpy(&word, b->at + i, sizeof word);
-        const uint64_t moved = out->bits | word << out->count;
-        memcpy(out->data + out->len, &moved, sizeof moved);
-        out->len += sizeof moved;
-        out->bits = word >> (63U - out->count) >> 1U;
-    }
-    for (; i < bytes; ++i) {
-        tit_put(out, b->at[i], 8U);
-    }
+    tit_put_bytes(out, b->at, bytes);
     tit_align(out);
     return true;
 }
 
 static void put_streams(const tit_stream_codes *codes, const tit_stream streams[TIT_STREAMS],
-                        backward ends[TIT_STREAMS]) {
+                        tit_backward ends[TIT_STREAMS]) {
     for (uint32_t i = 0; i < TIT_STREAMS; ++i) {
-        put_rest(&ends[i], codes, streams[i].numbers, streams[i].count);
+        tit_backward_put(&ends[i], codes, streams[i].numbers, streams[i].count);
     }
 }
 
@@ -175,7 +154,7 @@ TIT_AVX2 static inline uint32_t trace_number(uint32_t state, const tit_stream_co
 }
 
 /* Appends the bits of eight numbers at a time, two of which fit a word. first and count are multiples of eight. */
-TIT_AVX2 static void join_bits(backward *b, const tit_packed *numbers, const tit_trace *trace, size_t first,
+TIT_AVX2 static void join_bits(tit_backward *b, const tit_packed *numbers, const tit_trace *trace, size_t first,
                                size_t count) {
     const __m256i one = _mm256_set1_epi32(1);
     const __m256i low_half = _mm256_set1_epi64x(UINT32_MAX);
@@ -210,12 +189,12 @@ TIT_AVX2 static void join_bits(backward *b, const tit_packed *numbers, const tit
             held &= 7U;
         }
     }
-    *b = (backward){.at = at, .bits = bits, .count = (uint32_t)held, .state = b->state};
+    *b = (tit_backward){.at = at, .bits = bits, .count = (uint32_t)held, .state = b->state};
 }
 
 /* Puts the numbers before these places of some streams, which take turns, so that none waits for its state. */
 TIT_AVX2 static inline __attribute__((always_inline)) void put_chunk(const tit_stream_codes *codes,
-                                                                     const tit_packed *const *from, backward *ends,
+                                                                     const tit_packed *const *from, tit_backward *ends,
                                                                      uint32_t streams, size_t count) {
     tit_trace traces[TIT_STREAMS];
     uint32_t states[TIT_STREAMS];
@@ -234,8 +213,9 @@ TIT_AVX2 static inline __attribute__((always_inline)) void put_chunk(const tit_s
 }
 
 /* Puts as much of neighbouring streams as the shortest has left. The number of streams is known where this is used. */
-TIT_AVX2 static inline __attribute__((always_inline)) void
-put_together(const tit_stream_codes *codes, const tit_stream *streams, size_t *left, backward *ends, uint32_t count) {
+TIT_AVX2 static inline __attribute__((always_inline)) void put_together(const tit_stream_codes *codes,
+                                                                        const tit_stream *streams, size_t *left,
+                                                                        tit_backward *ends, uint32_t count) {
     size_t common = left[0];
     for (uint32_t i = 1; i < count; ++i) {
         common = (left[i] < common) ? left[i] : common;
@@ -253,7 +233,8 @@ put_together(const tit_stream_codes *codes, const tit_stream *streams, size_t *l
 }
 
 /* Puts a stream with long runs of a symbol that has no raw bits and is so likely that its states rarely give up any. */
-TIT_AVX2 static void put_sparse(const tit_stream_codes *codes, const tit_packed *numbers, size_t count, backward *end) {
+TIT_AVX2 static void put_sparse(const tit_stream_codes *codes, const tit_packed *numbers, size_t count,
+                                tit_backward *end) {
     tit_trace trace; /* filled from its end */
     tit_packed traced[CHUNK];
     size_t first = CHUNK;
@@ -294,13 +275,13 @@ TIT_AVX2 static void put_sparse(const tit_stream_codes *codes, const tit_packed 
 }
 
 TIT_AVX2 static void put_streams_fast(const tit_stream_codes *codes, const tit_stream streams[TIT_STREAMS],
-                                      backward ends[TIT_STREAMS]) {
+                                      tit_backward ends[TIT_STREAMS]) {
     static_assert(TIT_STREAMS == 4, "all are put together, then pairs, then each");
     size_t left[TIT_STREAMS];
     for (uint32_t i = 0; i < TIT_STREAMS; ++i) {
         const size_t odd = streams[i].count % LANES;
         left[i] = streams[i].count - odd;
-        put_rest(&ends[i], codes, streams[i].numbers + left[i], odd);
+        tit_backward_put(&ends[i], codes, streams[i].numbers + left[i], odd);
     }
     for (uint32_t i = 0; i < TIT_STREAMS; ++i) {
         if (streams[i].is_sparse) {
@@ -318,11 +299,11 @@ TIT_AVX2 static void put_streams_fast(const tit_stream_codes *codes, const tit_s
 #endif
 
 void tit_stream_write(const tit_stream_codes *codes, tit_stream streams[TIT_STREAMS], bool plain) {
-    backward ends[TIT_STREAMS];
+    tit_backward ends[TIT_STREAMS];
     const uint8_t *stops[TIT_STREAMS];
     for (uint32_t i = 0; i < TIT_STREAMS; ++i) {
         stops[i] = streams[i].room + tit_stream_room(streams[i].count);
-        ends[i] = (backward){.at = streams[i].room + tit_stream_room(streams[i].count), .state = TIT_ANS_INITIAL};
+        ends[i] = (tit_backward){.at = streams[i].room + tit_stream_room(streams[i].count), .state = TIT_ANS_INITIAL};
     }
 #if TIT_X86
     if (!plain) {
@@ -335,6 +316,6 @@ void tit_stream_write(const tit_stream_codes *codes, tit_stream streams[TIT_STRE
     put_streams(codes, streams, ends);
 #endif
     for (uint32_t i = 0; i < TIT_STREAMS; ++i) {
-        streams[i].failed = streams[i].count > 0U && !append(streams[i].out, &ends[i], stops[i]);
+        streams[i].failed = streams[i].count > 0U && !tit_backward_append(streams[i].out, &ends[i], stops[i]);
     }
 }

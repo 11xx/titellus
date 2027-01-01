@@ -169,7 +169,7 @@ static titellus_status write_whole(const titellus_picture *picture, const titell
     tit_file parts = {0};
     size_t joined_size = 0;
     uint8_t *joined = NULL;
-    if (tit_add_whole(&parts, pool, &view, &all, false, false)) {
+    if (tit_add_whole(&parts, pool, &view, &all, false, TIT_WHOLE_FRAME)) {
         joined = tit_join_file(pool, &parts, &joined_size);
     }
     const bool stopped = tit_pool_is_stopped(pool);

@@ -71,6 +71,9 @@ static inline void tit_put(tit_bits *w, uint64_t value, uint32_t count) {
 
 void tit_align(tit_bits *w);
 
+/* Appends bytes, for which there is room. They may lie further back in the memory of the output, 16 bytes or more. */
+void tit_put_bytes(tit_bits *w, const uint8_t *from, size_t bytes);
+
 /* Appends all bits of another output, those that make no whole byte too. */
 bool tit_put_bits(tit_bits *w, const tit_bits *more);
 

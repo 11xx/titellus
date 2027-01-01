@@ -33,7 +33,7 @@ enum {
     FIRST_THREADS = 6, /* waking more is not worth it for a page with little on it */
     LARGE_PIXELS = 1 << 23, /* enough for all threads whatever is on them */
     ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
-    ICON_BYTES = 31, /* for 32 pixels that are not ground: letters take fewer */
+    ICON_BYTES = 29, /* for 32 pixels that are not ground: letters take fewer */
     PAGE_BYTES = 2048, /* that a page may take besides */
     TWO_WAY_PIXELS = 1 << 20, /* up to which there is time to write an opaque page in one piece too */
     PIXELS_OF_A_BYTE = 48, /* from which on a page is written so well that nothing takes less */
@@ -97,7 +97,7 @@ static bool has_few_patches(const writer *w) {
 }
 
 /* The whole picture in one frame. Without a region that is sorted already, or with alpha, this sorts it. */
-static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool has_alpha, bool is_icon) {
+static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool has_alpha, tit_whole_way way) {
     tit_region all = {.width = w->view.width, .height = w->view.height};
     w->view.ignored = has_alpha ? 0U : w->view.ignored;
     if (sorted != NULL && !has_alpha) {
@@ -105,7 +105,7 @@ static bool put_whole(writer *w, tit_file *file, const tit_region *sorted, bool 
     } else if (!tit_sort_region(&all, &w->view)) {
         return false;
     }
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, is_icon);
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, way);
 }
 
 /* How many pixels of a region are not opaque. */
@@ -155,14 +155,13 @@ static bool may_be_whole(const writer *w, bool has_alpha, uint64_t sheets, uint6
 static bool try_whole(writer *w, tit_file *file, bool has_alpha) {
     const float surely_drawing = 1.05F; /* the cost of a region up to which photographs never take less, */
     const float surely_photo = 1.65F; /* and from which on drawings hardly ever do */
-    const float undecided = 1.1F; /* so that it is tried both ways */
     tit_region all = {.width = w->view.width, .height = w->view.height};
     tit_file whole = {0};
     if (!has_alpha && !tit_sort_region(&all, &w->view)) {
         return false;
     }
-    all.map_cost = (all.map_cost < surely_drawing) ? 0.0F : (all.map_cost < surely_photo) ? undecided : FLT_MAX;
-    if (!put_whole(w, &whole, has_alpha ? NULL : &all, has_alpha, false)) {
+    const bool is_open = !has_alpha && all.map_cost >= surely_drawing && all.map_cost < surely_photo;
+    if (!put_whole(w, &whole, has_alpha ? NULL : &all, has_alpha, is_open ? TIT_WHOLE_BOTH : TIT_WHOLE_BY_COST)) {
         return false;
     }
     *file = (tit_file_size(&whole) < tit_file_size(file)) ? whole : *file;
@@ -178,7 +177,7 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
     }
     p.sheets.is_wide = p.sheets.is_wide || p.layer.is_wide;
     if (ok && (w->page.words.is_tangled || !p.layer.fits || p.sheets.is_refused || !has_few_patches(w))) {
-        return put_whole(w, file, NULL, has_alpha, false);
+        return put_whole(w, file, NULL, has_alpha, TIT_WHOLE_BY_COST);
     }
     ok = ok && (!has_alpha || tit_add_indexed(&p.sheets, &p.alpha, NULL));
     tit_count_frame(&p.sheets, w->view.width, w->view.height);
@@ -217,10 +216,10 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = FLT_MAX};
     tit_pool_widen(w->pool);
     w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, false);
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_BY_COST);
 }
 
-static bool put_small(writer *w, bool has_alpha, tit_file *file) {
+static bool put_small(writer *w, bool has_alpha, tit_file *file, bool *repeats) {
     const bool is_translucent = has_alpha && !tit_is_opaque(w->pool, &w->view);
     const tit_frame frame = {
         .kind = TIT_FRAME_PICTURE,
@@ -232,16 +231,14 @@ static bool put_small(writer *w, bool has_alpha, tit_file *file) {
     format.has_alpha = is_translucent;
     w->view.ignored = is_translucent ? 0U : UINT32_C(0xFF000000);
     tit_file frames = {0};
-    return tit_add_learned(&frames, w->pool, &w->view, &frame) &&
-           tit_put_file_header(&w->front, w->pool, w->view.width, w->view.height, &format, &frames) &&
-           tit_add_bits(file, &w->front) && tit_add_parts(file, frames.parts, frames.count);
+    tit_bits front = {0};
+    return tit_add_learned(&frames, w->pool, &w->view, &frame, repeats) &&
+           tit_put_file_header(&front, w->pool, w->view.width, w->view.height, &format, &frames) &&
+           tit_add_bits(file, &front) && tit_add_parts(file, frames.parts, frames.count);
 }
 
-static bool put_all(writer *w, bool has_alpha, tit_file *file) {
+static bool put_large(writer *w, bool has_alpha, tit_file *file) {
     const tit_view *v = &w->view;
-    if (v->deep == NULL && tit_is_for_learning(v->width, v->height)) {
-        return put_small(w, has_alpha, file);
-    }
     if ((uint64_t)v->width * v->height > LARGE_PIXELS) {
         tit_pool_widen(w->pool);
     }
@@ -258,7 +255,7 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     }
     const bool translucent = has_alpha && !tit_is_opaque(w->pool, v);
     if (translucent && (uint64_t)v->width * v->height <= ICON_PIXELS) {
-        return put_whole(w, file, NULL, true, false);
+        return put_whole(w, file, NULL, true, TIT_WHOLE_BY_COST);
     }
     bool is_icon = false; /* which is folded, and that is only done with pixels that are the caller's */
     if (translucent && v->deep == NULL && !tit_is_icon(v, &is_icon)) {
@@ -273,7 +270,7 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
         return put_photo(w, translucent, file);
     }
     if (is_icon) {
-        return put_whole(w, file, NULL, true, true);
+        return put_whole(w, file, NULL, true, TIT_WHOLE_ICON);
     }
     w->page.pool = w->pool;
     w->page.view = w->view;
@@ -281,8 +278,24 @@ static bool put_all(writer *w, bool has_alpha, tit_file *file) {
     if (!tit_read_page(&w->page, !translucent)) {
         return false;
     }
-    return tit_page_is_filled(&w->page) ? put_whole(w, file, w->page.regions.items, translucent, false)
+    return tit_page_is_filled(&w->page) ? put_whole(w, file, w->page.regions.items, translucent, TIT_WHOLE_BY_COST)
                                         : put_picture(w, file, translucent);
+}
+
+static bool put_all(writer *w, bool has_alpha, tit_file *file) {
+    if (w->view.deep != NULL || !tit_is_for_learning(w->view.width, w->view.height)) {
+        return put_large(w, has_alpha, file);
+    }
+    const uint32_t ignored = w->view.ignored;
+    bool repeats = false;
+    bool ok = put_small(w, has_alpha, file, &repeats);
+    if (ok && repeats) {
+        tit_file copied = {0};
+        w->view.ignored = ignored;
+        ok = put_large(w, has_alpha, &copied);
+        *file = (tit_file_size(&copied) < tit_file_size(file)) ? copied : *file;
+    }
+    return ok;
 }
 
 /* A file that grows in memory. */

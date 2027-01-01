@@ -10,6 +10,13 @@
  * icons cut from a screen.
  */
 
+/* How much time there is for the pixels. */
+typedef enum tit_photo_pace {
+    TIT_PHOTO_USUAL,
+    TIT_PHOTO_UNHURRIED, /* for the way that takes longest and makes least of them, however many there are */
+    TIT_PHOTO_HURRIED, /* as when the next frame of a film waits */
+} tit_photo_pace;
+
 /* Pixels in one of two forms. Exactly one of the two pointers is not null. */
 typedef struct tit_pixels {
     const tit_view *view; /* its alpha is ignored unless has_alpha is set */
@@ -17,7 +24,7 @@ typedef struct tit_pixels {
     uint32_t width;
     uint32_t height;
     bool has_alpha;
-    bool has_time; /* to be coded the slower way, which makes less of them, however many there are */
+    tit_photo_pace pace;
 } tit_pixels;
 
 /* The sections of a frame without patches. For a picture of one group, shared is empty and groups has one entry. */

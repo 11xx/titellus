@@ -31,7 +31,7 @@ typedef enum tit_patch_alpha {
     TIT_PATCH_ADD_ALPHA,
 } tit_patch_alpha;
 
-/* Starts the section with the dictionary. */
+/* Starts the section with the dictionary. A long list is also tried with copies, in the same order. */
 bool tit_put_patches(tit_bits *out, tit_pool *pool, const tit_patch *patches, uint32_t count, const tit_spot *spots,
                      tit_patch_alpha alpha);
 

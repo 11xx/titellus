@@ -4,10 +4,15 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 
 ## Unreleased
 
+- Partly clear drawings with costly marks are tried in one piece even when their page is just under a byte per mark.
+- Letter sheets up to 256 rows high use groups 256 pixels across, so copies can reach farther along the rows.
+- Long patch lists can copy runs of steps and blend modes. The writer keeps the shorter of the two lists.
 - `make install` and `make install-tool` go into `~/.local` when `PREFIX` is not set. It was `/usr/local`.
-- Pictures of up to 16,384 pixels are written with a tree of questions that is learned from their own pixels. Files of icons, small logos and thumbnails are about 18% smaller. Writing them takes about six times the work, most often a few milliseconds.
+- Pictures of up to 16,384 pixels are written with a tree of questions that is learned from their own pixels. Files of icons, small logos and thumbnails are about 18% smaller. Writing them takes about three times the work, most often a millisecond or two. Tiles and patterns that repeat are also written with copies, and the smaller file is kept.
+- Colours of a palette that are used about equally often stand next to those that are most like them. Pages of text are up to 5% smaller, and 1% in the mean.
+- Pages of text are smaller: terminals and editors by about 5%, long pages by 1.5%, documents, interfaces and web pages by about half a percent. The list that says where letters stand is written more closely, and letters that follow each other are put on the page together, so that readers have fewer pieces to draw.
 - An opaque picture of up to 1,048,576 pixels that was taken for a page is also tried as one drawing and as one photograph, and the smallest is kept. Plots, maps and pictures of products gain most, up to half.
-- Photographs of up to 786,432 pixels (1024x768) that are the whole picture are coded the slower way that small ones already were. They are about 13% smaller, and take about three times the work to write and to read.
+- Photographs of more than 262,144 pixels are about 9% smaller, and pages with photographs up to 12%: what lies around a pixel now says in which of many codes it is written. They take about 1.7 times the work to write and to read. Films in recordings are written as before.
 - A photograph with a narrow margin is written in one piece. Its file is about 3% smaller and takes a seventh less work to write.
 - Files of other writers that hold trees learned from the picture open faster. On processors with AVX2, a frame of several groups that share one tree without the weighted predictor takes about a sixth of the time, and files by libjxl at effort 7 take an eighth to a half less. Maps and photographs by jixel take about two thirds of the time.
 - `libtitellus-jpeg` refuses files whose recipe writes the same part of a picture more than once. A few KiB could ask for gigabytes of JPEG.

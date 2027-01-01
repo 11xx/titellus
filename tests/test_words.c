@@ -208,7 +208,7 @@ static void check_copies(uint32_t count, uint32_t period) {
     }
     spent[count] = count * 8U * TIT_COST_BIT;
     tit_copies copies = {0};
-    CHECK(tit_find_copies(&copies, numbers, spent, count));
+    CHECK(tit_find_copies(&copies, numbers, spent, count, count > 16384U));
     uint32_t at = 0;
     uint32_t copied = 0;
     for (size_t i = 0; i < copies.count; ++i) {
@@ -240,5 +240,6 @@ int main(void) {
     }
     check_copies(5000U, 37U);
     check_copies(16384U, 1000U);
+    check_copies(65536U, 1000U);
     return 0;
 }

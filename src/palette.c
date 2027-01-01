@@ -1,5 +1,8 @@
 #include "palette.h"
 
+#include "cpu.h"
+#include "numbers.h"
+
 /* In a row of the palette, whether the channel before stays the same from the last colour to this one matters. */
 static uint16_t row_leaves(tit_tree *tree, uint32_t row) {
     const uint8_t context = (uint8_t)(2U * row);
@@ -27,30 +30,90 @@ uint16_t tit_add_palette_leaves(tit_tree *tree) {
     return (uint16_t)last;
 }
 
-static int32_t clamped_gradient(int32_t left, int32_t up, int32_t up_left) {
-    const int32_t low = (left < up) ? left : up;
-    const int32_t high = (left < up) ? up : left;
-    const int32_t v = left + up - up_left;
-    return (v < low) ? low : (v > high) ? high : v;
+/*
+ * The numbers and ways of some colours in a channel, which is the change from the left, or from the gradient where there
+ * is a channel above. Each of the rows has a colour in front. Returns all bits that any number has. There are no
+ * branches, so that compilers can make vector code of it.
+ */
+static inline __attribute__((always_inline)) uint32_t find_changes(const int32_t *restrict row,
+                                                                   const int32_t *restrict above, uint32_t context,
+                                                                   uint32_t count, uint16_t *restrict numbers,
+                                                                   uint16_t *restrict ways) {
+    uint32_t all = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const int32_t left = row[i];
+        const int32_t up = (above != NULL) ? above[i + 1U] : left;
+        const int32_t up_left = (above != NULL) ? above[i] : left;
+        const int32_t low = (left < up) ? left : up;
+        const int32_t high = (left < up) ? up : left;
+        const int32_t sum = left + up - up_left;
+        const int32_t above_low = (sum < low) ? low : sum;
+        const uint32_t number = tit_pack_signed(row[i + 1U] - ((above_low > high) ? high : above_low));
+        const uint32_t same = (above != NULL && up == up_left) ? 1U : 0U;
+        all |= number;
+        numbers[i] = (uint16_t)number;
+        ways[i] = (uint16_t)((context + same) << TIT_WAY_BITS);
+    }
+    return all;
+}
+
+#if TIT_X86
+TIT_AVX2 static uint32_t find_changes_avx2(const int32_t *row, const int32_t *above, uint32_t context, uint32_t count,
+                                           uint16_t *numbers, uint16_t *ways) {
+    return (above != NULL) ? find_changes(row, above, context, count, numbers, ways)
+                           : find_changes(row, NULL, context, count, numbers, ways);
+}
+#endif
+
+/* Pushes the symbols of some colours, which have to be numbers of 16 bits. False when one is not. */
+static bool push_some(tit_symbols *s, const int32_t *row, const int32_t *above, uint32_t context, uint32_t count) {
+    uint16_t numbers[TIT_MOST_IN_ROW];
+    uint16_t ways[TIT_MOST_IN_ROW];
+    uint32_t all;
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        all = find_changes_avx2(row, above, context, count, numbers, ways);
+    } else {
+        all = find_changes(row, above, context, count, numbers, ways);
+    }
+#else
+    all = find_changes(row, above, context, count, numbers, ways);
+#endif
+    if (all > UINT16_MAX) {
+        return false;
+    }
+    tit_make_symbols(numbers, ways, count, s->items + s->count);
+    tit_count_symbols(s->counts, s->items + s->count, count);
+    s->count += count;
+    return true;
+}
+
+static void push_one(tit_symbols *s, const int32_t *row, const int32_t *above, uint32_t context) {
+    uint16_t number;
+    uint16_t way;
+    const uint32_t all = find_changes(row, above, context, 1U, &number, &way);
+    tit_push(s, way >> TIT_WAY_BITS, tit_indexed_config, all);
 }
 
 bool tit_push_palette(tit_symbols *s, const int32_t *palette, uint32_t colours, uint32_t channels) {
     if (!tit_symbols_reserve(s, (size_t)colours * channels)) {
         return false;
     }
-    for (uint32_t c = 0; c < channels; ++c) {
+    for (uint32_t c = 0; c < channels && colours > 0U; ++c) {
         const int32_t *row = palette + (size_t)c * colours;
         const int32_t *above = (c > 0U) ? row - colours : NULL;
-        for (uint32_t i = 0; i < colours; ++i) {
-            int32_t guess = 0;
-            if (c == 0U) {
-                guess = (i > 0U) ? row[i - 1U] : 0;
-            } else {
-                guess = (i > 0U) ? clamped_gradient(row[i - 1U], above[i], above[i - 1U]) : above[0];
+        const uint32_t context = 2U * ((c < 2U) ? c : 2U);
+        const int32_t guess = (c > 0U) ? above[0] : 0;
+        tit_push(s, context + ((c > 0U) ? 1U : 0U), tit_indexed_config, tit_pack_signed(row[0] - guess));
+        for (uint32_t i = 1; i < colours;) {
+            const uint32_t count = (colours - i < TIT_MOST_IN_ROW) ? colours - i : TIT_MOST_IN_ROW;
+            const int32_t *from = row + i - 1U;
+            const int32_t *from_above = (above != NULL) ? above + i - 1U : NULL;
+            const bool fits = push_some(s, from, from_above, context, count);
+            for (uint32_t k = 0; !fits && k < count; ++k) {
+                push_one(s, from + k, (above != NULL) ? from_above + k : NULL, context);
             }
-            const uint32_t same = (c > 0U && (i == 0U || above[i - 1U] == above[i])) ? 1U : 0U;
-            const uint32_t context = 2U * ((c < 2U) ? c : 2U) + same;
-            tit_push(s, context, tit_indexed_config, tit_pack_signed(row[i] - guess));
+            i += count;
         }
     }
     return true;

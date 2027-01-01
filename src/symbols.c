@@ -5,6 +5,7 @@
 #include "cpu.h"
 #include "logarithm.h"
 #include "memory.h"
+#include "symbols_lanes.h"
 
 enum {
     LOG_ALPHABET = 8,
@@ -14,6 +15,7 @@ enum {
     FEW = 64, /* numbers in a context that is never worth a code of its own */
     UNSEEN_BITS = 14, /* of a token that a code does not have yet */
     TABLE_BITS = 4, /* and each symbol, besides half its frequency's logarithm */
+    LEAST_LANES = 5, /* in use, from which on vectors are quicker */
 };
 
 bool tit_symbols_reserve(tit_symbols *s, size_t more) {
@@ -280,7 +282,7 @@ static bool put_all_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const
 bool tit_put_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_counts *counts, uint32_t contexts,
                    const tit_stream_kind *kind, tit_code_scratch *scratch) {
     static const tit_u32 first_length_field = {.offset = {224U, 512U, 4096U, 8U}, .bits = {0U, 0U, 0U, 15U}};
-    codes->codes = tit_new(codes->count * sizeof *codes->codes);
+    codes->codes = tit_new(codes->count * sizeof *codes->codes + sizeof(uint32_t)); /* vectors read beyond the last */
     if (codes->codes == NULL || !tit_bits_reserve(out, 32U)) {
         return false;
     }
@@ -310,18 +312,11 @@ bool tit_put_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_co
     return put_all_codes(out, pool, codes, counts, contexts);
 }
 
-/* A stream that is being written, last symbol first. */
-typedef struct stream_end {
-    tit_tail tail;
-    const tit_symbol *items;
-    size_t left; /* symbols */
-} stream_end;
-
 /*
  * Writes up to TURNS symbols of each stream. The states come first and take turns, since each waits for memory that the
  * others do not wait for; what they send is put between the raw bits afterwards, one stream at a time.
  */
-static inline __attribute__((always_inline)) void add_in_turns(stream_end *streams, uint32_t count, uint32_t steps,
+static inline __attribute__((always_inline)) void add_in_turns(tit_stream_end *streams, uint32_t count, uint32_t steps,
                                                                const tit_ans_code *const *code_of) {
     uint32_t sent[TIT_STREAMS_AT_ONCE][TURNS]; /* 16 bits, and how many of them count above */
     uint32_t states[TIT_STREAMS_AT_ONCE];
@@ -350,7 +345,7 @@ static inline __attribute__((always_inline)) void add_in_turns(stream_end *strea
     }
 }
 
-static inline __attribute__((always_inline)) void add_steps(stream_end *streams, uint32_t count, uint32_t steps,
+static inline __attribute__((always_inline)) void add_steps(tit_stream_end *streams, uint32_t count, uint32_t steps,
                                                             const tit_ans_code *const *code_of) {
     switch (count) {
     case 4U:
@@ -368,14 +363,14 @@ static inline __attribute__((always_inline)) void add_steps(stream_end *streams,
 }
 
 #if TIT_X86
-TIT_AVX2 static void add_steps_avx2(stream_end *streams, uint32_t count, uint32_t steps,
+TIT_AVX2 static void add_steps_avx2(tit_stream_end *streams, uint32_t count, uint32_t steps,
                                     const tit_ans_code *const *code_of) {
     add_steps(streams, count, steps, code_of);
 }
 #endif
 
 /* Writes the same number of symbols of each stream, as many as the shortest one has left. */
-static void add_symbols(stream_end *streams, uint32_t count, const tit_ans_code *const *code_of) {
+static void add_symbols(tit_stream_end *streams, uint32_t count, const tit_ans_code *const *code_of) {
     size_t left = streams[0].left;
     for (uint32_t k = 1; k < count; ++k) {
         left = (streams[k].left < left) ? streams[k].left : left;
@@ -393,38 +388,117 @@ static void add_symbols(stream_end *streams, uint32_t count, const tit_ans_code 
     }
 }
 
-bool tit_put_streams(tit_bits *const *out, const tit_codes *codes, const tit_symbols *const *symbols, uint32_t count) {
-    stream_end streams[TIT_STREAMS_AT_ONCE];
+/* Streams that are taken one after the other, by several threads or by one. */
+typedef struct stream_queue {
+    tit_bits *const *out;
+    const tit_symbols *const *symbols;
+    uint32_t count;
+    uint32_t at_once; /* that a thread writes */
     const tit_ans_code *code_of[TIT_MAX_CONTEXTS];
+    tit_symbol_lanes lanes;
+    bool has_lanes;
+    _Atomic uint32_t next;
+    _Atomic bool failed;
+} stream_queue;
+
+static void open_queue(stream_queue *q, tit_bits *const *out, const tit_codes *codes, const tit_symbols *const *symbols,
+                       uint32_t count, uint32_t at_once) {
+    *q = (stream_queue){.out = out, .symbols = symbols, .count = count, .at_once = at_once};
     for (uint32_t i = 0; i < TIT_MAX_CONTEXTS; ++i) {
-        code_of[i] = &codes->codes[codes->map[i]];
+        q->code_of[i] = &codes->codes[codes->map[i]];
     }
-    for (uint32_t k = 0; k < count; ++k) {
-        streams[k].items = symbols[k]->items;
-        streams[k].left = symbols[k]->count;
-        if (!tit_tail_start(&streams[k].tail, out[k], symbols[k]->count) ||
-            !tit_tail_reserve(&streams[k].tail, symbols[k]->count + 2U)) {
-            return false;
+}
+
+/* Fills up the streams of a thread, and ends those that are complete. Returns how many it has then. */
+static uint32_t fill_up(stream_queue *q, tit_stream_end *streams, uint32_t count) {
+    for (uint32_t k = 0; k < q->at_once;) {
+        if (k < count && streams[k].left > 0U) {
+            k += 1U;
+            continue;
         }
-    }
-    while (count > 0U) {
-        add_symbols(streams, count, code_of);
-        for (uint32_t k = 0; k < count;) {
-            if (streams[k].left > 0U) {
-                k += 1U;
-                continue;
-            }
+        if (k < count) {
             tit_tail_add_state(&streams[k].tail);
             tit_tail_finish(&streams[k].tail);
             streams[k] = streams[--count];
+            continue;
+        }
+        const uint32_t next = atomic_fetch_add_explicit(&q->next, 1U, memory_order_relaxed);
+        if (next >= q->count) {
+            break;
+        }
+        const tit_symbols *s = q->symbols[next];
+        streams[count] = (tit_stream_end){.items = s->items, .left = s->count};
+        if (!tit_tail_start(&streams[count].tail, q->out[next], s->count) ||
+            !tit_tail_reserve(&streams[count].tail, s->count + 2U)) {
+            atomic_store(&q->failed, true);
+            return 0;
+        }
+        count += 1U;
+        if (q->has_lanes && s->count % TIT_SYMBOL_LANES > 0U) { /* lanes write eight of each at a time */
+            add_steps(&streams[k], 1U, (uint32_t)(s->count % TIT_SYMBOL_LANES), q->code_of);
         }
     }
-    return true;
+    return count;
 }
 
-uint32_t tit_streams_at_once(uint32_t count, uint32_t threads) {
+#if TIT_X86
+/* Writes symbols of all streams until one of them is complete. */
+static void add_in_lanes(const stream_queue *q, tit_stream_end *streams, uint32_t count) {
+    tit_stream_end *lanes[TIT_SYMBOL_LANES] = {NULL};
+    size_t left = streams[0].left;
+    for (uint32_t k = 0; k < count; ++k) {
+        lanes[k] = &streams[k];
+        left = (streams[k].left < left) ? streams[k].left : left;
+    }
+    tit_symbol_lanes_put(&q->lanes, lanes, left);
+}
+#endif
+
+static void put_queue(void *context, uint32_t worker, uint32_t index) {
+    stream_queue *q = context;
+    tit_stream_end streams[TIT_SYMBOL_LANES];
+    (void)worker;
+    (void)index;
+    for (uint32_t count = fill_up(q, streams, 0U); count > 0U; count = fill_up(q, streams, count)) {
+#if TIT_X86
+        if (q->has_lanes && count >= LEAST_LANES) {
+            add_in_lanes(q, streams, count);
+            continue;
+        }
+#endif
+        add_symbols(streams, (count < TIT_STREAMS_AT_ONCE) ? count : TIT_STREAMS_AT_ONCE, q->code_of);
+    }
+}
+
+bool tit_put_streams(tit_bits *const *out, const tit_codes *codes, const tit_symbols *const *symbols, uint32_t count) {
+    stream_queue q;
+    open_queue(&q, out, codes, symbols, count, TIT_STREAMS_AT_ONCE);
+    put_queue(&q, 0U, 0U);
+    return !atomic_load(&q.failed);
+}
+
+bool tit_put_all_streams(tit_pool *pool, tit_bits *const *out, const tit_codes *codes,
+                         const tit_symbols *const *symbols, uint32_t count) {
+    const uint32_t threads = tit_pool_threads(pool);
     const uint32_t share = (count + threads - 1U) / threads;
-    return (share < 1U) ? 1U : (share < TIT_STREAMS_AT_ONCE) ? share : (uint32_t)TIT_STREAMS_AT_ONCE;
+    stream_queue q;
+    open_queue(&q, out, codes, symbols, count, (share < TIT_STREAMS_AT_ONCE) ? share : TIT_STREAMS_AT_ONCE);
+#if TIT_X86
+    if (tit_cpu_has_avx2() && share >= LEAST_LANES) {
+        q.has_lanes = tit_symbol_lanes_open(&q.lanes, codes);
+        q.at_once = (share < TIT_SYMBOL_LANES) ? share : TIT_SYMBOL_LANES;
+        if (!q.has_lanes) {
+            return false;
+        }
+    }
+#endif
+    tit_pool_run(pool, (count < threads) ? count : threads, put_queue, &q);
+#if TIT_X86
+    if (q.has_lanes) {
+        tit_symbol_lanes_close(&q.lanes);
+    }
+#endif
+    return !atomic_load(&q.failed);
 }
 
 bool tit_put_symbols(tit_bits *out, const tit_codes *codes, const tit_symbols *symbols) {

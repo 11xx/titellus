@@ -107,16 +107,28 @@ bool tit_join_palettes(tit_shared_palette *p, tit_pool *pool, const tit_key_list
     return ok;
 }
 
+/* The last of some sorted keys that is not above a given one. The first of them is not. */
+static const uint64_t *find_key(const uint64_t *low, const uint64_t *end, uint64_t key) {
+    size_t length = (size_t)(end - low);
+    while (length > 1U) {
+        const size_t half = length / 2U;
+        low += (low[half] <= key) ? half : 0U;
+        length -= half;
+    }
+    return low;
+}
+
 void tit_find_places(const tit_shared_palette *p, const uint64_t *keys, uint32_t count, uint32_t *places) {
+    enum { NEAR = 16 }; /* keys behind the last one that are looked at first, as most lists go up for a while */
+    const uint64_t *last = p->keys;
+    const uint64_t *end = p->keys + p->count;
     for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t index = share_of(keys[i]);
-        const uint64_t *low = p->keys + p->starts[index];
-        size_t length = p->starts[index + 1U] - p->starts[index];
-        while (length > 1U) {
-            const size_t half = length / 2U;
-            low += (low[half] <= keys[i]) ? half : 0U;
-            length -= half;
+        if (*last <= keys[i] && end - last > NEAR && keys[i] < last[NEAR]) {
+            last = find_key(last, last + NEAR, keys[i]);
+        } else {
+            const uint32_t share = share_of(keys[i]);
+            last = find_key(p->keys + p->starts[share], p->keys + p->starts[share + 1U], keys[i]);
         }
-        places[i] = (uint32_t)(low - p->keys);
+        places[i] = (uint32_t)(last - p->keys);
     }
 }
