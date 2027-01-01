@@ -477,7 +477,7 @@ static void write_batch(void *context, uint32_t worker, uint32_t batch) {
 }
 
 /* The tree and the codes, and in a picture of several groups the header of an empty stream behind them. */
-static bool put_shared(photo_job *job, tit_bits *out) {
+static bool put_shared(photo_job *job, tit_pool *pool, tit_bits *out) {
     tit_code_scratch *scratch = tit_new(sizeof *scratch);
     uint8_t *map = tit_new(TIT_TREE_LEAVES);
     uint32_t leaves = 0;
@@ -491,7 +491,7 @@ static bool put_shared(photo_job *job, tit_bits *out) {
         tit_put(out, 0U, 1U); /* no copies */
         ok = leaves == 1U || tit_put_context_map(out, map, leaves, scratch);
     }
-    ok = ok && tit_stream_put_codes(out, &job->plan, job->codes) && tit_bits_reserve(out, HEADER_BYTES);
+    ok = ok && tit_stream_put_codes(out, pool, &job->plan, job->codes) && tit_bits_reserve(out, HEADER_BYTES);
     if (ok && job->count > 1U) {
         tit_put(out, 3U, 4U); /* the shared tree, usual constants, no transforms */
         tit_put(out, TIT_ANS_INITIAL, 32U); /* some readers want the state even of a stream without samples */
@@ -554,7 +554,7 @@ static void clear_groups(photo_job *job) {
     }
 }
 
-static bool make_plan(photo_job *job) {
+static bool make_plan(photo_job *job, tit_pool *pool) {
     if (!tit_photo_make_plan(&job->plan, job->workers[0].counts, job->cuts, &job->limits)) {
         return false;
     }
@@ -573,7 +573,7 @@ static bool make_plan(photo_job *job) {
     }
     tit_photo *photo = job->photo;
     photo->shared_bits = (tit_bits){.data = photo->shared_bits.data, .capacity = photo->shared_bits.capacity};
-    return put_shared(job, (job->count > 1U) ? &photo->shared_bits : &photo->group_bits[0]);
+    return put_shared(job, pool, (job->count > 1U) ? &photo->shared_bits : &photo->group_bits[0]);
 }
 
 static bool is_for_lanes(const photo_job *job) {
@@ -623,7 +623,7 @@ static bool run_job(photo_job *job, tit_pool *pool) {
         atomic_store(&job->parts_left[c], PARTS);
     }
     tit_pool_run(pool, job->limits.channels * PARTS, add_part, job);
-    if (!make_plan(job)) {
+    if (!make_plan(job, pool)) {
         return false;
     }
     if (is_for_lanes(job)) {
@@ -637,7 +637,7 @@ static bool run_job(photo_job *job, tit_pool *pool) {
         /* By now every such place is known. */
         clear_groups(job);
         tit_pool_run(pool, job->limits.channels, cut_channel, job);
-        if (!make_plan(job)) {
+        if (!make_plan(job, pool)) {
             return false;
         }
         job->knows_too_large = true;

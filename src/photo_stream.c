@@ -1,5 +1,7 @@
 #include "photo_stream.h"
 
+#include <stdatomic.h>
+
 #include "cpu.h"
 #include "memory.h"
 
@@ -34,25 +36,44 @@ static void prepare_code(const tit_ans_code *from, tit_uint_config config, uint3
     }
 }
 
-bool tit_stream_put_codes(tit_bits *out, const tit_photo_plan *plan, tit_stream_codes *codes) {
+/* Describes the codes one by one, each in an output of its own, and prepares them. */
+typedef struct code_work {
+    const tit_photo_plan *plan;
+    tit_stream_codes *codes;
+    tit_bits outputs[TIT_PHOTO_MAX_CODES];
+    _Atomic bool failed;
+} code_work;
+
+static void put_code(void *context, uint32_t worker, uint32_t index) {
+    code_work *w = context;
+    (void)worker;
+    uint32_t counts[1 << TIT_PHOTO_LOG_TOKENS] = {0};
+    memcpy(counts, w->plan->counts[index], sizeof w->plan->counts[index]);
     tit_ans_code *ans = tit_new(sizeof *ans);
-    if (ans == NULL || !tit_bits_reserve(out, 8U)) {
-        tit_drop(ans);
+    if (ans != NULL && tit_put_ans_code(&w->outputs[index], counts, TIT_PHOTO_LOG_TOKENS, ans)) {
+        prepare_code(ans, tit_photo_configs[w->plan->configs[index]], index, w->codes);
+    } else {
+        atomic_store(&w->failed, true);
+    }
+    tit_drop(ans);
+}
+
+bool tit_stream_put_codes(tit_bits *out, tit_pool *pool, const tit_photo_plan *plan, tit_stream_codes *codes) {
+    if (!tit_bits_reserve(out, 8U)) {
         return false;
     }
     tit_put(out, 0U, 1U); /* not prefix codes */
     tit_put(out, TIT_PHOTO_LOG_TOKENS - 5U, 2U);
-    bool ok = true;
-    for (uint32_t i = 0; ok && i < plan->codes; ++i) {
-        ok = tit_put_uint_config(out, tit_photo_configs[plan->configs[i]], TIT_PHOTO_LOG_TOKENS);
+    code_work w = {.plan = plan, .codes = codes};
+    tit_pool_run(pool, plan->codes, put_code, &w);
+    bool ok = !atomic_load(&w.failed);
+    for (uint32_t i = 0; i < plan->codes; ++i) {
+        ok = ok && tit_put_uint_config(out, tit_photo_configs[plan->configs[i]], TIT_PHOTO_LOG_TOKENS);
     }
-    for (uint32_t i = 0; ok && i < plan->codes; ++i) {
-        uint32_t counts[1 << TIT_PHOTO_LOG_TOKENS] = {0};
-        memcpy(counts, plan->counts[i], sizeof plan->counts[i]);
-        ok = tit_put_ans_code(out, counts, TIT_PHOTO_LOG_TOKENS, ans);
-        prepare_code(ans, tit_photo_configs[plan->configs[i]], i, codes);
+    for (uint32_t i = 0; i < plan->codes; ++i) {
+        ok = ok && tit_put_bits(out, &w.outputs[i]);
+        tit_drop(w.outputs[i].data);
     }
-    tit_drop(ans);
     return ok;
 }
 

@@ -3,6 +3,7 @@
 
 #include "ans.h"
 #include "photo_plan.h"
+#include "pool.h"
 
 /* Writes the numbers of whole groups in the codes of a plan. */
 enum {
@@ -27,7 +28,7 @@ typedef struct tit_stream_codes {
 } tit_stream_codes;
 
 /* Appends what the codes of a plan look like, and prepares them. False when memory runs out. */
-bool tit_stream_put_codes(tit_bits *out, const tit_photo_plan *plan, tit_stream_codes *codes);
+bool tit_stream_put_codes(tit_bits *out, tit_pool *pool, const tit_photo_plan *plan, tit_stream_codes *codes);
 
 /* A stream that grows from its end towards its start, as the code demands. */
 typedef struct tit_backward {
