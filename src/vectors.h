@@ -224,23 +224,18 @@ static inline __m256i _mm256_blendv_ps(__m256i a, __m256i b, __m256i mask) {
     return _mm256_blendv_epi8(a, b, _mm256_srai_epi32(mask, 31));
 }
 
-static inline uint32_t tit_mask_of_16(uint8x16_t a) {
-    const uint8x16_t bit = (uint8x16_t)vdupq_n_u64(0x8040201008040201U);
-    const uint8x16_t pairs = vpaddq_u8(a & bit, a & bit);
-    const uint8x16_t fours = vpaddq_u8(pairs, pairs);
-    return vgetq_lane_u16((uint16x8_t)vpaddq_u8(fours, fours), 0);
-}
-
-/* A bit for every byte, which is 0x00 or 0xFF. */
-static inline int _mm_movemask_epi8(__m128i a) {
-    return (int)tit_mask_of_16(a);
-}
-
+/* The highest bit of each byte. */
 static inline int _mm256_movemask_epi8(__m256i a) {
     const uint8x16_t bit = (uint8x16_t)vdupq_n_u64(0x8040201008040201U);
-    const uint8x16_t pairs = vpaddq_u8(a.low & bit, a.high & bit);
+    const uint8x16_t low = (uint8x16_t)((int8x16_t)a.low >> 7) & bit;
+    const uint8x16_t high = (uint8x16_t)((int8x16_t)a.high >> 7) & bit;
+    const uint8x16_t pairs = vpaddq_u8(low, high);
     const uint8x16_t fours = vpaddq_u8(pairs, pairs);
     return vgetq_lane_s32((int32x4_t)vpaddq_u8(fours, fours), 0);
+}
+
+static inline int _mm_movemask_epi8(__m128i a) {
+    return _mm256_movemask_epi8((__m256i){a, vdupq_n_u8(0)});
 }
 
 /* The highest bit of each number. */

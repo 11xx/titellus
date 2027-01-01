@@ -277,25 +277,26 @@ TIT_AVX2 static void check_halves(const lanes *p, const lanes *q) {
 TIT_AVX2 static void check_masks(const lanes *p, const lanes *q) {
     const lanes a = *p;
     const __m256i x = load(p);
-    const __m256i equal = _mm256_cmpeq_epi8(x, load(q));
     uint32_t bytes = 0;
     uint32_t numbers = 0;
     uint32_t pairs = 0;
     bool is_apart = true;
+    bool is_empty = true;
     for (uint32_t i = 0; i < BYTES; ++i) {
-        bytes |= (uint32_t)(p->u8[i] == q->u8[i]) << i;
+        bytes |= (uint32_t)(p->u8[i] >> 7U) << i;
+        is_empty = is_empty && p->u8[i] == 0U;
         is_apart = is_apart && (p->u8[i] & q->u8[i]) == 0U;
     }
     for (uint32_t i = 0; i < 8U; ++i) {
         numbers |= (p->u32[i] >> 31U) << i;
         pairs |= (uint32_t)(p->u64[i / 2U] >> 63U) << i / 2U;
     }
-    CHECK((uint32_t)_mm256_movemask_epi8(equal) == bytes);
-    CHECK((uint32_t)_mm_movemask_epi8(_mm256_extracti128_si256(equal, 1)) == bytes >> 16U);
+    CHECK((uint32_t)_mm256_movemask_epi8(x) == bytes);
+    CHECK((uint32_t)_mm_movemask_epi8(_mm256_extracti128_si256(x, 1)) == bytes >> 16U);
     CHECK((uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(x)) == numbers);
     CHECK((uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(x)) == pairs);
     CHECK((_mm256_testz_si256(x, load(q)) != 0) == is_apart);
-    CHECK((_mm256_testz_si256(x, x) != 0) == (bytes == UINT32_MAX && is_apart));
+    CHECK((_mm256_testz_si256(x, x) != 0) == is_empty);
 
     union {
         uint64_t u64[64];
