@@ -674,7 +674,6 @@ bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixe
     const uint32_t rows = (pixels->height + group_dim - 1U) / group_dim;
     const uint64_t area = (uint64_t)pixels->width * pixels->height;
     const uint32_t channels = pixels->has_alpha ? 4U : 3U;
-    const uint64_t nodes = TIT_TREE_FREE_NODES + area * channels / TIT_TREE_NODE_SAMPLES;
     const uint64_t codes = LEAST_CODES + area * channels / CODE_NUMBERS;
     const uint32_t most_codes = is_light ? LIGHT_CODES : TIT_PHOTO_MAX_CODES;
     const uint64_t probe = (uint64_t)group_dim * ((pixels->cells != NULL) ? PROBED_SHEET_PIXELS : PROBED_PIXELS) / area;
@@ -699,7 +698,7 @@ bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixe
         .share = (!is_light && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS))
                      ? 1.0F
                      : (float)group_dim / (float)probe_rows,
-        .max_leaves = (nodes / 2U < TIT_TREE_LEAVES) ? (uint32_t)nodes / 2U : TIT_TREE_LEAVES,
+        .max_leaves = tit_most_leaves(area * channels),
         .plain = plain,
     };
     for (uint32_t c = 0; c < channels; ++c) {

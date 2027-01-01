@@ -23,6 +23,7 @@
 enum {
     MAX_COLOURS = 32000, /* in a group; with more, places in a palette take more than changes between neighbours */
     DENSE_BITS = 3, /* a pixel, above which hardly any copies pay */
+    OTHER_LEAVES = TIT_PLACE_CONTEXTS + 9, /* at most, for the rows of the palettes */
     FIRST_LEAF = TIT_PALETTE_CONTEXTS + TIT_PLACE_CONTEXTS, /* the context of the first of the pixels' leaves */
     COLOUR_BITS = 20, /* that a colour takes in a shared palette, with some for the work, */
     SAVED_BITS = 10, /* and that each group saves on a colour from there, about */
@@ -800,8 +801,11 @@ static bool put_front(coder *c) {
 
 static bool grow_tree(coder *c) {
     const uint32_t root = tit_add_question(&c->tree, TIT_CHANNEL, 0);
+    const tit_frame *f = &c->drawing->frame;
+    const uint32_t allowed = tit_most_leaves((uint64_t)f->width * f->height * c->channels);
     uint16_t pixels = 0;
-    if (!tit_grow_drawing_tree(&c->tree, &c->leaves, &pixels, c->pool, c->counts, c->sums, FIRST_LEAF)) {
+    if (!tit_grow_drawing_tree(&c->tree, &c->leaves, &pixels, c->pool, c->counts, c->sums, FIRST_LEAF,
+                               allowed - OTHER_LEAVES)) {
         return false;
     }
     c->tree.nodes[root].data.question.above = pixels;

@@ -281,7 +281,7 @@ static bool plan_classes(tree_builder *b, tit_pool *pool) {
         leaves += (uint64_t)count_leaves(&b->planners[c], 0U, TIT_PIXEL_KINDS - 1U) * b->uses[c];
     }
     const uint64_t samples = (uint64_t)b->x->frame.width * b->x->frame.height * b->x->channels;
-    return 2U * leaves <= TIT_TREE_FREE_NODES + samples / TIT_TREE_NODE_SAMPLES;
+    return leaves <= tit_most_leaves(samples);
 }
 
 /*

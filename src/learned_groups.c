@@ -201,7 +201,9 @@ static bool learn(groups_job *job, tit_pool *pool) {
     if (atomic_load(&job->failed)) {
         return false;
     }
-    job->tree = tit_learned_grow(job->samples, job->channels, TIT_ALL_LEAVES, pool);
+    const uint32_t allowed = tit_most_leaves(pixels * job->channels) - TIT_LEARNED_PARTS; /* each may get one more */
+    const uint32_t leaves = (allowed < TIT_ALL_LEAVES) ? allowed : TIT_ALL_LEAVES;
+    job->tree = tit_learned_grow(job->samples, job->channels, leaves, pool);
     return job->tree != NULL;
 }
 

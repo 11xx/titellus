@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "check.h"
+#include "drawing_tree.h"
 #include "memory.h"
 #include "titellus.h"
 
@@ -86,7 +87,43 @@ static size_t check_colours(uint32_t colours, layout kind, bool has_alpha, bool 
     return size;
 }
 
+static uint32_t count_leaves(const tit_tree *tree, uint32_t node) {
+    const tit_node *n = &tree->nodes[node];
+    return (n->property == TIT_LEAF)
+               ? 1U
+               : count_leaves(tree, n->data.question.above) + count_leaves(tree, n->data.question.below);
+}
+
+/* Readers refuse trees of more leaves than a small picture may have, so a tree can be kept below any number. */
+static void check_tree_limit(void) {
+    enum { MANY = 1000, FEW = 100 };
+    uint32_t leaves[2];
+    for (uint32_t i = 0; i < 2U; ++i) {
+        const uint32_t most = (i == 0U) ? MANY : FEW;
+        tit_box_sums *sums = calloc(1U, sizeof *sums);
+        tit_tree *tree = calloc(1U, sizeof *tree);
+        tit_drawing_leaves *made = calloc(1U, sizeof *made);
+        tit_pool *pool = tit_pool_open(3U, 3U, NULL);
+        CHECK(sums != NULL && tree != NULL && made != NULL && pool != NULL);
+        for (uint32_t box = 0; box < TIT_BOXES; ++box) {
+            for (uint32_t guess = 0; guess < TIT_GUESSES; ++guess) { /* mostly one number, another one in each box */
+                sums->boxes[box].of[guess][mix(box + 1U) % 16U] = 5000U;
+            }
+        }
+        uint16_t root;
+        CHECK(tit_grow_drawing_tree(tree, made, &root, pool, sums, 1U, 0U, most));
+        leaves[i] = count_leaves(tree, root);
+        CHECK(leaves[i] <= most && made->count <= leaves[i]);
+        tit_pool_close(pool);
+        free(made);
+        free(tree);
+        free(sums);
+    }
+    CHECK(leaves[0] > FEW);
+}
+
 int main(void) {
+    check_tree_limit();
     for (uint32_t i = 0; i < 2U; ++i) {
         const bool has_alpha = i != 0U;
         (void)check_colours(1U, SPREAD, has_alpha, true, false);
