@@ -23,8 +23,15 @@ enum {
     SPARSE_SHEET = 4, /* so many pixels are covered at least on a sheet that needs no more care */
     LEAST_RECUT = 1 << 14, /* pixels of a sheet that is worth it */
     PLACE_PIXELS = 64, /* that take as long as one more place, about */
+    FIRST_WEIGHT = 15, /* of changes against places, in tenths, when pieces are sorted */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
+
+/* A piece with its place on the sheet. */
+typedef struct placed_piece {
+    tit_piece piece;
+    tit_spot corner;
+} placed_piece;
 
 typedef struct sheet {
     const tit_words *words;
@@ -32,6 +39,8 @@ typedef struct sheet {
     tit_sheet_kind kind;
     bool is_part; /* of a long page, which has more sheets like it */
     tit_spot *corners; /* of each piece, whatever its sheet */
+    placed_piece *own; /* those of this sheet, while others are still sorted; not for letters */
+    uint32_t own_count;
     uint32_t width;
     uint32_t height;
     tit_stretch stretches[TIT_MAX_CLASSES];
@@ -113,6 +122,18 @@ static bool fill_classes_densely(sheet *s, const uint64_t *keys, uint32_t count,
     return ok;
 }
 
+/* Notes the pieces that the keys name with their places. */
+static bool note_own(sheet *s, const uint64_t *keys, uint32_t count) {
+    tit_drop(s->own);
+    s->own = tit_new(((size_t)count + 1U) * sizeof *s->own);
+    s->own_count = count;
+    for (uint32_t k = 0; s->own != NULL && k < count; ++k) {
+        const uint32_t i = (uint32_t)keys[k];
+        s->own[k] = (placed_piece){.piece = s->matches->pieces[i], .corner = s->corners[i]};
+    }
+    return s->own != NULL;
+}
+
 /* Gives the pieces of the sheet's kind their places, tall ones first. More than 65,535 rows count as that many. */
 static bool arrange(sheet *s) {
     const uint32_t count = s->matches->piece_count;
@@ -150,6 +171,7 @@ static bool arrange(sheet *s) {
     }
     s->stretches[s->classes] = (tit_stretch){.end = s->height, .pixel_class = s->classes};
     s->classes += 1U;
+    ok = ok && (s->kind == TIT_LETTERS || note_own(s, keys, own));
     tit_drop(keys);
     return ok;
 }
@@ -183,15 +205,16 @@ static void place_rows(void *context, uint32_t worker, uint32_t index) {
     const sheet *s = w->s;
     const uint32_t first = index * ROWS_AT_ONCE;
     const uint32_t end = first + ROWS_AT_ONCE;
-    for (uint32_t i = 0; i < s->matches->piece_count; ++i) {
-        const tit_piece *p = &s->matches->pieces[i];
-        const uint32_t top = s->corners[i].y;
-        if (p->sheet != s->kind || top >= end || top + p->height <= first) {
+    for (uint32_t i = 0; i < s->own_count; ++i) {
+        const tit_piece *p = &s->own[i].piece;
+        const tit_spot corner = s->own[i].corner;
+        const uint32_t top = corner.y;
+        if (top >= end || top + p->height <= first) {
             continue;
         }
         const uint32_t last = (top + p->height < end) ? top + p->height : end;
         for (uint32_t y = (top > first) ? top : first; y < last; ++y) {
-            place_row(s->words, p, y - top, w->cells + (size_t)y * s->width + s->corners[i].x);
+            place_row(s->words, p, y - top, w->cells + (size_t)y * s->width + corner.x);
         }
     }
 }
@@ -448,26 +471,7 @@ static bool add_letters(tit_file *file, tit_pool *pool, const sheet *s, const ti
     return ok;
 }
 
-/* Decides which pieces are letters and lays out their palette, which readers want to be small enough. */
-static bool choose_letters(tit_pool *pool, const tit_words *words, tit_matches *matches, tit_pieces *pieces,
-                           tit_ink_palette *palette, const tit_frame *frame) {
-    bool ok = tit_read_pieces(pieces, pool, words, matches);
-    for (uint32_t weight = 15; ok; weight /= 2U) {
-        tit_inks inks = {0};
-        ok = sort_pieces(pieces, matches, weight);
-        ok = ok && tit_class_inks(&inks, pieces, matches, TIT_LETTERS, TIT_MAX_CLASSES);
-        ok = ok && tit_lay_out_inks(palette, pool, &inks, pieces, frame);
-        tit_free_inks(&inks);
-        if (!ok || palette->count < MAX_COLOURS || weight == 0U) {
-            break;
-        }
-        tit_free_ink_palette(palette);
-        *palette = (tit_ink_palette){0};
-    }
-    return ok;
-}
-
-/* The sheets with what they are made of, and the jobs that can be done side by side once all have their places. */
+/* The sheets with what they are made of. Each is written as soon as its pieces have their places. */
 typedef struct sheet_work {
     tit_pool *pool;
     const tit_words *words;
@@ -479,8 +483,43 @@ typedef struct sheet_work {
     tit_file frames[TIT_SHEETS];
     tit_bits *patches;
     bool has_alpha;
+    bool may_recut; /* the photographs, which then wait for all else */
+    _Atomic uint32_t to_come; /* of what the patches need: the places of letters, photographs and words */
     _Atomic bool failed;
 } sheet_work;
+
+/* Whether a sheet is nothing but an opaque part of the picture, and which one. */
+static bool is_part_of_picture(const sheet_work *w, const sheet *s, tit_view *part) {
+    const placed_piece *only = &s->own[0];
+    const tit_view *v = w->words->view;
+    if (s->own_count != 1U || w->has_alpha || v->deep != NULL || w->words->words[only->piece.word].region == 0U) {
+        return false;
+    }
+    const tit_word *word = &w->words->words[only->piece.word];
+    *part = *v;
+    part->pixels += (word->y + only->piece.y) * v->stride + (size_t)(word->x + only->piece.x) * v->bytes;
+    part->width = s->width;
+    part->height = s->height;
+    return true;
+}
+
+/* Writes a sheet of drawings. What is part of the picture is read there, and all else from cells, which the caller drops. */
+static bool put_drawings(sheet_work *w, const sheet *s, const tit_frame *frame, uint32_t **cells, bool *fits) {
+    tit_view part;
+    const bool is_part = is_part_of_picture(w, s, &part);
+    *cells = is_part ? NULL : place_cells(s, w->pool);
+    if (!is_part && *cells == NULL) {
+        return false;
+    }
+    const tit_drawing drawing = {
+        .frame = *frame,
+        .cells = *cells,
+        .view = is_part ? &part : NULL,
+        .deep = is_part ? NULL : w->words->view->deep,
+        .area = w->matches->map_area,
+    };
+    return tit_add_drawing(&w->frames[s->kind], w->pool, &drawing, fits);
+}
 
 static bool put_sheet(sheet_work *w, uint32_t kind) {
     const sheet *s = &w->sheets[kind];
@@ -499,19 +538,13 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
     if (kind == TIT_LETTERS) {
         return add_letters(&w->frames[kind], w->pool, s, &frame, &w->pieces, &w->palette);
     }
-    uint32_t *cells = place_cells(s, w->pool);
-    bool ok = cells != NULL;
+    uint32_t *cells = NULL;
     bool fits = false;
-    if (ok && kind == TIT_MAPS) {
-        const tit_drawing drawing = {
-            .frame = frame,
-            .cells = cells,
-            .deep = w->words->view->deep,
-            .area = w->matches->map_area,
-        };
-        ok = tit_add_drawing(&w->frames[kind], w->pool, &drawing, &fits);
+    bool ok = kind != TIT_MAPS || put_drawings(w, s, &frame, &cells, &fits);
+    if (ok && !fits) {
+        cells = (cells == NULL) ? place_cells(s, w->pool) : cells;
+        ok = cells != NULL && add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view->deep);
     }
-    ok = ok && (fits || add_photos(&w->frames[kind], w->pool, &frame, cells, w->words->view->deep));
     tit_drop(cells);
     return ok;
 }
@@ -528,12 +561,17 @@ static bool put_patches(sheet_work *w) {
     return ok;
 }
 
-static void do_job(void *context, uint32_t worker, uint32_t index) {
-    sheet_work *w = context;
-    (void)worker;
-    if (!((index < TIT_SHEETS) ? put_sheet(w, index) : put_patches(w))) {
+static void note(sheet_work *w, bool ok) {
+    if (!ok) {
         atomic_store(&w->failed, true);
     }
+}
+
+/* Writes a sheet, or the patches as the one behind the last. */
+static void put_part(void *context, uint32_t worker, uint32_t index) {
+    sheet_work *w = context;
+    (void)worker;
+    note(w, (index < TIT_SHEETS) ? put_sheet(w, index) : put_patches(w));
 }
 
 /* The pixels of a sheet with all pieces of a kind when these are cut every so many rows. False when memory runs out. */
@@ -578,24 +616,21 @@ static bool measure_recut(const tit_matches *m, tit_sheet_kind kind, uint32_t ro
     return ok;
 }
 
-/*
- * Cuts the pieces of the sheet for photographs where a few tall ones leave much of it empty. Not those that a long page
- * has gathered, whose memory is its own.
- */
-static bool cut_tall_pieces(sheet_work *w) {
-    if (w->matcher == NULL) {
-        return true;
-    }
-    sheet *s = &w->sheets[TIT_PHOTOS];
+/* Whether a few tall pieces leave much of the sheet for photographs empty. */
+static bool is_sparse(const sheet_work *w) {
+    const sheet *s = &w->sheets[TIT_PHOTOS];
     const uint64_t now = (uint64_t)s->width * s->height;
     uint64_t area = 0;
-    for (uint32_t i = 0; i < w->matches->piece_count; ++i) {
-        const tit_piece *p = &w->matches->pieces[i];
-        area += (p->sheet == TIT_PHOTOS) ? (uint64_t)p->width * p->height : 0U;
+    for (uint32_t i = 0; i < s->own_count; ++i) {
+        area += (uint64_t)s->own[i].piece.width * s->own[i].piece.height;
     }
-    if (now < LEAST_RECUT || now * SPARSE_FILL <= area * SPARSE_SHEET) {
-        return true;
-    }
+    return now >= LEAST_RECUT && now * SPARSE_FILL > area * SPARSE_SHEET;
+}
+
+/* Cuts the pieces of such a sheet, if this saves enough. */
+static bool cut_tall_pieces(sheet_work *w) {
+    sheet *s = &w->sheets[TIT_PHOTOS];
+    const uint64_t now = (uint64_t)s->width * s->height;
     enum { MOST_ROWS = 128, LEAST_ROWS = 16, LEAST_SAVED = 5 /* one pixel in so many */ };
     uint32_t best = 0;
     uint64_t least = now - now / LEAST_SAVED;
@@ -632,22 +667,96 @@ static bool cut_tall_pieces(sheet_work *w) {
     return arrange(s);
 }
 
-/* What has to be known before the sheets can be written, and what the patches need besides. */
-static void do_first_job(void *context, uint32_t worker, uint32_t index) {
+/* Two parts that are written side by side. */
+typedef struct two_parts {
+    sheet_work *w;
+    uint32_t parts[2];
+} two_parts;
+
+static void put_one_of_two(void *context, uint32_t worker, uint32_t index) {
+    const two_parts *p = context;
+    put_part(p->w, worker, p->parts[index]);
+}
+
+/* Writes the patches if nothing else that they need is missing, and beside them a sheet that has come, if it has. */
+static void go_on(sheet_work *w, uint32_t sheets, uint32_t kind) {
+    const bool is_last = atomic_fetch_sub(&w->to_come, 1U) == 1U && !w->may_recut;
+    two_parts parts = {.w = w, .parts = {(sheets > 0U) ? kind : TIT_SHEETS, TIT_SHEETS}};
+    tit_pool_run(w->pool, sheets + (is_last ? 1U : 0U), put_one_of_two, &parts);
+}
+
+/* Whether the palette of the letters may have too many colours, as far as their uses tell. */
+static bool may_overflow(const tit_pieces *pieces) {
+    uint64_t most = TIT_MAX_CLASSES;
+    for (uint32_t i = 1; i < pieces->colours.count; ++i) { /* each stands in no more classes than it has uses */
+        const uint32_t uses = pieces->colours.uses[i];
+        most += (uses < TIT_MAX_CLASSES) ? uses : TIT_MAX_CLASSES;
+    }
+    return most >= MAX_COLOURS;
+}
+
+/* Lays out the palette of the letters, which readers want to be small enough: else more pieces become photographs. */
+static bool lay_out_letters(sheet_work *w) {
+    const tit_frame frame = {.has_alpha = w->has_alpha, .is_grey = w->words->view->format->is_grey};
+    bool ok = true;
+    for (uint32_t weight = FIRST_WEIGHT; ok;) {
+        tit_inks inks = {0};
+        ok = tit_class_inks(&inks, &w->pieces, w->matches, TIT_LETTERS, TIT_MAX_CLASSES) &&
+             tit_lay_out_inks(&w->palette, w->pool, &inks, &w->pieces, &frame);
+        tit_free_inks(&inks);
+        if (!ok || w->palette.count < MAX_COLOURS || weight == 0U) {
+            break;
+        }
+        tit_free_ink_palette(&w->palette);
+        w->palette = (tit_ink_palette){0};
+        weight /= 2U;
+        ok = sort_pieces(&w->pieces, w->matches, weight);
+    }
+    return ok;
+}
+
+/* Gives photographs or letters their places and goes on with their sheet. */
+static void arrange_part(void *context, uint32_t worker, uint32_t index) {
     sheet_work *w = context;
     (void)worker;
-    bool ok = true;
-    if (index == 0U) {
-        const tit_frame frame = {.has_alpha = w->has_alpha, .is_grey = w->words->view->format->is_grey};
-        ok = choose_letters(w->pool, w->words, w->matches, &w->pieces, &w->palette, &frame);
-        for (uint32_t kind = 0; ok && kind < TIT_SHEETS; ++kind) {
-            ok = arrange(&w->sheets[kind]);
+    const tit_sheet_kind kind = (index == 0U) ? TIT_PHOTOS : TIT_LETTERS;
+    const bool ok =
+        (kind != TIT_LETTERS || w->palette.values != NULL || lay_out_letters(w)) && arrange(&w->sheets[kind]);
+    note(w, ok);
+    if (!ok) {
+        return;
+    }
+    if (kind == TIT_PHOTOS) {
+        w->may_recut = w->matcher != NULL && is_sparse(w);
+    }
+    go_on(w, (kind == TIT_PHOTOS && w->may_recut) ? 0U : 1U, kind);
+}
+
+enum {
+    PIECES_JOB, /* letters and photographs, which have to be told apart */
+    WORDS_JOB,
+    DRAWINGS_JOB,
+    JOBS,
+};
+
+static void do_job(void *context, uint32_t worker, uint32_t index) {
+    sheet_work *w = context;
+    if (index == DRAWINGS_JOB) {
+        put_part(w, worker, TIT_MAPS);
+    } else if (index == WORDS_JOB) {
+        const bool ok = w->matcher == NULL || tit_place_words(w->matcher, w->pool);
+        note(w, ok);
+        if (ok) {
+            go_on(w, 0U, TIT_SHEETS);
         }
     } else {
-        ok = w->matcher == NULL || tit_place_words(w->matcher, w->pool);
-    }
-    if (!ok) {
-        atomic_store(&w->failed, true);
+        const bool ok = tit_read_pieces(&w->pieces, w->pool, w->words, w->matches) &&
+                        sort_pieces(&w->pieces, w->matches, FIRST_WEIGHT) &&
+                        (!may_overflow(&w->pieces) || lay_out_letters(w));
+        note(w, ok);
+        if (ok) { /* from here on no piece changes its sheet */
+            tit_pool_run(w->pool, 2U, arrange_part, w);
+        }
     }
 }
 
@@ -660,6 +769,7 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
                     .matcher = matcher,
                     .patches = patches,
                     .has_alpha = has_alpha};
+    atomic_store(&w.to_come, 3U);
     for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
         w.sheets[kind] = (sheet){.words = words,
                                  .matches = matches,
@@ -667,15 +777,19 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
                                  .is_part = matcher == NULL,
                                  .corners = corners};
     }
-    bool ok = corners != NULL;
+    bool ok = corners != NULL && arrange(&w.sheets[TIT_MAPS]);
     if (ok) {
-        tit_pool_run(pool, 2U, do_first_job, &w);
-        ok = !atomic_load(&w.failed) && cut_tall_pieces(&w);
-        corners = w.sheets[0].corners;
-    }
-    if (ok) {
-        tit_pool_run(pool, TIT_SHEETS + 1U, do_job, &w);
+        tit_pool_run(pool, JOBS, do_job, &w);
         ok = !atomic_load(&w.failed);
+    }
+    if (ok && w.may_recut) {
+        two_parts parts = {.w = &w, .parts = {TIT_PHOTOS, TIT_SHEETS}};
+        ok = cut_tall_pieces(&w);
+        corners = w.sheets[0].corners;
+        if (ok) {
+            tit_pool_run(pool, 2U, put_one_of_two, &parts);
+            ok = !atomic_load(&w.failed);
+        }
     }
     for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
         const tit_file *frame = &w.frames[kind];
@@ -687,6 +801,9 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
     }
     tit_free_pieces(&w.pieces);
     tit_free_ink_palette(&w.palette);
+    for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
+        tit_drop(w.sheets[kind].own);
+    }
     tit_drop(corners);
     return ok;
 }
