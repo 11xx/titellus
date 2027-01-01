@@ -44,8 +44,9 @@ static inline uint32_t tit_colours_find(tit_colours *c, uint32_t value) {
 
 /*
  * Where each of count values stands in a palette. The most used come first. Those further back that are used about
- * equally often stand beside those that are most like them, which makes the palette itself smaller. The channels of a value have this many
- * bits, red lowest, or blue when they are swapped. rank has room for all. False when memory runs out.
+ * equally often stand beside those that are most like them, which makes the palette itself smaller. The channels of a
+ * value have this many bits, red lowest, or blue when they are swapped. rank has room for all. False when memory runs
+ * out.
  */
 bool tit_rank_colours(const uint32_t *values, const uint32_t *uses, uint32_t count, uint32_t bits, bool is_swapped,
                       uint32_t *rank);
