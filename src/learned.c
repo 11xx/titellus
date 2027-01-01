@@ -256,22 +256,24 @@ static bool load(const tit_view *view, uint32_t *pixels, tit_colours *colours) {
  */
 static bool find_repeats(const uint32_t *pixels, uint32_t width, uint32_t height, bool *repeats) {
     enum { STRETCH = 6, SLOT_BITS = 14 };
-    static const uint32_t mix[STRETCH] = {0x9E3779B1U, 0x85EBCA77U, 0xC2B2AE3DU, 0x27D4EB2FU, 0x165667B1U, 0x2545F491U};
+    static const uint32_t mix = 0x9E3779B1U;
+    const uint32_t leaving = mix * mix * mix * mix * mix; /* what the first pixel of a stretch counts */
     uint32_t *seen = tit_new_zeroed(1U << SLOT_BITS, sizeof *seen);
     uint32_t stretches = 0;
     uint32_t known = 0;
     for (uint32_t y = 0; seen != NULL && y < height; ++y) {
         const uint32_t *row = pixels + (size_t)y * width;
-        for (uint32_t x = 0; x + STRETCH <= width; ++x) {
-            if (memcmp(row + x, row + x + 1U, (STRETCH - 1U) * sizeof *row) == 0 ||
-                (y > 0U && memcmp(row + x, row + x - width, STRETCH * sizeof *row) == 0)) {
+        uint32_t sum = 0; /* of a stretch, each pixel of which counts mix times as much as the next */
+        uint32_t even = 0; /* pixels up to this one that are all alike, */
+        uint32_t known_above = 0; /* and that are like those above */
+        for (uint32_t x = 0; x < width; ++x) {
+            sum = (sum - ((x >= STRETCH) ? row[x - STRETCH] * leaving : 0U)) * mix + row[x];
+            even = (x > 0U && row[x] == row[x - 1U]) ? even + 1U : 1U;
+            known_above = (y > 0U && row[x] == row[(size_t)x - width]) ? known_above + 1U : 0U;
+            if (x + 1U < STRETCH || even >= STRETCH || known_above >= STRETCH) {
                 continue;
             }
-            uint32_t hash = 0;
-            for (uint32_t i = 0; i < STRETCH; ++i) {
-                hash = (hash << 5U | hash >> 27U) ^ row[x + i] * mix[i];
-            }
-            hash = (hash ^ hash >> 15U) * mix[0];
+            const uint32_t hash = (sum ^ sum >> 15U) * mix;
             uint32_t *slot = &seen[hash >> (32U - SLOT_BITS)];
             known += (*slot == (hash | 1U)) ? 1U : 0U;
             stretches += 1U;

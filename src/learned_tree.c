@@ -452,21 +452,36 @@ static void grow(grower *g) {
     tit_drop(g->others);
 }
 
-/* The number that comes most often in a leaf with a predictor. */
-static uint32_t most_common(uint32_t *uses_of, const uint16_t *numbers, const tit_learned_record *records,
-                            uint32_t count) {
-    uint32_t best = 0;
-    uint32_t most = 0;
+/* How often each number comes that a predictor leaves of some samples. */
+typedef struct number_counts {
+    uint32_t *uses; /* of every number, all zero between two leaves */
+    uint16_t *seen; /* those that come at all, in the order in which they do */
+    uint32_t count;
+} number_counts;
+
+static void count_numbers(number_counts *c, const uint16_t *numbers, const tit_learned_record *records,
+                          uint32_t count) {
+    c->count = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t number = numbers[records[i].number];
-        const uint32_t uses = ++uses_of[number];
-        if (uses > most || (uses == most && number < best)) {
-            most = uses;
-            best = number;
-        }
+        c->seen[c->count] = (uint16_t)number;
+        c->count += (c->uses[number] == 0U) ? 1U : 0U;
+        c->uses[number] += 1U;
     }
-    for (uint32_t i = 0; i < count; ++i) {
-        uses_of[numbers[records[i].number]] = 0;
+}
+
+static void clear_numbers(const number_counts *c) {
+    for (uint32_t i = 0; i < c->count; ++i) {
+        c->uses[c->seen[i]] = 0;
+    }
+}
+
+static uint32_t most_common(const number_counts *c) {
+    uint32_t best = c->seen[0];
+    for (uint32_t i = 1; i < c->count; ++i) {
+        const uint32_t number = c->seen[i];
+        const bool is_tied = c->uses[number] == c->uses[best] && number < best;
+        best = (c->uses[number] > c->uses[best] || is_tied) ? number : best;
     }
     return best;
 }
@@ -480,12 +495,12 @@ static uint32_t extra_bits(uint32_t token) {
     return (token < whole) ? 0U : exact.split - 1U + (token - whole) / 2U;
 }
 
-/* What the numbers of a leaf take when an offset is taken off each. */
-static float offset_bits(const uint16_t *numbers, const tit_learned_record *records, uint32_t count, int32_t offset) {
+/* What the numbers of a leaf of so many samples take when an offset is taken off each. */
+static float offset_bits(const number_counts *c, uint32_t count, int32_t offset) {
     uint32_t counts[TOKENS] = {0};
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint32_t number = tit_pack_signed(unfold(numbers[records[i].number]) - offset);
-        counts[tit_tokenize(exact, number).token] += 1U;
+    for (uint32_t i = 0; i < c->count; ++i) {
+        const uint32_t number = tit_pack_signed(unfold(c->seen[i]) - offset);
+        counts[tit_tokenize(exact, number).token] += c->uses[c->seen[i]];
     }
     float bits = total_bits(count);
     for (uint32_t t = 0; t < TOKENS; ++t) {
@@ -512,23 +527,24 @@ typedef struct joiner {
  * Chooses what a leaf says. The number that comes most often is taken off all, so that leaves of different numbers are
  * alike. Where the samples are a part of all, that is only tried without a predictor, which it helps most.
  */
-static void choose_leaf(const tit_learned_samples *s, uint32_t *uses, grown_node *n) {
+static void choose_leaf(const tit_learned_samples *s, number_counts *c, grown_node *n) {
     const tit_learned_record *records = s->records + n->first;
     n->bits = FLT_MAX;
     for (uint32_t k = 0; k <= BEST; ++k) {
         const uint32_t p = (k < BEST) ? n->best[k] : (uint32_t)TIT_PREDICT_ZERO;
         const bool is_offset = k == BEST || s->share <= 1.0F;
-        const uint16_t *numbers = s->numbers + (size_t)p * s->stride;
-        const int32_t offsets[2] = {0, is_offset ? unfold(most_common(uses, numbers, records, n->count)) : 0};
+        count_numbers(c, s->numbers + (size_t)p * s->stride, records, n->count);
+        const int32_t offsets[2] = {0, is_offset ? unfold(most_common(c)) : 0};
         for (uint32_t i = (k == BEST && offsets[1] != 0) ? 1U : 0U; i < ((offsets[1] != 0) ? 2U : 1U); ++i) {
             const float own = (i == 0U) ? 0.0F : 4.0F + 2.0F * tit_log2(tit_pack_signed(offsets[1]));
-            const float bits = own + offset_bits(numbers, records, n->count, offsets[i]);
+            const float bits = own + offset_bits(c, n->count, offsets[i]);
             if (bits < n->bits) {
                 n->bits = bits;
                 n->predictor = p;
                 n->offset = offsets[i];
             }
         }
+        clear_numbers(c);
     }
 }
 
@@ -547,22 +563,27 @@ static uint32_t largest_number(const tit_learned_samples *s) {
 static void choose_leaves(void *context, uint32_t worker, uint32_t index) {
     joiner *j = context;
     grower *g = j->parts[index];
-    uint32_t *uses = tit_new_zeroed(largest_number(g->samples) + 1U, sizeof *uses);
+    const uint32_t numbers = largest_number(g->samples) + 1U;
+    number_counts counts = {
+        .uses = tit_new_zeroed(numbers, sizeof *counts.uses),
+        .seen = tit_new((numbers + 1U) * sizeof *counts.seen), /* and a place that is written to in vain */
+    };
+    const bool ok = counts.uses != NULL && counts.seen != NULL;
     (void)worker;
-    if (uses == NULL) {
-        atomic_store(&j->failed, true);
-        return;
-    }
-    for (uint32_t i = 0; i < g->node_count; ++i) {
+    for (uint32_t i = 0; ok && i < g->node_count; ++i) {
         grown_node *n = &g->nodes[i];
         if (n->turn < g->taken) {
             g->nodes[n->below].is_left = true;
             g->nodes[n->above].is_left = true;
         } else if (i == 0U || n->is_left) {
-            choose_leaf(g->samples, uses, n);
+            choose_leaf(g->samples, &counts, n);
         }
     }
-    tit_drop(uses);
+    if (!ok) {
+        atomic_store(&j->failed, true);
+    }
+    tit_drop(counts.uses);
+    tit_drop(counts.seen);
 }
 
 /* Adds what is under a node, that below a question first, and returns where it begins. */
