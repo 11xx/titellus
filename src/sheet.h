@@ -12,7 +12,7 @@
 enum {
     TIT_LETTER_WIDTH = 256,
     TIT_PHOTO_WIDTH = 1024, /* or that of the widest photograph */
-    TIT_LETTER_GROUP = 128, /* small, because groups are written side by side */
+    TIT_LETTER_GROUP = 128, /* for higher sheets, whose groups are written and read side by side */
 };
 
 /*

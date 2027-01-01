@@ -10,7 +10,8 @@
  * put together before its row is read, and then only what the sample to the left decides is still open.
  */
 enum {
-    TIT_SET_WORDS = 4, /* at most, of 64 bits */
+    TIT_SET_WORDS = 16, /* at most, of 64 bits */
+    TIT_SET_VECTOR = 4, /* words */
 };
 
 /* Values that share a table, with a set for each pair of their levels. */
@@ -26,7 +27,7 @@ typedef enum tit_set_pair {
 
 /* All tables lie one behind the other, so that a loop needs a single pointer for them. */
 typedef struct tit_leaf_sets {
-    uint32_t words; /* of a set: 1 or TIT_SET_WORDS */
+    uint32_t words; /* of a set: 1, or a multiple of TIT_SET_VECTOR */
     uint32_t predictors; /* a bit for each one */
     uint32_t earlier; /* channels that are asked about and there */
     uint32_t asked; /* a bit for each pair that decides anything */
@@ -34,7 +35,7 @@ typedef struct tit_leaf_sets {
     tit_set_stretch *columns; /* or null when nothing asks for them */
     tit_leaf_answer answers[64 * TIT_SET_WORDS];
     /* For each value, from -TIT_SET_REACH on, a number of words. Those of a pair together lead to its set. */
-    uint16_t levels[TIT_SET_AXES][TIT_SET_VALUES];
+    uint16_t levels[TIT_SET_AXES][TIT_SET_LIST];
     uint64_t *sets;
     uint64_t room[];
 } tit_leaf_sets;

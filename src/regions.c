@@ -7,9 +7,14 @@
 #include "colours.h"
 #include "deep.h"
 #include "cells.h"
+#include "cpu.h"
 #include "logarithm.h"
 #include "memory.h"
 #include "prices.h"
+
+#if TIT_X86
+#include <immintrin.h>
+#endif
 
 enum {
     TILE = TIT_REGION_TILE,
@@ -390,25 +395,82 @@ bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view
     return !atomic_load(&s.failed);
 }
 
+enum {
+    LOOK_AT_ONCE = 64, /* pixels */
+    LEFT_MIX = INT32_C(-0x7A143589), /* odd factors that spread what is multiplied */
+    PAIR_MIX = INT32_C(-0x61C8864F),
+};
+
+static inline uint32_t mix_pair(uint32_t here, uint32_t left) {
+    return (here ^ left * (uint32_t)LEFT_MIX) * (uint32_t)PAIR_MIX;
+}
+
+/*
+ * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are, so
+ * that all that are alike are.
+ */
+static uint64_t find_changes_plain(const uint32_t *row, const uint32_t *above, uint32_t count) {
+    uint64_t found = 0;
+    for (uint32_t x = 0; x < count; ++x) {
+        const uint32_t left = *(row + x - 1);
+        const bool is_even = row[x] == left || (row[x] == above[x] && left == *(above + x - 1));
+        found |= (uint64_t)(!is_even && mix_pair(row[x], left) >> (32U - ECHO_SHARE_BITS) == 0U) << x;
+    }
+    return found;
+}
+
+#if TIT_X86
+TIT_AVX2 static uint64_t find_changes_avx2(const uint32_t *row, const uint32_t *above) {
+    enum { LANES = 8 };
+    uint64_t found = 0;
+    for (uint32_t x = 0; x < LOOK_AT_ONCE; x += LANES) {
+        const __m256i here = _mm256_loadu_si256((const __m256i *)(const void *)(row + x));
+        const __m256i left = _mm256_loadu_si256((const __m256i *)(const void *)(row + x - 1));
+        const __m256i is_up = _mm256_cmpeq_epi32(here, _mm256_loadu_si256((const __m256i *)(const void *)(above + x)));
+        const __m256i is_up_left =
+            _mm256_cmpeq_epi32(left, _mm256_loadu_si256((const __m256i *)(const void *)(above + x - 1)));
+        const __m256i is_even = _mm256_or_si256(_mm256_cmpeq_epi32(here, left), _mm256_and_si256(is_up, is_up_left));
+        if (_mm256_movemask_epi8(is_even) == -1) {
+            continue;
+        }
+        const __m256i mixed = _mm256_xor_si256(here, _mm256_mullo_epi32(left, _mm256_set1_epi32(LEFT_MIX)));
+        const __m256i pair = _mm256_mullo_epi32(mixed, _mm256_set1_epi32(PAIR_MIX));
+        const __m256i is_chosen =
+            _mm256_cmpeq_epi32(_mm256_srli_epi32(pair, 32 - ECHO_SHARE_BITS), _mm256_setzero_si256());
+        const __m256i both = _mm256_andnot_si256(is_even, is_chosen);
+        found |= (uint64_t)(uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(both)) << x;
+    }
+    return found;
+}
+#endif
+
+static uint64_t find_changes(const uint32_t *row, const uint32_t *above, uint32_t count) {
+#if TIT_X86
+    if (count >= LOOK_AT_ONCE && tit_cpu_has_avx2()) {
+        return find_changes_avx2(row, above);
+    }
+#endif
+    return find_changes_plain(row, above, (count < LOOK_AT_ONCE) ? count : LOOK_AT_ONCE);
+}
+
 /* Counts in a row the places where pixels change that are looked at, and those that have come before. */
 static void count_echoes(const uint32_t *row, const uint32_t *above, uint32_t width, uint32_t *seen, uint32_t *looks,
                          uint32_t *echoes) {
-    for (uint32_t x = 1; x + ECHO_WIDTH <= width; ++x) {
-        const bool is_even = row[x] == row[x - 1U] || (row[x] == above[x] && row[x - 1U] == above[x - 1U]);
-        const uint32_t pair = (row[x] ^ row[x - 1U] * 0x85EBCA77U) * 0x9E3779B1U;
-        if (is_even || pair >> (32U - ECHO_SHARE_BITS) != 0U) {
-            continue; /* the pixels themselves say which places are looked at, so that all that are alike are */
+    const uint32_t end = (width >= ECHO_WIDTH) ? width - ECHO_WIDTH + 1U : 0U;
+    for (uint32_t from = 1; from < end; from += LOOK_AT_ONCE) {
+        for (uint64_t left = find_changes(row + from, above + from, end - from); left != 0U; left &= left - 1U) {
+            const uint32_t *at = row + from + (uint32_t)__builtin_ctzll(left);
+            uint64_t hash = mix_pair(*at, *(at - 1));
+            for (uint32_t i = 1; i < ECHO_WIDTH; ++i) {
+                hash = (hash ^ at[i]) * UINT64_C(0x9E3779B97F4A7C15);
+                hash ^= hash >> 32U;
+            }
+            uint32_t *slot = &seen[hash >> (64U - ECHO_SLOT_BITS)];
+            const uint32_t mark = (uint32_t)hash | 1U;
+            *echoes += (*slot == mark) ? 1U : 0U;
+            *looks += 1U;
+            *slot = mark;
         }
-        uint64_t hash = pair;
-        for (uint32_t i = 1; i < ECHO_WIDTH; ++i) {
-            hash = (hash ^ row[x + i]) * UINT64_C(0x9E3779B97F4A7C15);
-            hash ^= hash >> 32U;
-        }
-        uint32_t *slot = &seen[hash >> (64U - ECHO_SLOT_BITS)];
-        const uint32_t mark = (uint32_t)hash | 1U;
-        *echoes += (*slot == mark) ? 1U : 0U;
-        *looks += 1U;
-        *slot = mark;
     }
 }
 

@@ -35,6 +35,9 @@ static inline uint32_t tit_colours_add(tit_colours *c, uint32_t value, uint32_t 
     return number;
 }
 
+/* The same for each of some values, which are mostly unlike those beside them. False when memory runs out. */
+bool tit_colours_add_row(tit_colours *c, const uint32_t *values, uint32_t count, uint32_t uses, uint16_t *numbers);
+
 /* The same for a value that is not counted. */
 static inline uint32_t tit_colours_find(tit_colours *c, uint32_t value) {
     const uint64_t slot = c->slots[tit_colours_slot(c, value)];

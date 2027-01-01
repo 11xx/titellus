@@ -12,6 +12,8 @@
  */
 enum {
     LANES = TIT_STREAM_LANES,
+    MOST = TIT_MOST_STREAM_LANES,
+    SETS = MOST / LANES, /* vectors of states */
     FREQ_AT = TIT_ANS_LOG_SCALE,
     RAW_AT = FREQ_AT + TIT_ANS_LOG_SCALE + 1,
     COUNT_AT = 26, /* in what a number puts: the bits, and above them how many these are, 26 at most */
@@ -158,33 +160,60 @@ TIT_AVX2 static inline void join(tit_backward *b, __m256i words) {
     }
 }
 
-TIT_AVX2 void tit_lanes_put(const tit_lane_codes *lanes, const tit_stream_codes *codes,
-                            const tit_packed *const numbers[TIT_STREAM_LANES], size_t count,
-                            tit_backward ends[TIT_STREAM_LANES]) {
+TIT_AVX2 static inline __attribute__((always_inline)) void
+put_sets(const tit_lane_codes *lanes, const tit_stream_codes *codes, const tit_packed *const numbers[MOST],
+         uint32_t sets, size_t count, tit_backward ends[MOST]) {
     const size_t whole = count - count % LANES;
-    uint32_t each[LANES];
-    for (uint32_t i = 0; i < LANES; ++i) {
+    uint32_t each[MOST];
+    for (uint32_t i = 0; i < sets * LANES; ++i) {
         tit_backward_put(&ends[i], codes, numbers[i] + whole, count - whole);
         each[i] = ends[i].state;
     }
-    __m256i states = _mm256_loadu_si256((const __m256i *)(const void *)each);
+    __m256i states[SETS];
+    for (uint32_t s = 0; s < sets; ++s) {
+        states[s] = _mm256_loadu_si256((const __m256i *)(const void *)(each + (size_t)s * LANES));
+    }
     for (size_t at = whole; at > 0U;) {
         at -= LANES;
-        __m128i packed[LANES];
-        turn_numbers(numbers, at, packed);
-        __m256i words[LANES];
-        for (uint32_t k = LANES; k-- > 0U;) {
-            words[k] = put_one(lanes, packed[k], &states);
+        __m128i packed[SETS][LANES];
+        __m256i words[SETS][LANES];
+        for (uint32_t s = 0; s < sets; ++s) {
+            turn_numbers(numbers + (size_t)s * LANES, at, packed[s]);
         }
-        turn_words(words);
-        for (uint32_t i = 0; i < LANES; ++i) {
-            join(&ends[i], words[i]);
+        for (uint32_t k = LANES; k-- > 0U;) {
+            for (uint32_t s = 0; s < sets; ++s) {
+                words[s][k] = put_one(lanes, packed[s][k], &states[s]);
+            }
+        }
+        for (uint32_t s = 0; s < sets; ++s) {
+            turn_words(words[s]);
+            for (uint32_t i = 0; i < LANES; ++i) {
+                join(&ends[s * LANES + i], words[s][i]);
+            }
         }
     }
-    _mm256_storeu_si256((__m256i *)(void *)each, states);
-    for (uint32_t i = 0; i < LANES; ++i) {
+    for (uint32_t s = 0; s < sets; ++s) {
+        _mm256_storeu_si256((__m256i *)(void *)(each + (size_t)s * LANES), states[s]);
+    }
+    for (uint32_t i = 0; i < sets * LANES; ++i) {
         ends[i].state = each[i];
     }
+}
+
+TIT_AVX2 static void put_few(const tit_lane_codes *lanes, const tit_stream_codes *codes,
+                             const tit_packed *const numbers[MOST], size_t count, tit_backward ends[MOST]) {
+    put_sets(lanes, codes, numbers, 1U, count, ends);
+}
+
+TIT_AVX2 static void put_all(const tit_lane_codes *lanes, const tit_stream_codes *codes,
+                             const tit_packed *const numbers[MOST], size_t count, tit_backward ends[MOST]) {
+    put_sets(lanes, codes, numbers, SETS, count, ends);
+}
+
+void tit_lanes_put(const tit_lane_codes *lanes, const tit_stream_codes *codes,
+                   const tit_packed *const numbers[TIT_MOST_STREAM_LANES], bool all, size_t count,
+                   tit_backward ends[TIT_MOST_STREAM_LANES]) {
+    (all ? put_all : put_few)(lanes, codes, numbers, count, ends);
 }
 
 #endif

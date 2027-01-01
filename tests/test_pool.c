@@ -1,5 +1,6 @@
 #include "pool.h"
 
+#include <sched.h>
 #include <stdatomic.h>
 
 #include "check.h"
@@ -65,6 +66,86 @@ static void check_runs_behind(uint32_t threads, uint32_t at_first) {
     tit_pool_close(pool);
 }
 
+/* Pieces that wait for each other, and what they begin. */
+typedef struct meeting {
+    tit_pool *pool;
+    _Atomic uint32_t outer;
+    _Atomic uint32_t inner;
+} meeting;
+
+static void wait_for_both(_Atomic uint32_t *here) {
+    atomic_fetch_add(here, 1U);
+    while (atomic_load(here) < 2U) {
+        (void)sched_yield();
+    }
+}
+
+static void meet(void *context, uint32_t worker, uint32_t index) {
+    meeting *m = context;
+    (void)worker;
+    (void)index;
+    wait_for_both(&m->inner);
+}
+
+static void begin_meeting(void *context, uint32_t worker, uint32_t index) {
+    meeting *m = context;
+    (void)worker;
+    wait_for_both(&m->outer);
+    if (index == 0U) {
+        tit_pool_run(m->pool, 2U, meet, m);
+    }
+}
+
+/* With two threads, the inner pieces only meet when the thread that waits for the end of the outer run helps. */
+static void check_help_within(void) {
+    tit_pool *pool = tit_pool_open(2U, 2U, NULL);
+    CHECK(pool != NULL);
+    for (uint32_t round = 0; tit_pool_threads(pool) == 2U && round < ROUNDS; ++round) {
+        meeting m = {.pool = pool};
+        tit_pool_run(pool, 2U, begin_meeting, &m);
+        CHECK(atomic_load(&m.inner) == 2U);
+    }
+    tit_pool_close(pool);
+}
+
+enum {
+    OUTER = 6,
+    MIDDLE = 7,
+    INNER = 5,
+};
+
+/* Runs within runs, where nobody may do two pieces of one run at a time. */
+typedef struct nested {
+    tit_pool *pool;
+    uint32_t depth;
+    _Atomic bool is_busy[TIT_MAX_THREADS];
+    _Atomic uint32_t done;
+} nested;
+
+static void do_nested(void *context, uint32_t worker, uint32_t index) {
+    static const uint32_t counts[] = {OUTER, MIDDLE, INNER};
+    nested *n = context;
+    CHECK(!atomic_exchange(&n->is_busy[worker], true));
+    if (n->depth + 1U < sizeof counts / sizeof *counts) {
+        nested within = {.pool = n->pool, .depth = n->depth + 1U};
+        tit_pool_run(n->pool, counts[within.depth] - index % 3U, do_nested, &within);
+        CHECK(atomic_load(&within.done) == counts[within.depth] - index % 3U);
+    }
+    atomic_fetch_add(&n->done, 1U);
+    atomic_store(&n->is_busy[worker], false);
+}
+
+static void check_nested(uint32_t threads) {
+    tit_pool *pool = tit_pool_open(threads, threads, NULL);
+    CHECK(pool != NULL);
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+        nested n = {.pool = pool};
+        tit_pool_run(pool, OUTER, do_nested, &n);
+        CHECK(atomic_load(&n.done) == OUTER);
+    }
+    tit_pool_close(pool);
+}
+
 /* Takes a block of zeros and marks it, while other threads take theirs and ready memory for later. */
 static void take_block(void *context, uint32_t worker, uint32_t index) {
     uint8_t **blocks = context;
@@ -112,7 +193,9 @@ static void check_memory(uint32_t threads) {
 int main(void) {
     for (uint32_t threads = 1; threads <= 8U; ++threads) {
         check_memory(threads);
+        check_nested(threads);
     }
+    check_help_within();
     for (uint32_t round = 0; round < ROUNDS; ++round) {
         check_runs_behind(1U + round % 8U, 2U + round % 3U);
     }

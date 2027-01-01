@@ -105,18 +105,7 @@ bool tit_backward_append(tit_bits *out, tit_backward *b, const uint8_t *end) {
         return false;
     }
     tit_put(out, b->bits & ((1U << b->count) - 1U), b->count);
-    size_t i = 0;
-    for (; i + 8U <= bytes; i += 8U) {
-        uint64_t word;
-        memcpy(&word, b->at + i, sizeof word);
-        const uint64_t moved = out->bits | word << out->count;
-        memcpy(out->data + out->len, &moved, sizeof moved);
-        out->len += sizeof moved;
-        out->bits = word >> (63U - out->count) >> 1U;
-    }
-    for (; i < bytes; ++i) {
-        tit_put(out, b->at[i], 8U);
-    }
+    tit_put_bytes(out, b->at, bytes);
     tit_align(out);
     return true;
 }

@@ -307,12 +307,5 @@ void tit_tail_finish(tit_tail *t) {
     const uint8_t *end = out->data + out->capacity;
     assert(from >= out->data + out->len + GAP);
     tit_put(out, t->bits & ((1U << t->count) - 1U), t->count);
-    for (; end - from >= 4; from += 4) {
-        uint32_t word;
-        memcpy(&word, from, sizeof word);
-        tit_put(out, word, 32U);
-    }
-    for (; from < end; ++from) {
-        tit_put(out, *from, 8U);
-    }
+    tit_put_bytes(out, from, (size_t)(end - from));
 }

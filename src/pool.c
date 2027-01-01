@@ -23,6 +23,7 @@ struct tit_pool {
     pthread_cond_t done;
     tit_run *runs; /* those with pieces left and some without, the latest first */
     uint32_t idle; /* helpers that wait */
+    uint32_t waiting; /* threads that wait for the end of a run */
     uint32_t wanted; /* threads, the caller's among them */
     uint32_t begun; /* threads that run or are about to */
     _Atomic bool is_last; /* no other run follows those that are there; written under the lock */
@@ -36,6 +37,14 @@ struct tit_pool {
 
 /* What this thread is in the pool that started it, if one has. */
 static _Thread_local const helper *own_helper;
+
+/* The run that this thread is doing a piece of, if any, and its pool. */
+typedef struct place {
+    const tit_pool *pool;
+    const tit_run *run;
+} place;
+
+static _Thread_local place own_place;
 
 /* Any other pool, such as one that a function of the caller opens on a helper, takes the thread for its first one. */
 static uint32_t worker_in(const tit_pool *pool) {
@@ -51,23 +60,46 @@ static void look_for_cancel(tit_pool *pool) {
 
 static void work(tit_pool *pool, tit_run *r) {
     const uint32_t worker = worker_in(pool);
+    const place before = own_place;
+    own_place = (place){.pool = pool, .run = r};
     for (;;) {
         const uint32_t index = atomic_fetch_add_explicit(&r->next, 1U, memory_order_relaxed);
         if (index >= r->count) {
-            return;
+            break;
         }
         look_for_cancel(pool);
         r->task(r->context, worker, index);
     }
+    own_place = before;
 }
 
-static tit_run *find_run(tit_pool *pool) {
+static bool is_within(const tit_run *r, const tit_run *outer) {
+    while (r != NULL && r != outer) {
+        r = r->outer;
+    }
+    return r == outer;
+}
+
+/* The latest run with pieces left, of those that pieces of outer have begun where it is not null. */
+static tit_run *find_run(tit_pool *pool, const tit_run *outer) {
     for (tit_run *r = pool->runs; r != NULL; r = r->next_run) {
-        if (atomic_load_explicit(&r->next, memory_order_relaxed) < r->count) {
+        if (atomic_load_explicit(&r->next, memory_order_relaxed) < r->count && is_within(r, outer)) {
             return r;
         }
     }
     return NULL;
+}
+
+/* Does pieces of a listed run. The lock is held before and after. */
+static void help_with(tit_pool *pool, tit_run *r) {
+    r->helpers += 1U;
+    pthread_mutex_unlock(&pool->lock);
+    work(pool, r);
+    pthread_mutex_lock(&pool->lock);
+    r->helpers -= 1U;
+    if (r->helpers == 0U) {
+        pthread_cond_broadcast(&pool->done);
+    }
 }
 
 static void *help(void *arg);
@@ -96,7 +128,7 @@ static void *help(void *arg) {
     bool is_ready = false; /* memory, as far as this thread can tell */
     pthread_mutex_lock(&pool->lock);
     for (;;) {
-        tit_run *r = find_run(pool);
+        tit_run *r = find_run(pool, NULL);
         if (r == NULL && pool->is_last) {
             break;
         }
@@ -128,14 +160,7 @@ static void *help(void *arg) {
             is_ready = false;
             continue;
         }
-        r->helpers += 1U;
-        pthread_mutex_unlock(&pool->lock);
-        work(pool, r);
-        pthread_mutex_lock(&pool->lock);
-        r->helpers -= 1U;
-        if (r->helpers == 0U) {
-            pthread_cond_broadcast(&pool->done);
-        }
+        help_with(pool, r);
         is_ready = false;
     }
     pthread_mutex_unlock(&pool->lock);
@@ -238,6 +263,7 @@ uint32_t tit_pool_threads(const tit_pool *pool) {
 /* Lists a run and wakes so many helpers for it. When it is the last one, those that find nothing to do have to end. */
 static void list_run(tit_pool *pool, tit_run *r, uint32_t helpers, bool is_last) {
     pthread_mutex_lock(&pool->lock);
+    r->outer = (own_place.pool == pool) ? own_place.run : NULL;
     r->next_run = pool->runs;
     pool->runs = r;
     pool->is_last = pool->is_last || is_last;
@@ -246,6 +272,9 @@ static void list_run(tit_pool *pool, tit_run *r, uint32_t helpers, bool is_last)
     }
     for (uint32_t i = 0; !is_last && i < pool->idle && i < helpers; ++i) {
         pthread_cond_signal(&pool->wake);
+    }
+    if (pool->waiting > 0U && pool->idle < helpers && r->outer != NULL) {
+        pthread_cond_broadcast(&pool->done);
     }
     pthread_mutex_unlock(&pool->lock);
 }
@@ -257,7 +286,6 @@ void tit_pool_begin(tit_pool *pool, tit_run *run, uint32_t count, tit_task task,
 
 void tit_pool_end(tit_pool *pool, tit_run *run) {
     work(pool, run);
-    /* Helping another run while waiting would let two pieces of that run have the same worker. */
     pthread_mutex_lock(&pool->lock);
     tit_run **link = &pool->runs;
     while (*link != run) {
@@ -265,7 +293,15 @@ void tit_pool_end(tit_pool *pool, tit_run *run) {
     }
     *link = run->next_run;
     while (run->helpers > 0U) {
+        /* This thread may be amid a piece of any other run, and two of one run must not have the same worker. */
+        tit_run *inner = find_run(pool, run);
+        if (inner != NULL) {
+            help_with(pool, inner);
+            continue;
+        }
+        pool->waiting += 1U;
         pthread_cond_wait(&pool->done, &pool->lock);
+        pool->waiting -= 1U;
     }
     pthread_mutex_unlock(&pool->lock);
 }
