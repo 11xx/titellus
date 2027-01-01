@@ -45,7 +45,7 @@ typedef struct tit_read_frame {
     tit_modular shared; /* the planes as they are coded; the first ones hold samples */
     uint32_t here; /* how many of them do */
     bool local; /* groups can be finished one by one */
-    bool is_late; /* the palette, which is all of them, has yet to be read: see tit_frame_read_late */
+    bool is_late; /* the palette, or all of a small sheet, has yet to be read: see tit_frame_read_late */
     tit_in late;
     struct tit_lane_plan *lanes; /* or null */
     struct tit_slope_lanes *slopes; /* or null, as with lanes */
@@ -84,7 +84,8 @@ titellus_status tit_frame_open(const tit_frame_context *c, const tit_frame_heade
 
 /*
  * Reads what a frame was opened without. With may_be_late, that is a large palette of numbers that threads read side by
- * side: it is one long stream, and is only needed when the first numbers become pixels.
+ * side, which is only needed when the first of them become pixels, or all of a sheet that is a single group. Both are
+ * long streams, and other threads have enough to do meanwhile.
  */
 titellus_status tit_frame_read_late(const tit_frame_context *c, tit_read_frame *frame);
 

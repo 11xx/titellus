@@ -31,8 +31,8 @@ uint16_t tit_add_palette_leaves(tit_tree *tree) {
 }
 
 /*
- * The numbers and ways of some colours in a channel, which is the change from the left, or from the gradient where there
- * is a channel above. Each of the rows has a colour in front. Returns all bits that any number has. There are no
+ * The numbers and ways of some colours in a channel, which is the change from the left, or from the gradient where
+ * there is a channel above. Each of the rows has a colour in front. Returns all bits that any number has. There are no
  * branches, so that compilers can make vector code of it.
  */
 static inline __attribute__((always_inline)) uint32_t find_changes(const int32_t *restrict row,

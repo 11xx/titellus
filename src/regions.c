@@ -230,9 +230,9 @@ static void clear_ground(tit_maps *maps, const tit_region *r) {
 }
 
 bool tit_add_region(tit_regions *found, tit_maps *maps, tit_region box) {
-    const uint32_t before = found->count;
+    const tit_region own = box;
     merge(found, &box);
-    if (found->count < before) {
+    if (box.x != own.x || box.y != own.y || box.width != own.width || box.height != own.height) {
         box.map_cost = 0.0F;
     }
     tit_region *grown = tit_grow(found->items, &found->capacity, found->count + 1U, sizeof *grown);
@@ -407,8 +407,8 @@ static inline uint32_t mix_pair(uint32_t here, uint32_t left) {
 }
 
 /*
- * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are, so
- * that all that are alike are.
+ * A bit for each of up to 64 pixels where a row changes, and which is looked at. The pixels themselves say which are,
+ * so that all that are alike are.
  */
 static uint64_t find_changes_plain(const uint32_t *row, const uint32_t *above, uint32_t count) {
     uint64_t found = 0;

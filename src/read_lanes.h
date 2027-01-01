@@ -76,8 +76,8 @@ titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame 
                                tit_lane_batch *batch);
 
 /*
- * The same in parts, which several threads may read in turn. With some plans, beginning reads all there is: then no rows
- * are left, and otherwise some have to be read until none are.
+ * The same in parts, which several threads may read in turn. With some plans, beginning reads all there is: then no
+ * rows are left, and otherwise some have to be read until none are.
  */
 titellus_status tit_lanes_begin(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan,
                                 tit_lane_batch *batch);

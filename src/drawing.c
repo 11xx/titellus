@@ -60,6 +60,7 @@ typedef struct coder {
     tit_tree tree;
     tit_drawing_leaves leaves;
     tit_counts *symbol_counts;
+    uint32_t symbol_sums; /* how many of them */
     tit_codes codes;
     tit_symbols palette; /* of the first stream, which are the numbers of the shared palette */
     tit_bits front; /* all in front of the groups */
@@ -649,16 +650,20 @@ TIT_AVX2 static uint64_t find_changes_avx2(const uint16_t *row, const uint16_t *
 }
 #endif
 
-static uint64_t find_changes(const uint16_t *row, const uint16_t *above, uint32_t count) {
+/* The same for up to 64 pixels behind so many others of the row, which are looked at again where they fill a vector. */
+static uint64_t find_changes(const uint16_t *row, const uint16_t *above, uint32_t count, uint32_t before) {
 #if TIT_X86
-    if (count >= 64U && tit_cpu_has_avx2()) {
-        return find_changes_avx2(row, above);
+    const uint32_t again = (count < 64U) ? 64U - count : 0U;
+    if (before > again && tit_cpu_has_avx2()) {
+        return find_changes_avx2(row - again, above - again) >> again;
     }
+#else
+    (void)before;
 #endif
     return find_changes_plain(row, above, (count < 64U) ? count : 64U);
 }
 
-/* Whether some of the places where the drawing changes have come before in the group with what stands to their right. */
+/* Whether some places where the drawing changes have come before in the group with what stands to their right. */
 static bool has_echoes(const group *g) {
     enum { SLOT_BITS = 12, LEAST = 25 };
     uint32_t seen[1U << SLOT_BITS] = {0};
@@ -668,7 +673,7 @@ static bool has_echoes(const group *g) {
         const uint16_t *row = g->places + (size_t)y * g->width;
         const uint32_t end = g->width - ECHO_WIDTH + 1U;
         for (uint32_t from = 1; from < end; from += 64U) {
-            for (uint64_t left = find_changes(row + from, row + from - g->width, end - from); left != 0U;
+            for (uint64_t left = find_changes(row + from, row + from - g->width, end - from, from); left != 0U;
                  left &= left - 1U) {
                 const uint16_t *at = row + from + (uint32_t)__builtin_ctzll(left);
                 uint64_t words[2];
@@ -686,15 +691,23 @@ static bool has_echoes(const group *g) {
     return echoes * LEAST >= looks;
 }
 
-static void number_group(void *context, uint32_t worker, uint32_t index) {
+/* Numbers the shared palette as the first piece, and the groups as the others. */
+static void number_piece(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
-    const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
-    group *g = &c->groups[index];
+    tit_counts *counts = &c->symbol_counts[tit_pool_sum_of(c->symbol_sums, c->count + 1U, worker, index)];
+    if (index == 0U) {
+        c->palette.counts = counts;
+        if (!push_keys(c, &c->palette, c->shared.keys, c->shared.count)) {
+            atomic_store(&c->failed, true);
+        }
+        return;
+    }
+    group *g = &c->groups[index - 1U];
     const uint32_t count = g->width * g->height;
     const bool may_copy = is_dense(c) ? has_repeats(g) : has_echoes(g);
     uint32_t *numbers = tit_new((may_copy ? 2U * (size_t)count + 1U : (size_t)count) * sizeof *numbers);
     tit_copies copies = {0};
-    g->symbols.counts = &c->symbol_counts[sum];
+    g->symbols.counts = counts;
     bool ok = numbers != NULL && push_colours(c, g) && tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
     if (ok) {
         uint32_t *spent = numbers + count;
@@ -757,9 +770,7 @@ static bool put_front(coder *c) {
     tit_code_scratch *scratch = tit_new(sizeof *scratch);
     uint8_t *map = tit_new(TIT_TREE_LEAVES + 1U);
     uint32_t leaves = 0;
-    c->palette.counts = c->symbol_counts;
     bool ok = scratch != NULL && map != NULL && tit_bits_reserve(out, 64U) &&
-              push_keys(c, &c->palette, c->shared.keys, c->shared.count) &&
               tit_group_contexts(&c->codes, c->symbol_counts, contexts, true);
     if (ok) {
         tit_put(out, 1U | 1U << 1U, 2U); /* default scales, a tree for all */
@@ -924,13 +935,14 @@ bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing,
     }
     if (ok && *fits) {
         file->is_wide = file->is_wide || c->shared.count > TIT_NARROW_PALETTE;
-        c->symbol_counts = tit_new_zeroed(c->sums, sizeof *c->symbol_counts);
+        c->symbol_sums = tit_pool_sums(pool, c->count + 1U);
+        c->symbol_counts = tit_new_zeroed(c->symbol_sums, sizeof *c->symbol_counts);
         ok = c->symbol_counts != NULL;
     }
     if (ok && *fits) {
-        tit_pool_run(pool, c->count, number_group, c);
+        tit_pool_run(pool, c->count + 1U, number_piece, c);
         ok = !atomic_load(&c->failed);
-        for (uint32_t i = 1; ok && i < c->sums; ++i) {
+        for (uint32_t i = 1; ok && i < c->symbol_sums; ++i) {
             tit_add_counts(c->symbol_counts, &c->symbol_counts[i], FIRST_LEAF + c->leaves.count + 1U);
         }
         ok = ok && add_frame(c, file);
