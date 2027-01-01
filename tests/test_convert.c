@@ -260,9 +260,9 @@ static uint8_t *read_png(const bytes *png, uint32_t width, uint32_t height, uint
         uint8_t *to = pixels + row * y;
         CHECK(line[0] <= 4U);
         for (size_t i = 0; i < row; ++i) {
-            const uint8_t left = (i >= channels) ? to[i - channels] : 0U;
-            const uint8_t up = (y > 0U) ? to[i - row] : 0U;
-            const uint8_t corner = (y > 0U && i >= channels) ? to[i - row - channels] : 0U;
+            const uint8_t left = (i >= channels) ? *(to + i - channels) : 0U;
+            const uint8_t up = (y > 0U) ? *(to + i - row) : 0U;
+            const uint8_t corner = (y > 0U && i >= channels) ? *(to + i - row - channels) : 0U;
             const int guess = (line[0] == 0U)   ? 0
                               : (line[0] == 1U) ? left
                               : (line[0] == 2U) ? up
