@@ -44,7 +44,7 @@ bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view
  * Finds out whether a picture with alpha is an icon and no page: a good part of it is clear, and hardly any stretches
  * of uneven pixels come again, as those of letters do. False when memory runs out.
  */
-bool tit_is_icon(const tit_view *view, bool *is_icon);
+bool tit_is_icon(tit_pool *pool, const tit_view *view, bool *is_icon);
 
 /* Finds out from a few rows whether a photograph fills the picture beyond doubt. False when memory runs out. */
 bool tit_is_all_photo(const tit_view *view, bool *is_photo);

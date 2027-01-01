@@ -237,8 +237,12 @@ static void check_icon(subject kind, bool must_be_one) {
     enum { SIDE = 600 };
     uint8_t *pixels = draw(kind, SIDE, SIDE, TITELLUS_RGBA);
     const tit_view view = {.pixels = pixels, .stride = SIDE * 4U, .width = SIDE, .height = SIDE, .bytes = 4U};
-    bool is_icon = !must_be_one;
-    CHECK(tit_is_icon(&view, &is_icon) && is_icon == must_be_one);
+    for (uint32_t threads = 1; threads <= 3U; ++threads) {
+        tit_pool *pool = tit_pool_open(threads, threads, NULL);
+        bool is_icon = !must_be_one;
+        CHECK(pool != NULL && tit_is_icon(pool, &view, &is_icon) && is_icon == must_be_one);
+        tit_pool_close(pool);
+    }
     free(pixels);
 }
 
