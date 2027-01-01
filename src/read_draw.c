@@ -190,12 +190,12 @@ static titellus_status want_patch_sources(const tit_drawing *d, need *needs, con
     return TITELLUS_OK;
 }
 
-static titellus_status open_frame(const tit_drawing *d, tit_read_frame *frame) {
+static titellus_status open_frame(const tit_drawing *d, bool may_be_late, tit_read_frame *frame) {
     const tit_frame_header *slots[TIT_SLOTS] = {NULL};
     for (uint32_t i = 0; i < TIT_SLOTS; ++i) {
         slots[i] = (frame->slots[i] == TIT_NO_FRAME) ? NULL : &d->frames[frame->slots[i]].header;
     }
-    return tit_frame_open(&d->context, slots, frame);
+    return tit_frame_open(&d->context, slots, may_be_late, frame);
 }
 
 /* Lists the groups of a frame that are to be drawn, and asks earlier frames for what they need. */
@@ -204,7 +204,7 @@ static titellus_status plan_frame(const tit_drawing *d, need *needs, uint32_t in
     const tit_frame_header *f = &frame->header;
     need *n = &needs[index];
     const tit_plane_kinds *k = &d->context.kinds;
-    titellus_status status = frame->opened ? TITELLUS_OK : open_frame(d, frame);
+    titellus_status status = frame->opened ? TITELLUS_OK : open_frame(d, false, frame);
     if (status != TITELLUS_OK) {
         return status;
     }
@@ -492,7 +492,7 @@ static void open_early(void *context, uint32_t worker, uint32_t index) {
         job->rooms[index - job->count] = is_sheet ? tit_sheet_room(&d->context, &frame->header, job->bytes) : NULL;
         return;
     }
-    if (open_frame(d, frame) != TITELLUS_OK) {
+    if (open_frame(d, true, frame) != TITELLUS_OK) {
         tit_frame_reset(d->context.guard, frame, tit_plane_count(&d->context.kinds));
     }
 }
@@ -865,7 +865,12 @@ static titellus_status list_batches(direct_job *job, uint32_t index) {
             left -= 1U;
         }
     }
-    return (frame->header.keeps_itself && !has_turns) ? tit_sheet_mix(&job->drawing->context, frame) : TITELLUS_OK;
+    if (has_turns) {
+        return TITELLUS_OK;
+    }
+    const titellus_status status = tit_frame_read_late(&job->drawing->context, frame);
+    return (status == TITELLUS_OK && frame->header.keeps_itself) ? tit_sheet_mix(&job->drawing->context, frame)
+                                                                 : status;
 }
 
 static void start_turn(void *context, uint32_t set, tit_number_target targets[TIT_LANES]) {
@@ -1252,7 +1257,8 @@ static titellus_status draw(tit_drawing *d, need *needs, const tit_output *outpu
     status = start_threads(d, output, (threads > d->threads) ? d->threads : (uint32_t)threads);
     for (uint32_t i = 0; i < d->count && status == TITELLUS_OK; ++i) {
         if (needs[i].used) {
-            status = draw_frame(d, i, needs, output);
+            status = tit_frame_read_late(&d->context, &d->frames[i]);
+            status = (status == TITELLUS_OK) ? draw_frame(d, i, needs, output) : status;
         }
     }
     return status;

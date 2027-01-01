@@ -101,9 +101,12 @@ void tit_turns_close(tit_turns *t) {
     tit_guard_free(guard, t);
 }
 
-/* Mixes the colours that all groups share, or pick from. */
+/* Reads and mixes the colours that all groups share, or pick from. */
 static void prepare_palette(tit_turns *t) {
-    if (t->frame->shared.transform_count > 0U) {
+    const titellus_status status = tit_frame_read_late(t->c, t->frame);
+    if (status != TITELLUS_OK) {
+        tit_guard_fail(t->c->guard, status);
+    } else if (t->frame->shared.transform_count > 0U) {
         t->shared = tit_tints_mix(t->c->guard, &t->frame->shared.planes[0], &t->kind);
     }
 }
