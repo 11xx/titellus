@@ -28,8 +28,9 @@ enum {
  * recording has thousands, is also written with the other codes, which take less to describe.
  */
 enum {
-    LEAST_SPLIT = 3,
+    LEAST_SPLIT = 4,
     MOST_SPLIT = 12,
+    SPLIT_STEP = 2, /* of those that are tried */
     MSB = 1,
     LSB = 1,
     TOKENS = (1 << MOST_SPLIT) + ((32 - MOST_SPLIT) << (MSB + LSB)),
@@ -168,7 +169,7 @@ static void choose_config(prefix_list *p, uint32_t context) {
             p->used[p->used_count++] = (used_number){.value = least_with(t), .count = counts[t]};
         }
     }
-    for (uint32_t split = LEAST_SPLIT; split <= MOST_SPLIT; ++split) {
+    for (uint32_t split = LEAST_SPLIT; split <= MOST_SPLIT; split += SPLIT_STEP) {
         const uint32_t most = (1U << split) + ((32U - split) << (MSB + LSB));
         const float raw = (float)count_tokens(p, config_of(split));
         const float bits = raw + price_counts(p->spare, (most < size) ? most : size);
