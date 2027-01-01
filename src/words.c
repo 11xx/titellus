@@ -397,7 +397,7 @@ static void fill_stretch(const search *s, const tit_mark *mark, const tit_word *
         return;
     }
     const uint8_t *from = s->view->pixels + y * s->view->stride + (size_t)x * s->view->bytes;
-    const bool is_last = y + 1U == s->view->height && end == s->view->width; /* no byte lies behind the last pixel */
+    const bool is_last = end == s->view->width; /* what lies behind a row is not ours to read */
     const uint32_t whole = (s->view->bytes == 3U && is_last) ? end - x - 1U : end - x;
     uint32_t i = 0;
 #if TIT_VECTORS
