@@ -86,7 +86,7 @@ Codecs that only write files (rotulus and l1c) write them there, and the cost co
 
 ## Results
 
-The pictures are 50 that the tuning never saw: screens, documents, web pages, long pages, maps, diagrams and photographs. The machine is a quiet Intel Core i7-6700 from 2015 with four cores, eight threads and AVX2, and the compiler GCC 16. Everything stays in memory, and the fast programs took 15 rounds.
+The pictures are 50 that the tuning never saw: screens, documents, web pages, long pages, maps, diagrams and photographs. The machine is a quiet Intel Core i7-6700 with four cores, eight threads and AVX2, and the compiler GCC 16. Everything stays in memory, and the fast programs took 15 rounds.
 
 The table gives geometric means over the pictures: of the size in kB, and of the median time in milliseconds to save a picture, to open it, and for both together.
 

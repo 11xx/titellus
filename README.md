@@ -20,7 +20,7 @@ titellus stores each letter on a page once, and after that only where it goes. P
   <img src="docs/images/speed-light.svg" width="840" alt="Average file size and time to save and open a picture. titellus takes 17 ms for 190 kB, or 30 ms on one thread. jixel takes 5.4 seconds for 191 kB. The next fastest JPEG XL program, fast-lossless, takes 28 ms for 630 kB. Only tcom (12 ms, 730 kB) and fpnge (15 ms, 1,193 kB) are faster than titellus.">
 </picture></p>
 
-On a four-core desktop from 2015, titellus takes 17 milliseconds on average to save a picture and open it again. Only jixel makes files as small (about 190 kB), and it takes over five seconds.
+On an Intel Core i7-6700, titellus takes 17 milliseconds on average to save a picture and open it again. Only jixel makes files as small (about 190 kB), and it takes over five seconds.
 
 Of the JPEG XL programs we timed, titellus was fastest on 46 of 50 pictures, from screenshots to photos. fast-lossless saves in half the time, but its files are over three times the size and take three times as long to open. It often wins on small pictures from web pages.
 
