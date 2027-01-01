@@ -30,7 +30,7 @@ enum {
     DENSE_SHEET = 6,
     LOW_SHEET = 256, /* rows of letters that are in groups as wide as the sheet */
     LINE_ROWS = 16, /* of a sheet, for each of which one more may be there so that letters do not lie across lines */
-    LEARNED_SHARE = 4, /* pixels of the picture for each one on a sheet that a tree is learned for */
+    LEARNED_SHARE = 8, /* pixels of the picture for each one on a sheet that a tree is learned for */
     MAX_COLOURS = 32768, /* readers hold places in the palette in 16 bits with a sign */
 };
 
