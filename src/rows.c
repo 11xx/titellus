@@ -337,6 +337,11 @@ bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, c
     /* In each list one change for every second pixel, but for colours, and what is written beyond the end. */
     const size_t half = view->width / 2U + 8U;
     uint32_t *changes = tit_new((2U * half + view->width + 8U) * sizeof *changes);
+    if (band->step_ends == NULL || band->mark_ends == NULL || spans == NULL || changes == NULL) {
+        tit_drop(spans);
+        tit_drop(changes);
+        return false;
+    }
     row_reader r = {
         .band = band,
         .view = view,
@@ -347,8 +352,7 @@ bool tit_read_band(tit_band *band, const tit_view *view, const tit_maps *maps, c
         .ahead_bytes = 64U * (size_t)view->bytes,
         .changes = {.starts = changes, .ends = changes + half, .colours = changes + 2U * half},
     };
-    bool ok = band->step_ends != NULL && band->mark_ends != NULL && spans != NULL && changes != NULL;
-    ok = ok && reserve_row(band, 0U, (size_t)band->rows * USUAL_MARKS, view->width);
+    bool ok = reserve_row(band, 0U, (size_t)band->rows * USUAL_MARKS, view->width);
     for (uint32_t row = 0; ok && row < band->rows; ++row) {
         ok = reserve_row(band, r.steps, r.marks, view->width);
         if (!ok) {
