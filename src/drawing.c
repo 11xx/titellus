@@ -650,11 +650,15 @@ TIT_AVX2 static uint64_t find_changes_avx2(const uint16_t *row, const uint16_t *
 }
 #endif
 
-static uint64_t find_changes(const uint16_t *row, const uint16_t *above, uint32_t count) {
+/* The same for up to 64 pixels behind so many others of the row, which are looked at again where they fill a vector. */
+static uint64_t find_changes(const uint16_t *row, const uint16_t *above, uint32_t count, uint32_t before) {
 #if TIT_X86
-    if (count >= 64U && tit_cpu_has_avx2()) {
-        return find_changes_avx2(row, above);
+    const uint32_t again = (count < 64U) ? 64U - count : 0U;
+    if (before > again && tit_cpu_has_avx2()) {
+        return find_changes_avx2(row - again, above - again) >> again;
     }
+#else
+    (void)before;
 #endif
     return find_changes_plain(row, above, (count < 64U) ? count : 64U);
 }
@@ -669,7 +673,7 @@ static bool has_echoes(const group *g) {
         const uint16_t *row = g->places + (size_t)y * g->width;
         const uint32_t end = g->width - ECHO_WIDTH + 1U;
         for (uint32_t from = 1; from < end; from += 64U) {
-            for (uint64_t left = find_changes(row + from, row + from - g->width, end - from); left != 0U;
+            for (uint64_t left = find_changes(row + from, row + from - g->width, end - from, from); left != 0U;
                  left &= left - 1U) {
                 const uint16_t *at = row + from + (uint32_t)__builtin_ctzll(left);
                 uint64_t words[2];
