@@ -19,6 +19,7 @@ enum {
     PROBED_SHEET_PIXELS = 1 << 18, /* enough to plan a larger picture */
     CODE_NUMBERS = 1 << 11, /* so many need a further code to start with */
     LEAST_CODES = 4,
+    LIGHT_CODES = 16, /* at most, where nothing is weighed: more hardly save bytes, and fill the nearest cache */
     PARTS = 6, /* of a channel's counts, added up by different threads */
     SAMPLED_ROWS = 16, /* of a group, to choose its transform */
     PROBE_SHARE = 16, /* the least part of a group that is probed */
@@ -658,6 +659,7 @@ bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixe
     const uint32_t channels = pixels->has_alpha ? 4U : 3U;
     const uint64_t nodes = TIT_TREE_FREE_NODES + area * channels / TIT_TREE_NODE_SAMPLES;
     const uint64_t codes = LEAST_CODES + area * channels / CODE_NUMBERS;
+    const uint32_t most_codes = is_light ? LIGHT_CODES : TIT_PHOTO_MAX_CODES;
     const uint64_t probe = (uint64_t)group_dim * ((pixels->cells != NULL) ? PROBED_SHEET_PIXELS : PROBED_PIXELS) / area;
     const uint32_t least_probe = group_dim / ((pixels->cells != NULL) ? SHEET_PROBE_SHARE : PROBE_SHARE);
     const uint32_t probe_rows =
@@ -676,7 +678,7 @@ bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixe
     job->limits = (tit_plan_limits){
         .grid = tit_photo_choose_grid(area),
         .channels = channels,
-        .most_codes = (codes < TIT_PHOTO_MAX_CODES) ? (uint32_t)codes : TIT_PHOTO_MAX_CODES,
+        .most_codes = (codes < most_codes) ? (uint32_t)codes : most_codes,
         .share = (!is_light && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS))
                      ? 1.0F
                      : (float)group_dim / (float)probe_rows,
