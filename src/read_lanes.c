@@ -677,7 +677,7 @@ TIT_LANE_INLINE bool are_alike(const __m256i guesses[GUESSES]) {
 TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, step_rows rows, uint32_t x,
                           row_kind kind, bool is_first, bool may_end, __m256i is_last) {
     const uint32_t lanes = kind.lanes;
-    step_front f;
+    step_front f = {0}; /* compilers do not see that only what is set is used */
     look_around(r, n, rows, x, kind, is_first, may_end, is_last, &f);
     const __m256i slope = _mm256_max_epi16(_mm256_abs_epi16(_mm256_sub_epi16(n->left, n->corner)),
                                            _mm256_abs_epi16(_mm256_sub_epi16(n->corner, n->up)));
@@ -691,7 +691,7 @@ TIT_LANE_INLINE void step(reader *r, const tit_lane_channel *c, near_lanes *n, s
     const bool is_flat = are_alike(guesses);
     guess_weights weights[HALVES];
     __m256i halves[HALVES] = {_mm256_setzero_si256(), _mm256_setzero_si256()};
-    __m256i sizes[GUESSES];
+    __m256i sizes[GUESSES] = {0};
 #pragma GCC unroll 4
     for (uint32_t i = 0; i < count_packs(lanes); ++i) {
         sizes[i] = _mm256_or_si256(_mm256_add_epi16(f.sums[i], _mm256_set1_epi16(1)), _mm256_set1_epi16(32));

@@ -354,7 +354,7 @@ static void check_scan(void) {
 /* A value near the one before, or any that samples may have. */
 static int16_t draw_value(int16_t before) {
     const int32_t any = (int32_t)(next() % (2U * TIT_LEARNED_LARGEST)) - TIT_LEARNED_LARGEST;
-    return (next() % 8U == 0U) ? (int16_t)(any >> next() % 14U) : before;
+    return (next() % 8U == 0U) ? (int16_t)(any >> (next() % 14U)) : before;
 }
 
 /* The records that trees are learned from, whatever cuts there are and wherever numbers change their class. */
@@ -369,7 +369,7 @@ static void check_records(uint32_t count) {
         s[0].values[i] = s[1].values[i] = value;
     }
     for (size_t i = 0; i < (size_t)s->stride * TIT_LEARNED_PREDICTORS; ++i) {
-        s[0].numbers[i] = s[1].numbers[i] = (uint16_t)((1U << next() % 17U) + next() % 3U - 1U) >> next() % 2U;
+        s[0].numbers[i] = s[1].numbers[i] = (uint16_t)(((1U << next() % 17U) + next() % 3U - 1U) >> next() % 2U);
     }
     for (uint32_t i = 0; i < 2U; ++i) {
         CHECK(tit_learned_cut(&s[i]));
