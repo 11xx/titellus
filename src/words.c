@@ -4,9 +4,15 @@
 #include <stdatomic.h>
 #include <string.h>
 
+#include "cells.h"
 #include "columns.h"
+#include "cpu.h"
 #include "deep.h"
 #include "memory.h"
+
+#if TIT_X86
+#include <immintrin.h>
+#endif
 
 enum {
     MIN_INK = 4, /* below which a word costs more to place than to leave */
@@ -18,6 +24,7 @@ enum {
     DRAWING_PIXELS = 60000, /* in the box of a drawing, at least, */
     DRAWING_SHARE = 10, /* one in this many of which is marked */
     WORDS_AT_ONCE = 16,
+    LONG_STRETCH = 16, /* pixels that pay for a call */
     TANGLED = 4, /* cells for each pixel of the picture; pages of text have fewer than one */
 };
 
@@ -293,6 +300,33 @@ static void fill_deep_stretch(const search *s, uint32_t base, uint32_t y, uint32
     }
 }
 
+#if TIT_X86
+/* Makes cells of pixels, eight at a time, as long as no more than what is there is read. Returns how many. */
+TIT_AVX2 static uint32_t spread_pixels_avx2(const uint8_t *from, uint32_t bytes, uint32_t count, uint32_t base,
+                                            uint32_t *to) {
+    enum { LANES = 8, READ_BEHIND = 2 /* pixels of three bytes */ };
+    const __m256i tops = _mm256_set1_epi32(0x4020100); /* as in tit_spread_difference */
+    const __m256i apart = _mm256_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1, //
+                                           0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+    const uint32_t needed = (bytes == 3U) ? LANES + READ_BEHIND : LANES;
+    uint32_t i = 0;
+    for (; i + needed <= count; i += LANES, from += (size_t)LANES * bytes) {
+        const __m128i low = _mm_loadu_si128((const __m128i *)(const void *)from);
+        const __m128i high = _mm_loadu_si128((const __m128i *)(const void *)(from + (size_t)(LANES / 2) * bytes));
+        __m256i v = _mm256_inserti128_si256(_mm256_castsi128_si256(low), high, 1);
+        v = (bytes == 3U) ? _mm256_shuffle_epi8(v, apart) : v;
+        const __m256i red = _mm256_and_si256(v, _mm256_set1_epi32(0xFF));
+        const __m256i green = _mm256_and_si256(v, _mm256_set1_epi32(0xFF00));
+        const __m256i blue = _mm256_and_si256(v, _mm256_set1_epi32(0xFF0000));
+        const __m256i spread =
+            _mm256_or_si256(_mm256_or_si256(red, _mm256_slli_epi32(green, 1)), _mm256_slli_epi32(blue, 2));
+        const __m256i difference = _mm256_sub_epi32(_mm256_or_si256(spread, tops), _mm256_set1_epi32((int32_t)base));
+        _mm256_storeu_si256((__m256i *)(void *)(to + i), _mm256_xor_si256(difference, tops));
+    }
+    return i;
+}
+#endif
+
 /* Fills the cells of a stretch of a row. */
 static void fill_stretch(const search *s, const tit_mark *mark, const tit_word *w, uint32_t y, uint32_t x,
                          uint32_t end) {
@@ -305,7 +339,14 @@ static void fill_stretch(const search *s, const tit_mark *mark, const tit_word *
     const uint8_t *from = s->view->pixels + y * s->view->stride + (size_t)x * s->view->bytes;
     const bool is_last = y + 1U == s->view->height && end == s->view->width; /* no byte lies behind the last pixel */
     const uint32_t whole = (s->view->bytes == 3U && is_last) ? end - x - 1U : end - x;
-    for (uint32_t i = 0; i < whole; ++i, from += s->view->bytes) {
+    uint32_t i = 0;
+#if TIT_X86
+    if (whole >= LONG_STRETCH && tit_cpu_has_avx2()) {
+        i = spread_pixels_avx2(from, s->view->bytes, whole, base, to);
+        from += (size_t)i * s->view->bytes;
+    }
+#endif
+    for (; i < whole; ++i, from += s->view->bytes) {
         uint32_t pixel;
         memcpy(&pixel, from, sizeof pixel);
         to[i] = tit_spread_difference(tit_spread_pixel(pixel), base);
