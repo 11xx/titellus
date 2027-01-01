@@ -24,7 +24,7 @@ typedef struct tit_leaf_parts {
     tit_set_stretch *rows;
     tit_set_stretch *columns; /* or null when nothing asks for them */
     /* For each value, from -TIT_SET_REACH on, the place of its set in each table. */
-    uint16_t levels[TIT_SET_AXES][TIT_SET_VALUES];
+    uint16_t levels[TIT_SET_AXES][TIT_SET_LIST];
     uint64_t sets_of[];
 } tit_leaf_parts;
 

@@ -4,7 +4,8 @@
 
 enum {
     REACH = TIT_SET_REACH,
-    VECTOR_WORDS = 4,
+    WIDE = 64 * TIT_SET_VECTOR, /* leaves in a vector */
+    OWN_WORDS = (TIT_MOST_LIMITS + 1) * TIT_SET_VECTOR, /* for the sets of one value */
 };
 
 typedef struct maker {
@@ -67,7 +68,7 @@ static void fill_axis(const maker *m, int32_t axis, uint64_t *sets) {
 static void fill_pairs(const maker *m, int32_t first, int32_t second, uint64_t *sets) {
     const size_t row = (size_t)steps_of(m, first) * m->words;
     const uint32_t rows = steps_of(m, second);
-    uint64_t own[(TIT_MOST_LIMITS + 1) * TIT_SET_WORDS];
+    uint64_t own[OWN_WORDS];
     fill_axis(m, first, sets);
     fill_axis(m, second, own);
     for (uint32_t k = rows; k-- > 0U;) {
@@ -123,11 +124,14 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
     size_t count = stretches;
     for (uint32_t i = 0; i < TIT_SET_PAIRS; ++i) {
         count += (size_t)steps_of(m, pair_axes[i][0]) * steps_of(m, pair_axes[i][1]);
+        if (steps_of(m, pair_axes[i][1]) * m->words > OWN_WORDS) {
+            return TITELLUS_OK;
+        }
     }
     if (count * m->words > UINT16_MAX) {
         return TITELLUS_OK;
     }
-    const size_t room = (count * m->words + VECTOR_WORDS) * sizeof(uint64_t) + stretches * sizeof(tit_set_stretch);
+    const size_t room = (count * m->words + TIT_SET_VECTOR) * sizeof(uint64_t) + stretches * sizeof(tit_set_stretch);
     tit_leaf_sets *s = tit_guard_alloc(guard, sizeof *s + room, 1U);
     if (s == NULL || !tit_guard_spend(guard, count * m->words + TIT_SET_VALUES)) {
         tit_guard_free(guard, s);
@@ -137,7 +141,8 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
     s->predictors = m->of->tree->predictors;
     s->earlier = m->of->earlier;
     s->asked = 0;
-    s->sets = s->room + (VECTOR_WORDS - (uintptr_t)(void *)s->room / sizeof(uint64_t) % VECTOR_WORDS) % VECTOR_WORDS;
+    s->sets =
+        s->room + (TIT_SET_VECTOR - (uintptr_t)(void *)s->room / sizeof(uint64_t) % TIT_SET_VECTOR) % TIT_SET_VECTOR;
     s->rows = (tit_set_stretch *)(void *)(s->sets + count * m->words);
     s->columns = s->rows + m->of->rows.count + 1U;
     uint32_t place = 0;
@@ -154,7 +159,11 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
         const int32_t second = pair_axes[i][1];
         const uint32_t steps = steps_of(m, first);
         fill_pairs(m, first, second, s->sets + place);
-        s->asked |= (steps * steps_of(m, second) > 1U) ? 1U << i : 0U;
+        if (steps * steps_of(m, second) > 1U) {
+            s->asked |= 1U << i;
+        } else { /* questions with the same answer for all that there is still rule out leaves, and readers skip this */
+            meet_rows(m, s->sets + place, s->sets);
+        }
         if (i < TIT_PAIR_BEFORE + s->earlier) {
             tit_fill_levels(&m->of->values[first], place, m->words, s->levels[first]);
             tit_fill_levels(&m->of->values[second], 0U, steps * m->words, s->levels[second]);
@@ -177,7 +186,7 @@ titellus_status tit_leaf_sets_open(tit_guard *guard, const tit_questions *questi
     if (leaves > 64U * TIT_SET_WORDS) {
         return TITELLUS_OK;
     }
-    const maker m = {.of = questions, .words = (leaves <= 64U) ? 1U : TIT_SET_WORDS};
+    const maker m = {.of = questions, .words = (leaves <= 64U) ? 1U : (leaves + WIDE - 1U) / WIDE * TIT_SET_VECTOR};
     return make_sets(guard, &m, log_alphabet, sets);
 }
 
