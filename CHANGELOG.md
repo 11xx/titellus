@@ -4,6 +4,9 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 
 ## Unreleased
 
+- Partly clear drawings with costly marks are tried in one piece even when their page is just under a byte per mark.
+- Letter sheets up to 256 rows high use groups 256 pixels across, so copies can reach farther along the rows.
+- Long patch lists can copy runs of steps and blend modes. The writer keeps the shorter of the two lists.
 - `make install` and `make install-tool` go into `~/.local` when `PREFIX` is not set. It was `/usr/local`.
 - Pictures of up to 16,384 pixels are written with a tree of questions that is learned from their own pixels. Files of icons, small logos and thumbnails are about 18% smaller. Writing them takes about three times the work, most often a millisecond or two. Tiles and patterns that repeat are also written with copies, and the smaller file is kept.
 - Colours of a palette that are used about equally often stand next to those that are most like them. Pages of text are up to 5% smaller, and 1% in the mean.

@@ -521,6 +521,11 @@ static bool put_drawings(sheet_work *w, const sheet *s, const tit_frame *frame, 
     return tit_add_drawing(&w->frames[s->kind], w->pool, &drawing, fits);
 }
 
+/* A small sheet fits in one group, so copies can reach across it. Taller sheets are read several groups at once. */
+static uint32_t letter_group(const sheet *s) {
+    return (s->height <= TIT_LETTER_WIDTH) ? TIT_LETTER_WIDTH : TIT_LETTER_GROUP;
+}
+
 static bool put_sheet(sheet_work *w, uint32_t kind) {
     const sheet *s = &w->sheets[kind];
     if (s->width == 0U) {
@@ -530,7 +535,7 @@ static bool put_sheet(sheet_work *w, uint32_t kind) {
         .kind = TIT_FRAME_SHEET,
         .width = s->width,
         .height = s->height,
-        .group_dim = (kind == TIT_LETTERS) ? TIT_LETTER_GROUP : tit_drawing_group_dim(s->width, s->height),
+        .group_dim = (kind == TIT_LETTERS) ? letter_group(s) : tit_drawing_group_dim(s->width, s->height),
         .slot = kind,
         .has_alpha = w->has_alpha,
         .is_grey = w->words->view->format->is_grey,
