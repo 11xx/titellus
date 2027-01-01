@@ -500,7 +500,7 @@ static titellus_status open_tables(tit_guard *guard, const tit_read_tree *tree, 
     if (status != TITELLUS_OK || questions == NULL) {
         return status;
     }
-    const uint32_t most_leaves = (TIT_X86 && tit_cpu_has_avx2()) ? 64U * TIT_SET_WORDS : 64U;
+    const uint32_t most_leaves = (TIT_X86 && tit_cpu_has_avx2()) ? 64U * TIT_SET_VECTOR : 64U;
     if (questions->leaves[0] <= most_leaves) {
         status = tit_leaf_sets_open(guard, questions, log_alphabet, &r->sets);
     }
