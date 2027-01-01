@@ -391,7 +391,8 @@ struct tit_learned_walk {
 static uint32_t note_node(tit_learned_walk *w, const tit_tree *tree, uint32_t node, uint32_t first) {
     const tit_node *n = &tree->nodes[node];
     if (n->property == TIT_LEAF) {
-        w->leaves[first] = (walk_leaf){.offset = (int16_t)n->data.leaf.offset, .predictor = n->data.leaf.predictor};
+        w->leaves[first] =
+            (walk_leaf){.offset = (int16_t)n->data.leaf.offset, .predictor = (uint16_t)n->data.leaf.predictor};
         w->look.predictors |= 1U << n->data.leaf.predictor;
         return first + 1U;
     }
