@@ -109,7 +109,7 @@ typedef struct row_kind {
 static inline row_view open_view(const tit_set_reader *r, uint32_t y, int32_t *row) {
     const int32_t *up = row - r->plane->stride;
     return (row_view){
-        .levels = (r->parts != NULL) ? r->parts->levels : r->sets->levels,
+        .levels = (const level_list *)((r->parts != NULL) ? r->parts->levels : r->sets->levels),
         .answers = (r->parts != NULL) ? r->parts->answers : r->sets->answers,
         .sets = (r->parts != NULL) ? r->parts->sets_of : r->sets->sets,
         .above = r->above,
