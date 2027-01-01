@@ -13,6 +13,7 @@ enum {
     ROUNDS = 3, /* of moving regions to better codes */
     WIDTH = 8, /* of the vectors, however the processor makes them up; sums depend on it */
     MAX_DEPTH = 5, /* of cuts by halves through the levels of errors */
+    MOST_STEEP_CUTS = 6, /* by four slopes, one below the other: a tree may be 64 questions deep */
     SPLIT = 16, /* smaller numbers are tokens of their own in all configs */
     STEPS = 4, /* tokens for each further bit in the finest config */
     USED_TOKENS = SPLIT + STEPS * (TIT_PHOTO_NUMBER_BITS - 4),
@@ -29,6 +30,7 @@ const tit_uint_config tit_photo_configs[TIT_PHOTO_CONFIGS] = {
 
 static const float REGION_BITS = 40.0F; /* what a further region costs, in the tree and by blurring its code */
 static const float SIGNED_CUT_BITS = 150.0F; /* a cut by size takes a question for each sign, and copies of a part */
+static const float STEEP_CUT_BITS = 290.0F; /* a cut by four slopes takes eight of them */
 static const float CODE_BITS = 20.0F; /* a code, and each of its tokens */
 static const float TOKEN_BITS = 5.5F;
 static const float UNSEEN_PART = 1.0F / 4096.0F; /* of a code's range, for a token that might come */
@@ -58,37 +60,66 @@ typedef struct planner {
     arithmetic a;
     const tit_box_counts *counts;
     const tit_plan_limits *limits;
-    const tit_grid *grid;
     region *regions; /* room for as many as there are boxes */
     region **order;
     uint32_t region_count;
     uint16_t region_of[TIT_PHOTO_CELLS]; /* for each box; 0 for those that cannot come up */
 } planner;
 
-/* For up to 2^15, up to 2^17 and any number of pixels. */
-static const tit_grid grids[] = {
-    {.errors = 5, .befores = 3, .slopes = 3, .error = {0, 1, 4, 7, 10}, .before = {0, 1, 4}, .slope = {0, 1, 3}},
+/* For up to 2^15, up to 2^17 and any number of pixels, and the same for light channels. */
+static const tit_grid grids[2][3] = {
     {
-        .errors = 8,
-        .befores = 4,
-        .slopes = 4,
-        .error = {0, 1, 3, 5, 7, 9, 11, 12},
-        .before = {0, 1, 3, 5},
-        .slope = {0, 1, 3, 5},
+        {.errors = 5, .befores = 3, .slopes = 3, .error = {0, 1, 4, 7, 10}, .before = {0, 1, 4}, .slope = {0, 1, 3}},
+        {
+            .errors = 8,
+            .befores = 4,
+            .slopes = 4,
+            .error = {0, 1, 3, 5, 7, 9, 11, 12},
+            .before = {0, 1, 3, 5},
+            .slope = {0, 1, 3, 5},
+        },
+        {
+            .errors = TIT_ERROR_LEVELS,
+            .befores = TIT_BEFORE_LEVELS,
+            .slopes = TIT_SLOPE_LEVELS,
+            .error = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13},
+            .before = {0, 1, 2, 3, 4, 5},
+            .slope = {0, 1, 2, 3, 4, 5},
+        },
     },
     {
-        .errors = TIT_ERROR_LEVELS,
-        .befores = TIT_BEFORE_LEVELS,
-        .slopes = TIT_SLOPE_LEVELS,
-        .error = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13},
-        .before = {0, 1, 2, 3, 4, 5},
-        .slope = {0, 1, 2, 3, 4, 5},
-    },
-};
+        {
+            .is_light = true,
+            .errors = 2,
+            .befores = 3,
+            .slopes = 5,
+            .error = {0, 2},
+            .before = {0, 1, 4},
+            .slope = {0, 1, 4, 7, 9},
+        },
+        {
+            .is_light = true,
+            .errors = 3,
+            .befores = 4,
+            .slopes = 7,
+            .error = {0, 1, 3},
+            .before = {0, 1, 3, 5},
+            .slope = {0, 1, 2, 4, 6, 8, 9},
+        },
+        {
+            .is_light = true,
+            .errors = TIT_MISS_LEVELS,
+            .befores = TIT_BEFORE_LEVELS,
+            .slopes = TIT_STEEP_LEVELS,
+            .error = {0, 1, 2, 3},
+            .before = {0, 1, 2, 3, 4, 5},
+            .slope = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
+        },
+    }};
 
-const tit_grid *tit_photo_choose_grid(uint64_t pixels) {
+const tit_grid *tit_photo_choose_grid(uint64_t pixels, bool is_light) {
     enum { SMALL = 1 << 15, MIDDLE = 1 << 17 };
-    return &grids[(pixels <= SMALL) ? 0 : (pixels <= MIDDLE) ? 1 : 2];
+    return &grids[is_light ? 1 : 0][(pixels <= SMALL) ? 0 : (pixels <= MIDDLE) ? 1 : 2];
 }
 
 /* The last part that starts at a level or below it, when the parts are gone through in their order. */
@@ -97,14 +128,15 @@ static uint32_t go_on(const uint8_t *starts, uint32_t count, uint32_t part, uint
 }
 
 void tit_grid_list_boxes(const tit_grid *g, uint16_t box_of[TIT_CHANNEL_CELLS]) {
+    const uint32_t errors = g->is_light ? TIT_MISS_LEVELS : TIT_ERROR_LEVELS;
     uint32_t error = 0;
-    for (uint32_t e = 0; e < TIT_ERROR_LEVELS; ++e) {
+    for (uint32_t e = 0; e < errors; ++e) {
         error = go_on(g->error, g->errors, error, e);
         uint32_t before = 0;
         for (uint32_t b = 0; b < TIT_BEFORE_LEVELS; ++b) {
             before = go_on(g->before, g->befores, before, b);
             uint32_t slope = 0;
-            for (uint32_t l = 0; l < TIT_SLOPE_LEVELS; ++l) {
+            for (uint32_t l = 0; l < tit_slope_levels(g->is_light); ++l) {
                 slope = go_on(g->slope, g->slopes, slope, l);
                 *box_of++ = (uint16_t)((error * g->befores + before) * g->slopes + slope);
             }
@@ -219,7 +251,7 @@ typedef struct cutter {
     uint32_t before_last; /* the highest level of the channel before that comes up */
 } cutter;
 
-typedef tit_box_counts slope_box[TIT_SLOPE_LEVELS];
+typedef tit_box_counts slope_box[TIT_MOST_SLOPE_LEVELS];
 typedef slope_box before_box[TIT_BEFORE_LEVELS];
 
 static uint8_t best_guess(const arithmetic *a, const tit_token_counts counts[TIT_GUESSES]) {
@@ -234,23 +266,57 @@ static float region_cost(const cutter *c, const tit_box_counts *counts) {
 }
 
 typedef struct slope_cut {
-    uint8_t apart;
+    uint16_t apart;
     float cost;
 } slope_cut;
 
+/* Undoes the cuts that save least, until there are few enough. */
+static void undo_cuts(const cutter *c, const slope_box levels, float cut_bits, slope_cut *cut) {
+    while (__builtin_popcount(cut->apart) > MOST_STEEP_CUTS) {
+        tit_box_counts last = {{{0}}}; /* what lies between the last two cuts */
+        tit_box_counts here = levels[0];
+        float last_cost = 0.0F;
+        float least = 0.0F;
+        uint32_t cheapest = 0;
+        for (uint32_t level = 1, start = 0; level <= c->grid->slopes; ++level) {
+            if (level < c->grid->slopes && (cut->apart >> (level - 1U) & 1U) == 0U) {
+                add_pair(&here, &levels[level]);
+                continue;
+            }
+            const float cost = region_cost(c, &here);
+            add_pair(&last, &here);
+            const float more = region_cost(c, &last) - cost - last_cost - cut_bits;
+            if (start > 0U && (cheapest == 0U || more < least)) {
+                least = more;
+                cheapest = start;
+            }
+            last = here;
+            last_cost = cost;
+            start = level;
+            here = (level < c->grid->slopes) ? levels[level] : here;
+        }
+        cut->apart &= (uint16_t)~(1U << (cheapest - 1U));
+        cut->cost += least;
+    }
+}
+
 static slope_cut cut_slopes(const cutter *c, const slope_box levels) {
+    const float cut_bits = c->grid->is_light ? STEEP_CUT_BITS : SIGNED_CUT_BITS;
     tit_box_counts below = levels[0];
     slope_cut cut = {.cost = region_cost(c, &below)};
     for (uint32_t level = 1; level < c->grid->slopes; ++level) {
-        const float apart = cut.cost + region_cost(c, &levels[level]) + SIGNED_CUT_BITS;
+        const float apart = cut.cost + region_cost(c, &levels[level]) + cut_bits;
         add_pair(&below, &levels[level]);
         const float together = region_cost(c, &below);
         if (apart < together) {
-            cut.apart |= (uint8_t)(1U << (level - 1U));
+            cut.apart |= (uint16_t)(1U << (level - 1U));
             cut.cost = apart;
         } else {
             cut = (slope_cut){.cost = together};
         }
+    }
+    if (c->grid->is_light) {
+        undo_cuts(c, levels, cut_bits, &cut);
     }
     return cut;
 }
@@ -325,25 +391,27 @@ void tit_photo_forbid_weighted(tit_box_counts *box) {
 
 void tit_photo_cut_channel(tit_channel_cuts *cuts, const tit_box_counts *counts, uint32_t channel,
                            const tit_plan_limits *limits) {
+    const tit_grid *grid = tit_grid_of(limits, channel);
     const cutter c = {
         .a = choose_arithmetic(limits->plain),
         .counts = counts,
-        .grid = limits->grid,
+        .grid = grid,
         .share = limits->share,
-        .before_last = tit_has_before(channel) ? limits->grid->befores - 1U : 0U,
+        .before_last = tit_has_before(channel) ? grid->befores - 1U : 0U,
     };
     before_box boxes[MAX_DEPTH];
     memset(cuts, 0, sizeof *cuts);
-    (void)cut_errors(&c, 0U, limits->grid->errors - 1U, cuts, boxes);
+    (void)cut_errors(&c, 0U, grid->errors - 1U, cuts, boxes);
 }
 
 /* Gives each cell the region that the cuts put it in. */
 static void find_regions(planner *p, uint32_t channel, const tit_channel_cuts *cuts) {
-    const tit_grid *grid = p->grid;
+    const tit_grid *grid = tit_grid_of(p->limits, channel);
     const uint32_t before_levels = tit_has_before(channel) ? grid->befores : 1U;
-    const uint32_t channel_boxes = channel * tit_grid_boxes(grid);
+    const uint32_t channel_boxes = channel * p->limits->boxes;
     uint32_t error_part = 0;
-    uint16_t seen[TIT_ERROR_LEVELS][TIT_BEFORE_LEVELS][TIT_SLOPE_LEVELS] = {{{0}}}; /* a region's number plus one */
+    uint16_t seen[TIT_ERROR_LEVELS][TIT_BEFORE_LEVELS][TIT_MOST_SLOPE_LEVELS] = {
+        {{0}}}; /* a region's number plus one */
     for (uint32_t e = 0; e < grid->errors; ++e) {
         error_part = cuts->error[e] ? e : error_part;
         uint32_t before_part = 0;
@@ -562,6 +630,7 @@ static void choose_configs(const planner *p, const code_set *codes, tit_photo_pl
 /* A tree under construction. Parts that end alike are not told apart. */
 typedef struct tree_builder {
     const planner *p;
+    const tit_grid *grid; /* of the channel */
     const tit_channel_cuts *cuts;
     tit_tree *tree;
     uint16_t *leaves; /* below each node, when all is written out */
@@ -613,15 +682,22 @@ static uint32_t add_region(const tree_builder *b, uint32_t box) {
 
 static uint32_t build_slopes(const tree_builder *b, uint32_t error, uint32_t before) {
     const uint32_t apart = b->cuts->slopes[error][before];
-    const tit_grid *grid = b->p->grid;
-    const uint32_t box = b->channel * tit_grid_boxes(grid) + (error * grid->befores + before) * grid->slopes;
+    const tit_grid *grid = b->grid;
+    const int16_t *limits = grid->is_light ? tit_steep_limits : tit_slope_limits;
+    const uint32_t box = b->channel * b->p->limits->boxes + (error * grid->befores + before) * grid->slopes;
     uint32_t node = add_region(b, box);
     for (uint32_t level = 1; level < grid->slopes; ++level) {
         if ((apart >> (level - 1U) & 1U) == 0U) {
             continue;
         }
-        const int32_t limit = tit_slope_limits[grid->slope[level] - 1U];
+        const int32_t limit = limits[grid->slope[level] - 1U];
         const uint32_t steep = add_region(b, box + level);
+        if (grid->is_light) {
+            node = ask(b, TIT_UPPER_SLOPE, -limit - 1, node, steep);
+            node = ask(b, TIT_UPPER_SLOPE, limit, steep, node);
+            node = ask(b, TIT_RIGHT_SLOPE, -limit - 1, node, steep);
+            node = ask(b, TIT_RIGHT_SLOPE, limit, steep, node);
+        }
         node = ask(b, TIT_UP_SLOPE, -limit - 1, node, steep);
         node = ask(b, TIT_UP_SLOPE, limit, steep, node);
         node = ask(b, TIT_LEFT_SLOPE, -limit - 1, node, steep);
@@ -638,13 +714,13 @@ static uint32_t build_before(const tree_builder *b, uint32_t error, const uint32
     const uint32_t half = count / 2U;
     const uint32_t below = build_before(b, error, starts, half);
     const uint32_t above = build_before(b, error, starts + half, count - half);
-    return ask(b, ERROR_BEFORE, tit_before_limits[b->p->grid->before[starts[half]] - 1U], above, below);
+    return ask(b, ERROR_BEFORE, tit_before_limits[b->grid->before[starts[half]] - 1U], above, below);
 }
 
 static uint32_t build_error_part(const tree_builder *b, uint32_t error) {
     uint32_t starts[TIT_BEFORE_LEVELS] = {0};
     uint32_t count = 1;
-    for (uint32_t i = 1; i < b->p->grid->befores; ++i) {
+    for (uint32_t i = 1; i < b->grid->befores; ++i) {
         if (b->cuts->before[error][i]) {
             starts[count++] = i;
         }
@@ -668,7 +744,7 @@ static uint32_t build_errors(const tree_builder *b, const error_part *parts, uin
     const uint32_t above = build_errors(b, parts + half, count - half);
     const error_part cut = parts[half].negative || parts[half].level == 0U ? parts[half - 1U] : parts[half];
     const bool is_light = b->p->limits->is_light[b->channel];
-    const int32_t limit = (is_light ? tit_miss_limits : tit_error_limits)[b->p->grid->error[cut.level] - 1U];
+    const int32_t limit = (is_light ? tit_miss_limits : tit_error_limits)[b->grid->error[cut.level] - 1U];
     return ask(b, is_light ? TIT_LEFT_LESS_GUESS : TIT_WEIGHTED_ERROR, cut.negative ? -limit - 1 : limit, above, below);
 }
 
@@ -676,11 +752,11 @@ static uint32_t build_channel(const tree_builder *b) {
     error_part parts[TIT_ERROR_LEVELS * 2 - 1];
     uint32_t count = 0;
     uint32_t middle = 0;
-    for (uint32_t e = 1; e < b->p->grid->errors; ++e) {
+    for (uint32_t e = 1; e < b->grid->errors; ++e) {
         middle += b->cuts->error[e] ? 1U : 0U;
     }
     parts[middle] = (error_part){.node = build_error_part(b, 0U)};
-    for (uint32_t e = 1; e < b->p->grid->errors; ++e) {
+    for (uint32_t e = 1; e < b->grid->errors; ++e) {
         if (b->cuts->error[e]) {
             count += 1U;
             parts[middle + count] = (error_part){.level = e, .node = build_error_part(b, e)};
@@ -718,7 +794,14 @@ static bool build_tree(const planner *p, const tit_channel_cuts *cuts, tit_tree 
     (void)tit_add_leaf(tree, TIT_PREDICT_ZERO, 0, 0U);
     uint32_t node = NO_NODE;
     for (uint32_t c = 0; c < p->limits->channels; ++c) {
-        const tree_builder b = {.p = p, .cuts = &cuts[c], .tree = tree, .leaves = leaves, .channel = c};
+        const tree_builder b = {
+            .p = p,
+            .grid = tit_grid_of(p->limits, c),
+            .cuts = &cuts[c],
+            .tree = tree,
+            .leaves = leaves,
+            .channel = c,
+        };
         const uint32_t next = guard_channel(&b, build_channel(&b));
         node = (c == 0U) ? next : ask(&b, TIT_CHANNEL, (int32_t)c - 1, next, node);
         if (node == NO_NODE) {
@@ -732,7 +815,7 @@ static bool build_tree(const planner *p, const tit_channel_cuts *cuts, tit_tree 
 /* Cuts the channels into fewer regions until the tree is small enough. */
 static void plan_regions(planner *p, code_set *codes, const tit_channel_cuts *cuts, tit_tree *tree) {
     const tit_plan_limits *limits = p->limits;
-    const uint32_t boxes = tit_grid_boxes(p->grid);
+    const uint32_t boxes = limits->boxes;
     tit_channel_cuts fewer[TIT_PHOTO_CHANNELS];
     tit_plan_limits stricter = *limits;
     for (;;) {
@@ -756,12 +839,11 @@ static void plan_regions(planner *p, code_set *codes, const tit_channel_cuts *cu
 
 bool tit_photo_make_plan(tit_photo_plan *plan, const tit_box_counts *counts, const tit_channel_cuts *cuts,
                          const tit_plan_limits *limits) {
-    const uint32_t boxes = limits->channels * tit_grid_boxes(limits->grid);
+    const uint32_t boxes = limits->channels * limits->boxes;
     planner p = {
         .a = choose_arithmetic(limits->plain),
         .counts = counts,
         .limits = limits,
-        .grid = limits->grid,
         .regions = tit_new(boxes * sizeof *p.regions),
         .order = tit_new(boxes * sizeof *p.order),
     };

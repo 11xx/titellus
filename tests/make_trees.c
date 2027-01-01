@@ -18,6 +18,7 @@ enum {
 typedef struct idea {
     int16_t property; /* or TIT_READ_LEAF */
     int16_t second; /* or TIT_READ_LEAF */
+    bool has_four; /* the slopes to the right and above come behind the second property */
     bool is_one_sided; /* only what is larger than the limit is far */
     int32_t middle;
     int32_t limit;
@@ -130,6 +131,7 @@ static idea pick_question(maker *m, make_tree_style style, const idea_tree *t) {
     case 2:
         q.property = TIT_LEFT_SLOPE;
         q.second = TIT_UP_SLOPE;
+        q.has_four = t->is_light && !make_chance(m, 30U); /* to ask for two of four is more than lanes can do */
         break;
     default:
         q.property = t->is_light ? TIT_LEFT_LESS_GUESS : TIT_WEIGHTED_ERROR;
@@ -204,13 +206,15 @@ static void find_range(const make_tree *t, uint32_t node, int16_t property, int6
     }
 }
 
-/* The questions of an idea in their order: each side of the first property, and then each of the second. */
+/* The questions of an idea in their order: each side of the first property, then each of the second, and so on. */
 static bool find_question(const idea *q, uint32_t step, int16_t *property, int32_t *limit) {
     const uint32_t sides = q->is_one_sided ? 1U : 2U;
-    if (step >= ((q->second != TIT_READ_LEAF) ? 2U * sides : sides)) {
+    const int16_t properties[4] = {q->property, q->second, TIT_RIGHT_SLOPE, TIT_UPPER_SLOPE};
+    const uint32_t count = q->has_four ? 4U : (q->second != TIT_READ_LEAF) ? 2U : 1U;
+    if (step >= count * sides) {
         return false;
     }
-    *property = (step < sides) ? q->property : q->second;
+    *property = properties[step / sides];
     *limit = (step % sides == 0U) ? q->middle + q->limit : q->middle - q->limit - 1;
     return true;
 }

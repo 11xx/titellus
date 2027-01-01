@@ -13,13 +13,13 @@ enum {
     TIT_LANE_CHANNELS = 4,
     TIT_MOST_LANES = 2 * TIT_LANES, /* some plans read more groups at once */
     TIT_LANE_COLUMNS = 16, /* that are stored at once, also behind the last one of a row */
-    TIT_LANE_LEVELS = 16, /* of errors; there may be half as many of slopes and of the channel before */
+    TIT_LANE_LEVELS = 16, /* of errors, or of slopes where nothing is weighed; there are at most 8 of all others */
     TIT_LANE_CELLS = TIT_LANE_LEVELS * 8 * 8,
 };
 
 typedef struct tit_lane_channel {
     int16_t error_limits[TIT_LANE_LEVELS - 1]; /* a level counts those exceeded; the rest of a list cannot be */
-    int16_t slope_limits[7];
+    int16_t slope_limits[TIT_LANE_LEVELS - 1];
     int16_t before_limits[8];
     uint32_t error_count;
     uint32_t slope_count;

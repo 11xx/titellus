@@ -335,8 +335,11 @@ TIT_AVX2 void tit_lanes_describe(tit_strip *strip, uint32_t channel, uint32_t ro
         const __m256i w = load(at + x - 1U);
         const __m256i n = has_up ? load(up + x) : w;
         const __m256i nw = has_up ? load(up + x - 1U) : w;
+        const __m256i ne = has_up ? load(up + x + 1U) : w;
+        const __m256i nn = has_up ? load(up + x - stride) : w;
         if (strip->is_sparse) {
-            const __m256i levels_of = _mm256_or_si256(_mm256_or_si256(value, w), _mm256_or_si256(n, nw));
+            __m256i levels_of = _mm256_or_si256(_mm256_or_si256(value, w), _mm256_or_si256(n, nw));
+            levels_of = is_light ? _mm256_or_si256(levels_of, _mm256_or_si256(ne, nn)) : levels_of;
             const __m256i misses =
                 _mm256_or_si256(_mm256_or_si256(load(errors + x), load(errors + x - 1U)),
                                 is_light ? _mm256_setzero_si256()
@@ -353,18 +356,26 @@ TIT_AVX2 void tit_lanes_describe(tit_strip *strip, uint32_t channel, uint32_t ro
         }
         const __m256i across = _mm256_sub_epi16(w, nw);
         const __m256i down = _mm256_sub_epi16(nw, n);
-        const __m256i slope = levels(larger_size(across, down), tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
+        __m256i slope = larger_size(across, down);
+        if (is_light) {
+            slope = _mm256_max_epi16(slope, larger_size(_mm256_sub_epi16(n, ne), _mm256_sub_epi16(n, nn)));
+            slope = levels(slope, tit_steep_limits, TIT_STEEP_LEVELS - 1U);
+        } else {
+            slope = levels(slope, tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
+        }
         const __m256i last = load(errors + x - 1U);
         const __m256i error = is_light ? _mm256_abs_epi16(last)
                                        : _mm256_max_epi16(larger_size(last, load(errors_up + x - 1U)),
                                                           larger_size(load(errors_up + x), load(errors_up + x + 1U)));
-        __m256i cell = levels(error, is_light ? tit_miss_limits : tit_error_limits, TIT_ERROR_LEVELS - 1U);
+        __m256i cell = is_light ? levels(error, tit_miss_limits, TIT_MISS_LEVELS - 1U)
+                                : levels(error, tit_error_limits, TIT_ERROR_LEVELS - 1U);
         cell = _mm256_mullo_epi16(cell, _mm256_set1_epi16(TIT_BEFORE_LEVELS));
         if (has_before) {
             const __m256i before = _mm256_srli_epi16(_mm256_add_epi16(load(gradients + x), _mm256_set1_epi16(1)), 1);
             cell = _mm256_add_epi16(cell, levels(before, tit_before_limits, TIT_BEFORE_LEVELS - 1U));
         }
-        cell = _mm256_add_epi16(_mm256_mullo_epi16(cell, _mm256_set1_epi16(TIT_SLOPE_LEVELS)), slope);
+        const __m256i slopes = _mm256_set1_epi16((int16_t)tit_slope_levels(is_light));
+        cell = _mm256_add_epi16(_mm256_mullo_epi16(cell, slopes), slope);
         _mm256_storeu_si256((__m256i *)(void *)(cells + x), cell);
 
         const __m256i low = _mm256_min_epi16(w, n);
