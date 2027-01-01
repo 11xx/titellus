@@ -16,9 +16,10 @@ enum {
 };
 
 const int16_t tit_error_limits[TIT_ERROR_LEVELS - 1] = {0, 2, 4, 7, 11, 16, 23, 33, 47, 70, 110, 180, 300};
-const int16_t tit_miss_limits[TIT_ERROR_LEVELS - 1] = {0, 1, 2, 3, 5, 8, 11, 15, 31, 47, 63, 95, 143};
 const int16_t tit_before_limits[TIT_BEFORE_LEVELS - 1] = {0, 1, 3, 7, 15};
 const int16_t tit_slope_limits[TIT_SLOPE_LEVELS - 1] = {0, 2, 6, 15, 31};
+const int16_t tit_miss_limits[TIT_MISS_LEVELS - 1] = {0, 5, 31};
+const int16_t tit_steep_limits[TIT_STEEP_LEVELS - 1] = {0, 1, 2, 3, 5, 8, 11, 15, 31, 47};
 
 /* A number below most, without order. */
 static uint32_t scatter(uint32_t i, uint32_t most) {
@@ -199,6 +200,9 @@ bool tit_strip_next(tit_strip *s, const tit_photo_group *g, bool plain) {
             sample_row(s, 3U, row),
         };
         tit_photo_load_row(g, s->first + row, rows, plain);
+        for (uint32_t c = 0; c < g->channels; ++c) {
+            rows[c][g->width] = rows[c][g->width - 1U]; /* stands in for the sample up and to the right */
+        }
     }
     return true;
 }
@@ -407,11 +411,27 @@ static uint32_t error_level(const tit_strip *s, uint32_t channel, uint32_t row, 
     const int16_t *errors_up = errors - s->stride;
     if (s->is_light[channel]) {
         const int32_t first = (s->first + row > 0U) ? sample_row(s, channel, row)[-(ptrdiff_t)s->stride] : 0;
-        return level_of(abs((x > 0U) ? errors[x - 1U] : first), tit_miss_limits, TIT_ERROR_LEVELS - 1U);
+        return level_of(abs((x > 0U) ? errors[x - 1U] : first), tit_miss_limits, TIT_MISS_LEVELS - 1U);
     }
     int32_t error = larger(errors_up[x], (x > 0U) ? larger(errors[x - 1U], errors_up[x - 1U]) : 0);
     error = larger(error, (x + 1U < width) ? errors_up[x + 1U] : 0);
     return level_of(error, tit_error_limits, TIT_ERROR_LEVELS - 1U);
+}
+
+/* The level of the largest slope among the samples around. */
+static uint32_t slope_level(const tit_strip *s, uint32_t channel, uint32_t row, uint32_t x) {
+    const bool is_light = s->is_light[channel];
+    const int16_t *at = sample_row(s, channel, row) + x;
+    const int16_t *up = at - s->stride;
+    if (s->first + row == 0U) {
+        return 0U;
+    }
+    int32_t slope = (x > 0U) ? larger(at[-1] - up[-1], up[-1] - up[0]) : 0;
+    if (!is_light) {
+        return level_of(slope, tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
+    }
+    slope = larger(slope, larger(up[0] - up[1], up[0] - up[-(ptrdiff_t)s->stride]));
+    return level_of(slope, tit_steep_limits, TIT_STEEP_LEVELS - 1U);
 }
 
 /* The cell and both numbers of one sample. */
@@ -427,11 +447,7 @@ static void describe(tit_strip *s, uint32_t channel, uint32_t row, uint32_t x, u
         const int32_t size = abs(gradient_error(before, before - s->stride, x, has_up));
         cell += level_of(size, tit_before_limits, TIT_BEFORE_LEVELS - 1U);
     }
-    cell *= TIT_SLOPE_LEVELS;
-    if (x > 0U && has_up) {
-        const int32_t slope = larger(at[x - 1U] - up[x - 1U], up[x - 1U] - up[x]);
-        cell += level_of(slope, tit_slope_limits, TIT_SLOPE_LEVELS - 1U);
-    }
+    cell = cell * tit_slope_levels(s->is_light[channel]) + slope_level(s, channel, row, x);
     s->cells[place] = (uint16_t)cell;
     const uint32_t gradient_number = tit_pack_signed(gradient_error(at, up, x, has_up));
     s->gradients[place] = (uint16_t)gradient_number;

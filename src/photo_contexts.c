@@ -61,7 +61,7 @@ typedef struct photo_job {
     _Atomic uint32_t parts_left[TIT_PHOTO_CHANNELS]; /* that are still to be added up */
     tit_channel_cuts cuts[TIT_PHOTO_CHANNELS];
     uint8_t token_of[TIT_PHOTO_NUMBERS]; /* with the finest config */
-    uint16_t box_of[TIT_CHANNEL_CELLS]; /* where the counts of a cell stand among those of its channel */
+    uint16_t box_of[2][TIT_CHANNEL_CELLS]; /* where the counts of a cell stand in its channel, which may be light */
     tit_photo_plan plan;
     uint32_t packing[TIT_PHOTO_CELLS]; /* where a cell's guess stands, and above that its code in a packed number */
     tit_stream_codes *codes;
@@ -94,14 +94,28 @@ static uint32_t most_of(uint32_t number) {
     return (number < TIT_PHOTO_NUMBERS) ? number : TIT_PHOTO_NUMBERS - 1U;
 }
 
-static void count_sample(const photo_job *job, tit_box_counts *counts, uint32_t cell, uint32_t weighted,
+/* The counts of a channel, and how its cells lie among them. */
+typedef struct channel_counts {
+    tit_box_counts *of;
+    const uint16_t *box_of;
+} channel_counts;
+
+static const uint16_t *boxes_of(const photo_job *job, uint32_t channel) {
+    return job->box_of[job->limits.is_light[channel] ? 1 : 0];
+}
+
+static channel_counts counts_of(const photo_job *job, const photo_worker *w, uint32_t channel) {
+    return (channel_counts){w->counts + (size_t)channel * job->limits.boxes, boxes_of(job, channel)};
+}
+
+static void count_sample(const photo_job *job, channel_counts counts, uint32_t cell, uint32_t weighted,
                          uint32_t gradient) {
-    tit_token_counts *box = counts[job->box_of[cell]].of;
+    tit_token_counts *box = counts.of[counts.box_of[cell]].of;
     box[TIT_GUESS_WEIGHTED][job->token_of[weighted]] += 1U;
     box[TIT_GUESS_GRADIENT][job->token_of[gradient]] += 1U;
 }
 
-static void count_row(const photo_job *job, const tit_strip *s, uint32_t row, uint32_t width, tit_box_counts *counts) {
+static void count_row(const photo_job *job, const tit_strip *s, uint32_t row, uint32_t width, channel_counts counts) {
     const size_t start = row * s->stride;
     for (size_t i = start; i < start + width; ++i) {
         const uint32_t weighted = most_of(tit_number(s->numbers[i], TIT_GUESS_WEIGHTED));
@@ -151,7 +165,7 @@ static inline __attribute__((always_inline)) bool is_nothing(const seen_sample *
     return (pairs[0] | pairs[1] | pairs[2] | pairs[3]) == 0U;
 }
 
-static void count_seen(const photo_job *job, const seen_sample *seen, size_t count, tit_box_counts *counts) {
+static void count_seen(const photo_job *job, const seen_sample *seen, size_t count, channel_counts counts) {
     enum { MASK = TIT_PHOTO_NUMBERS - 1 };
     uint32_t nothing = 0;
     for (size_t i = 0; i < count;) {
@@ -166,18 +180,19 @@ static void count_seen(const photo_job *job, const seen_sample *seen, size_t cou
             count_sample(job, counts, v >> SEEN_CELL, v & MASK, v >> TIT_PHOTO_NUMBER_BITS & MASK);
         }
     }
-    counts[0].of[TIT_GUESS_WEIGHTED][0] += nothing;
-    counts[0].of[TIT_GUESS_GRADIENT][0] += nothing;
+    counts.of[0].of[TIT_GUESS_WEIGHTED][0] += nothing;
+    counts.of[0].of[TIT_GUESS_GRADIENT][0] += nothing;
 }
 
 /* Next to extreme pixels the weighted guess can miss by more than any sample is worth. Such places are written down. */
 static void note_too_large(photo_job *job, uint32_t worker, uint32_t channel, uint32_t row, uint32_t width) {
     const photo_worker *w = &job->workers[worker];
     const size_t start = row * w->strip.stride;
-    bool *too_large = w->too_large + (size_t)channel * tit_grid_boxes(job->limits.grid);
+    bool *too_large = w->too_large + (size_t)channel * job->limits.boxes;
+    const uint16_t *box_of = boxes_of(job, channel);
     for (size_t i = start; i < start + width; ++i) {
         if (tit_number(w->strip.numbers[i], TIT_GUESS_WEIGHTED) >= TIT_PHOTO_NUMBERS) {
-            too_large[job->box_of[w->strip.cells[i]]] = true;
+            too_large[box_of[w->strip.cells[i]]] = true;
         }
     }
     atomic_store_explicit(&job->too_large, true, memory_order_relaxed);
@@ -219,7 +234,7 @@ static void probe_group(photo_job *job, photo_worker *w, const tit_photo_group *
             for (uint32_t c = 0; c < g->channels; ++c) {
                 tit_strip_predict(s, &rows, c, plain);
                 for (uint32_t row = 0; row < s->rows && (s->first != 0U || rows.y == g->y); ++row) {
-                    count_row(job, s, row, g->width, w->counts + c * tit_grid_boxes(job->limits.grid));
+                    count_row(job, s, row, g->width, counts_of(job, w, c));
                 }
             }
         }
@@ -246,7 +261,7 @@ static void keep_group(photo_job *job, uint32_t worker, const tit_photo_group *g
         }
     }
     for (uint32_t c = 0; c < g->channels; ++c) {
-        count_seen(job, seen + c * area, area, w->counts + c * tit_grid_boxes(job->limits.grid));
+        count_seen(job, seen + c * area, area, counts_of(job, w, c));
     }
 }
 
@@ -275,7 +290,7 @@ static void look_at_group(void *context, uint32_t worker, uint32_t index) {
 static void cut_channel(void *context, uint32_t worker, uint32_t channel) {
     (void)worker;
     photo_job *job = context;
-    const size_t boxes = tit_grid_boxes(job->limits.grid);
+    const size_t boxes = job->limits.boxes;
     tit_box_counts *counts = job->workers[0].counts + channel * boxes;
     for (uint32_t i = 0; i < job->threads; ++i) {
         const bool *too_large = job->workers[i].too_large;
@@ -293,7 +308,7 @@ static void add_part(void *context, uint32_t worker, uint32_t index) {
     photo_job *job = context;
     const uint32_t channel = index / PARTS;
     const uint32_t part = index % PARTS;
-    const uint32_t boxes = tit_grid_boxes(job->limits.grid);
+    const uint32_t boxes = job->limits.boxes;
     const size_t first = (size_t)channel * boxes + boxes * part / PARTS;
     const size_t last = (size_t)channel * boxes + boxes * (part + 1U) / PARTS;
     for (uint32_t i = 1; i < job->threads; ++i) {
@@ -509,7 +524,7 @@ static bool open_job(photo_job *job, tit_pool *pool) {
     const uint32_t highest = (pixels->height < job->group_dim) ? pixels->height : job->group_dim;
     const size_t numbers = (size_t)widest * highest * job->limits.channels;
     job->group_numbers = numbers;
-    job->boxes = (size_t)job->limits.channels * tit_grid_boxes(job->limits.grid);
+    job->boxes = (size_t)job->limits.channels * job->limits.boxes;
     job->threads = tit_pool_threads(pool);
     job->batch = choose_batch(job->count, job->threads);
     job->workers = tit_new_zeroed(job->threads, sizeof *job->workers);
@@ -529,7 +544,8 @@ static bool open_job(photo_job *job, tit_pool *pool) {
         memset(job->token_of + n, (int)t.token, (size_t)1U << t.extra_bits);
         n += 1U << t.extra_bits;
     }
-    tit_grid_list_boxes(job->limits.grid, job->box_of);
+    tit_grid_list_boxes(job->limits.grids[0], job->box_of[0]);
+    tit_grid_list_boxes(job->limits.grids[1], job->box_of[1]);
     return ok;
 }
 
@@ -559,17 +575,18 @@ static bool make_plan(photo_job *job) {
     if (!tit_photo_make_plan(&job->plan, job->workers[0].counts, job->cuts, &job->limits)) {
         return false;
     }
-    const uint32_t boxes = tit_grid_boxes(job->limits.grid);
+    const uint32_t boxes = job->limits.boxes;
     const uint32_t step =
         (job->seen != NULL) ? TIT_PHOTO_NUMBER_BITS : 16U; /* from one guess's number to the other's */
     for (uint32_t c = 0; c < job->limits.channels; ++c) {
+        const uint16_t *box_of = boxes_of(job, c);
         uint32_t packing[TIT_CHANNEL_CELLS];
         for (uint32_t box = 0; box < boxes; ++box) {
             const tit_cell_plan plan = job->plan.boxes[c * boxes + box];
             packing[box] = plan.guess * step | (uint32_t)plan.code << (16U + TIT_PHOTO_NUMBER_BITS);
         }
         for (uint32_t cell = 0; cell < TIT_CHANNEL_CELLS; ++cell) {
-            job->packing[c * TIT_CHANNEL_CELLS + cell] = packing[job->box_of[cell]];
+            job->packing[c * TIT_CHANNEL_CELLS + cell] = packing[box_of[cell]];
         }
     }
     tit_photo *photo = job->photo;
@@ -676,7 +693,7 @@ bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixe
     job->photo = &made;
     job->probe_rows = probe_rows;
     job->limits = (tit_plan_limits){
-        .grid = tit_photo_choose_grid(area),
+        .grids = {tit_photo_choose_grid(area, false), tit_photo_choose_grid(area, true)},
         .channels = channels,
         .most_codes = (codes < most_codes) ? (uint32_t)codes : most_codes,
         .share = (!is_light && area <= ((pixels->cells != NULL) ? KEPT_SHEET_PIXELS : KEPT_PIXELS))
@@ -688,6 +705,7 @@ bool tit_photo_code_by_contexts(tit_photo *photo, tit_pool *pool, const tit_pixe
     for (uint32_t c = 0; c < channels; ++c) {
         job->limits.is_light[c] = is_light;
     }
+    job->limits.boxes = tit_grid_boxes(job->limits.grids[is_light ? 1 : 0]);
     job->is_light = is_light;
     const bool ok = open_job(job, pool) && run_job(job, pool);
     close_job(job);
