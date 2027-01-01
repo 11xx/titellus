@@ -1,5 +1,8 @@
 #include "colour_transform.h"
 
+#include <string.h>
+
+#include "memory.h"
 #include "symbols.h"
 
 enum {
@@ -12,7 +15,10 @@ static const uint8_t tried_types[] = {0, 2, 3, 5, 6, 8, 10, 17, 27};
 
 /* The way in which numbers are priced, of which 65,535 is the largest. */
 static const tit_uint_config price_config = {.split = 4, .msb = 1, .lsb = 0};
-enum { PRICED_TOKENS = 48 };
+enum {
+    PRICED_TOKENS = 48,
+    PRICED_PIXELS = 1 << 11, /* of a picture, about, to choose its transform */
+};
 
 static uint32_t extra_bits(uint32_t token) {
     const uint32_t whole = 1U << price_config.split;
@@ -66,37 +72,50 @@ static int32_t clamped_gradient(int32_t left, int32_t up, int32_t up_left) {
     return (up_left >= high) ? low : (up_left <= low) ? high : left + up - up_left;
 }
 
-/* What the gradient leaves of all rows of three planes but the first, about. */
-static float price(int16_t *const planes[3], uint32_t width, uint32_t height) {
-    float bits = 0.0F;
-    for (uint32_t k = 0; k < 3U; ++k) {
-        uint32_t counts[PRICED_TOKENS] = {0};
-        for (uint32_t y = 1; y < height; ++y) {
-            const int16_t *row = planes[k] + (size_t)y * width;
-            const int16_t *up = row - width;
-            for (uint32_t x = 1; x < width; ++x) {
-                const int32_t off = row[x] - clamped_gradient(row[x - 1U], up[x], up[x - 1U]);
-                counts[tit_tokenize(price_config, tit_pack_signed(off)).token] += 1U;
-            }
+float tit_price_plane(const int16_t *samples, uint32_t width, uint32_t height, uint32_t step) {
+    uint32_t counts[PRICED_TOKENS] = {0};
+    for (uint32_t y = 1; y < height; y += step) {
+        const int16_t *row = samples + (size_t)y * width;
+        const int16_t *up = row - width;
+        for (uint32_t x = 1; x < width; ++x) {
+            const int32_t off = row[x] - clamped_gradient(row[x - 1U], up[x], up[x - 1U]);
+            counts[tit_tokenize(price_config, tit_pack_signed(off)).token] += 1U;
         }
-        for (uint32_t t = 1U << price_config.split; t < PRICED_TOKENS; ++t) {
-            bits += (float)(counts[t] * extra_bits(t));
-        }
-        bits += tit_counts_cost(counts, PRICED_TOKENS);
+    }
+    float bits = tit_counts_cost(counts, PRICED_TOKENS);
+    for (uint32_t t = 1U << price_config.split; t < PRICED_TOKENS; ++t) {
+        bits += (float)(counts[t] * extra_bits(t));
     }
     return bits;
 }
 
-uint32_t tit_choose_transform(const uint32_t *pixels, uint32_t width, uint32_t height, int16_t *const planes[3]) {
-    uint32_t best = 0;
-    float least = 0.0F;
+bool tit_choose_transform(const uint32_t *pixels, uint32_t width, uint32_t height, int16_t *const planes[3],
+                          uint32_t *type, float *bits) {
+    const uint32_t step = width * height / PRICED_PIXELS;
+    const bool is_part = step >= 3U && height >= 2U * step;
+    const uint32_t rows = is_part ? height / step * 2U : height; /* in pairs, if a part is enough */
+    const uint32_t *from = pixels;
+    uint32_t *some = is_part ? tit_new((size_t)rows * width * sizeof *some) : NULL;
+    if (is_part && some == NULL) {
+        return false;
+    }
+    for (uint32_t y = 0; is_part && y < rows; y += 2U) {
+        memcpy(some + (size_t)y * width, pixels + (size_t)(y / 2U * step + step / 2U) * width,
+               2U * width * sizeof *some);
+        from = some;
+    }
     for (uint32_t i = 0; i < sizeof tried_types; ++i) {
-        tit_transform_colours(pixels, width * height, tried_types[i], false, planes);
-        const float bits = price(planes, width, height);
-        if (i == 0U || bits < least) {
-            least = bits;
-            best = tried_types[i];
+        float sum = 0.0F;
+        tit_transform_colours(from, width * rows, tried_types[i], false, planes);
+        for (uint32_t k = 0; k < 3U; ++k) {
+            sum += tit_price_plane(planes[k], width, rows, is_part ? 2U : 1U);
+        }
+        if (i == 0U || sum < *bits) {
+            *bits = sum;
+            *type = tried_types[i];
         }
     }
-    return best;
+    *bits *= is_part ? (float)step : 1.0F;
+    tit_drop(some);
+    return true;
 }
