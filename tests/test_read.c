@@ -216,7 +216,31 @@ static void check_large_file(void) {
     free(pixels);
 }
 
+/* Rows are held wider than one pixel is, which the usual limit has to allow for. */
+static void check_narrow(void) {
+    enum { LENGTH = 1000000 };
+    uint8_t *pixels = malloc(2U * LENGTH);
+    uint8_t *back = malloc(2U * LENGTH);
+    CHECK(pixels != NULL && back != NULL);
+    uint32_t random = 1;
+    for (size_t i = 0; i < 2U * LENGTH; ++i) {
+        random = random * 1664525U + 1013904223U;
+        pixels[i] = (uint8_t)(random >> 24U);
+    }
+    const titellus_picture picture = {
+        .pixels = pixels, .stride = 2U, .width = 1U, .height = LENGTH, .layout = TITELLUS_GREY_ALPHA};
+    uint8_t *file;
+    size_t size;
+    CHECK(titellus_write(&picture, NULL, &file, &size) == TITELLUS_OK);
+    CHECK(titellus_read(file, size, NULL, TITELLUS_GREY_ALPHA, back, 2U) == TITELLUS_OK);
+    CHECK(memcmp(pixels, back, 2U * LENGTH) == 0);
+    titellus_free(file);
+    free(back);
+    free(pixels);
+}
+
 int main(void) {
+    check_narrow();
     check_large_file();
     for (size_t i = 0; i < sizeof files / sizeof *files; ++i) {
         check_file(&files[i]);

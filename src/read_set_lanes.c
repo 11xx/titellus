@@ -562,7 +562,9 @@ static titellus_status read_channels(tit_guard *guard, const tit_set_plan *plan,
                 widest = (widths[i] > widest) ? widths[i] : widest;
             }
             find_reader (&v)(r, v, widths);
-            /* What stands to the upper right of the last column is what stands above it, and zero in lanes that ended. */
+            /*
+             * What stands to the upper right of the last column is what stands above it, and zero in lanes that ended.
+             */
             memset(here + (size_t)widest * LANES, 0, LANES * sizeof *here);
             for (uint32_t i = 0; i < LANES; ++i) {
                 if (widths[i] > 0U) {

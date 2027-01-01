@@ -6,7 +6,9 @@
 #include "grid.h"
 #include "words.h"
 
-/* What is found on a picture: its ground, the regions and words that stand on it, and the grid that these may keep to. */
+/*
+ * What is found on a picture: its ground, the regions and words that stand on it, and the grid that these may keep to.
+ */
 enum {
     TIT_PAGE_BAND = 128, /* rows */
 };

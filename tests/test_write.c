@@ -181,8 +181,8 @@ static void check_table(void) {
 }
 
 /*
- * Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own. And
- * a table of heat in small tiles, which takes several times as much as a page.
+ * Patterns that repeat, of which a small part tells all: dotted paper, tiles of a noisy ramp, and rows of their own.
+ * And a table of heat in small tiles, which takes several times as much as a page.
  */
 static void check_patterns(void) {
     enum { SIDE = 512, APART = 16, ACROSS = 32, DOWN = 32, ODD = 17, DOTS = 0, RAMP, ROWS, TILES, KINDS };

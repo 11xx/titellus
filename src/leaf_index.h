@@ -11,7 +11,9 @@
 /* Adds the pieces that came since the last time. False when memory runs out. */
 bool tit_index_pieces(tit_leaf *leaf);
 
-/* Puts a piece on the list for this slice unless it is there. The list has room for all pieces that are in the index. */
+/*
+ * Puts a piece on the list for this slice unless it is there. The list has room for all pieces that are in the index.
+ */
 void tit_list_piece(tit_leaf *leaf, uint32_t piece, uint32_t *pieces, uint32_t *count);
 
 /* Does so with some pieces that share columns with a glyph. */

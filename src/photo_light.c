@@ -367,7 +367,9 @@ static void write_batches(void *context, uint32_t worker, uint32_t index) {
     }
 }
 
-/* Puts groups of one size side by side: whole ones, then those at the right edge, at the lower one and in the corner. */
+/*
+ * Puts groups of one size side by side: whole ones, then those at the right edge, at the lower one and in the corner.
+ */
 static void make_batches(light_writer *w, uint32_t groups) {
     enum { SIZES = 4 };
     const tit_light_photo *p = w->photo;

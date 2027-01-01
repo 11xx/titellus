@@ -5,7 +5,9 @@
 
 #include "check.h"
 
-/* The leaves and numbers that a walk finds have to be those that the format's rules give when each question is asked. */
+/*
+ * The leaves and numbers that a walk finds have to be those that the format's rules give when each question is asked.
+ */
 enum { ROUNDS = 400, WIDEST = 90, HIGHEST = 12, PLANES = 2, BY_LEAF = 3 };
 
 static uint32_t next_random(uint32_t *state) {

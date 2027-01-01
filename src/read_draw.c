@@ -482,8 +482,8 @@ static void add_early(early_job *job, int32_t frame) {
 }
 
 /*
- * Opens a frame, or for the second half of the numbers makes room for its samples. A frame that fails is left closed: if
- * it is needed, opening it again gives the reason.
+ * Opens a frame, or for the second half of the numbers makes room for its samples. A frame that fails is left closed:
+ * if it is needed, opening it again gives the reason.
  */
 static void open_early(void *context, uint32_t worker, uint32_t index) {
     early_job *job = context;

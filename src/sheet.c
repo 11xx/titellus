@@ -819,9 +819,12 @@ static void add_step(step_list *list, step next) {
     list->of[list->count++] = next;
 }
 
-/* Adds a step that waits for several others, if none of them is missing any more. */
-static void add_last(step_list *list, _Atomic uint32_t *missing, step next) {
-    if (atomic_fetch_sub(missing, 1U) == 1U) {
+/*
+ * Adds a step that waits for several others, if the one that has just been taken was the last. One that failed is
+ * missing for good, as what waits for it would use what it has not made.
+ */
+static void add_last(step_list *list, bool ok, _Atomic uint32_t *missing, step next) {
+    if (ok && atomic_fetch_sub(missing, 1U) == 1U) {
         add_step(list, next);
     }
 }
@@ -841,21 +844,21 @@ static bool take_step(sheet_work *w, step now, step_list *next) {
         break;
     case STEP_WORDS:
         ok = w->matcher == NULL || tit_place_words(w->matcher, w->pool);
-        add_last(next, &w->to_join, STEP_JOIN);
+        add_last(next, ok, &w->to_join, STEP_JOIN);
         break;
     case STEP_CLASSES:
         ok = w->palette.values != NULL || class_letters(w);
         add_step(next, STEP_PALETTE);
-        add_last(next, &w->to_join, STEP_JOIN);
+        add_last(next, ok, &w->to_join, STEP_JOIN);
         break;
     case STEP_PALETTE:
         ok = w->palette.values != NULL || lay_out_palette(w);
-        add_last(next, &w->to_letters, STEP_LETTERS);
+        add_last(next, ok, &w->to_letters, STEP_LETTERS);
         break;
     case STEP_JOIN:
         ok = tit_join_letters(&w->joined, w->matches) && arrange_letters(&w->sheets[TIT_LETTERS]);
-        add_last(next, &w->to_letters, STEP_LETTERS);
-        add_last(next, &w->to_finish, STEP_FINISH);
+        add_last(next, ok, &w->to_letters, STEP_LETTERS);
+        add_last(next, ok, &w->to_finish, STEP_FINISH);
         break;
     case STEP_ARRANGE:
         ok = arrange(&w->sheets[TIT_PHOTOS]);
@@ -863,7 +866,7 @@ static bool take_step(sheet_work *w, step now, step_list *next) {
         if (!w->may_recut) {
             add_step(next, STEP_PHOTOS);
         }
-        add_last(next, &w->to_finish, STEP_FINISH);
+        add_last(next, ok, &w->to_finish, STEP_FINISH);
         break;
     case STEP_FINISH:
         if (w->may_recut) {

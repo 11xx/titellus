@@ -3,8 +3,6 @@
 #include "logarithm.h"
 #include "memory.h"
 
-#include "logarithm.h"
-
 enum {
     LOG_RUN = 13, /* in place of a logarithm: repeats the frequency before it */
     MIN_RUN = 4,
