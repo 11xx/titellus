@@ -96,7 +96,7 @@ static void check_sheet(uint32_t bytes, bool has_avx2) {
 int main(void) {
     for (uint32_t bytes = 3; bytes <= MOST_BYTES; ++bytes) {
         check_sheet(bytes, false);
-        check_sheet(bytes, tit_cpu_has_avx2());
+        check_sheet(bytes, tit_cpu_has_vectors());
     }
     return 0;
 }

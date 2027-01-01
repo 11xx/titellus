@@ -4,8 +4,8 @@
 #include "read_sheet.h"
 #include "read_slopes.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -74,7 +74,7 @@ titellus_status tit_direct_open(const tit_frame_context *context, tit_read_frame
     };
     const tit_plane_kinds *k = &context->kinds;
     order_planes(k, output, d.planes);
-    d.has_avx2 = tit_cpu_has_avx2();
+    d.has_avx2 = tit_cpu_has_vectors();
     if (d.frame->slopes != NULL && d.frame->patches.count == 0U && !is_added) {
         d.usable = true;
     } else if (is_plain(output) && d.frame->lanes != NULL && d.frame->patches.count == 0U && !is_added) {
@@ -116,7 +116,7 @@ static bool put_colours(const tit_direct *d, const int32_t *numbers, uint32_t wi
                                     : put_colours_of(d, numbers, width, 3U, to);
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* The first three bytes of each of four pixels, and back. */
 TIT_AVX2 static inline __m128i close_up(__m128i pixels) {
     return _mm_shuffle_epi8(pixels, _mm_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1));
@@ -152,7 +152,7 @@ TIT_AVX2 static bool put_colours_avx2(const tit_direct *d, const int32_t *number
 #endif
 
 bool tit_direct_put_colours(const tit_direct *direct, const int32_t *numbers, uint32_t width, uint8_t *to) {
-#if TIT_X86
+#if TIT_VECTORS
     if (direct->has_avx2) {
         return put_colours_avx2(direct, numbers, width, to);
     }
@@ -195,7 +195,7 @@ static bool put_mix(const mix *m) {
     return outside == 0U;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* Adds to bytes, or replaces them, where wanted has bits. What is outside of 8 bits leaves bits in outside. */
 TIT_AVX2 static inline __m256i mix_bytes(__m256i old, __m256i low, __m256i high, __m256i wanted, bool adds,
                                          __m256i *outside) {
@@ -313,7 +313,7 @@ bool tit_direct_put_patch(const tit_direct *d, const tit_patch *patch, tit_area 
         .alpha_mode = (alpha == TIT_NO_ALPHA) ? (uint8_t)TIT_BLEND_KEEP
                                               : blends[(uint32_t)alpha - d->context->kinds.colours + 1U].mode,
     };
-#if TIT_X86
+#if TIT_VECTORS
     const bool is_whole = bytes == 3U || m.alpha_mode == m.mode;
     if (d->has_avx2 && m.mode != TIT_BLEND_KEEP && (is_whole || m.alpha_mode == TIT_BLEND_KEEP)) {
         const uint32_t wanted = is_whole ? UINT32_MAX : UINT32_MAX >> 8U;
@@ -334,7 +334,7 @@ static bool add_bytes(const uint8_t *from, size_t count, uint8_t *to) {
     return outside <= UINT8_MAX;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static bool add_bytes_avx2(const uint8_t *from, size_t count, uint8_t *to) {
     __m256i cut = _mm256_setzero_si256();
     size_t i = 0;
@@ -350,7 +350,7 @@ TIT_AVX2 static bool add_bytes_avx2(const uint8_t *from, size_t count, uint8_t *
 #endif
 
 bool tit_direct_add_row(const tit_direct *d, const uint8_t *from, size_t count, uint8_t *to) {
-#if TIT_X86
+#if TIT_VECTORS
     if (d->has_avx2) {
         return add_bytes_avx2(from, count, to);
     }

@@ -89,9 +89,9 @@ static bool add_row_plain(tit_colours *c, const uint32_t *values, uint32_t count
     return ok;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 /* Looks for eight values at once in the slots where they are mostly found. The others are then added in their order. */
 TIT_AVX2 static bool add_eight(tit_colours *c, const uint32_t *values, uint32_t uses, uint16_t *numbers) {
@@ -141,8 +141,8 @@ TIT_AVX2 static bool add_row_avx2(tit_colours *c, const uint32_t *values, uint32
 #endif
 
 bool tit_colours_add_row(tit_colours *c, const uint32_t *values, uint32_t count, uint32_t uses, uint16_t *numbers) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         return add_row_avx2(c, values, count, uses, numbers);
     }
 #endif
@@ -200,7 +200,7 @@ static uint32_t find_near_plain(const chain *c, uint32_t from, uint32_t count) {
     return least;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
 /* The squares of both differences of eight colours from the last one, added. */
 TIT_AVX2 static inline __m256i distances(const two_channels *colours, two_channels last) {
@@ -233,8 +233,8 @@ TIT_AVX2 static uint32_t find_near_avx2(const chain *c, uint32_t count) {
 
 /* The place of the colour that is nearest to the last one. */
 static uint32_t find_near(const chain *c, uint32_t count) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         return find_near_avx2(c, count) % CHAINED;
     }
 #endif

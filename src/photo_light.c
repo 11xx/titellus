@@ -6,9 +6,9 @@
 #include "memory.h"
 #include "relay.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 enum {
     STRIP = 16, /* rows done at once; their numbers for all lanes fit the second cache */
@@ -152,7 +152,7 @@ TIT_AVX2 static inline __attribute__((always_inline)) __m256i last_miss(const in
 TIT_AVX2 static inline __m256i pack(const int *places, __m256i cells, __m256i value, const around *a) {
     const __m256i even = _mm256_i32gather_epi32(places, _mm256_and_si256(cells, _mm256_set1_epi32(UINT16_MAX)), 4);
     const __m256i odd = _mm256_i32gather_epi32(places, _mm256_srli_epi32(cells, 16), 4);
-    const __m256i codes = _mm256_blend_epi16(even, _mm256_slli_epi32(odd, 16), 0xAA);
+    const __m256i codes = tit_join_words(even, odd);
     const __m256i by_gradient = _mm256_blend_epi16(_mm256_srli_epi32(even, 16), odd, 0xAA);
     const __m256i both = _mm256_add_epi16(a->left, a->up);
     const __m256i mean = _mm256_srai_epi16(_mm256_sub_epi16(both, _mm256_srai_epi16(both, 15)), 1);
@@ -464,7 +464,7 @@ bool tit_light_write(const tit_light_photo *photo, tit_pool *pool, tit_bits *out
 }
 
 bool tit_light_suits(uint32_t groups, uint32_t threads) {
-    return tit_cpu_has_avx2() && groups / threads >= TIT_STREAM_LANES / 2U;
+    return tit_cpu_has_vectors() && groups / threads >= TIT_STREAM_LANES / 2U;
 }
 
 #else

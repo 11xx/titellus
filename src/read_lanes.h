@@ -84,7 +84,7 @@ titellus_status tit_lanes_begin(const tit_frame_context *c, const tit_read_frame
 titellus_status tit_lanes_go_on(tit_guard *guard, tit_lane_batch *batch, uint32_t rows);
 void tit_lanes_close(tit_guard *guard, tit_lane_batch *batch);
 
-#if TIT_X86
+#if TIT_VECTORS
 /* Reads the front of a group. Whatever is wrong with it is left to the general way to find. */
 bool tit_lane_open(const tit_frame_context *c, const tit_read_frame *frame, const tit_lane_plan *plan, uint32_t group,
                    uint32_t *colour_type, tit_lane_stream *stream);
@@ -109,7 +109,7 @@ typedef struct tit_lane_target {
     tit_area part; /* of the group: only these pixels are written, the first one to where the pointer leads */
 } tit_lane_target;
 
-#if TIT_X86
+#if TIT_VECTORS
 /* Writes row y of the lanes that are done. rows are those of the channels, with what lanes hold side by side. */
 void tit_lanes_store_row(const tit_lane_batch *batch, const int16_t *const rows[], uint32_t channels,
                          const tit_lane_target *targets, uint32_t y);

@@ -77,7 +77,7 @@ static inline uint32_t skip_cheap(const uint32_t *spent, uint32_t at, uint32_t e
 
 #if TIT_X86
 
-#include <immintrin.h>
+#include "vectors.h"
 
 /* The same, eight places at a time. */
 TIT_AVX2 static inline uint32_t skip_cheap_avx2(const uint32_t *spent, uint32_t at, uint32_t end, uint32_t least) {

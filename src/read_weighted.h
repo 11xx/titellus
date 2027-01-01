@@ -1,6 +1,7 @@
 #ifndef TIT_READ_WEIGHTED_H
 #define TIT_READ_WEIGHTED_H
 
+#include "inverses.h"
 #include "read_bits.h"
 #include "read_guard.h"
 
@@ -12,13 +13,6 @@ enum {
     TIT_GUESSES = 4,
     TIT_WEIGHTED_BITS = 3,
 };
-
-/* 1 << TIT_INVERSE_BITS divided by 1, 2, 3 and so on. */
-enum {
-    TIT_INVERSES = 64,
-    TIT_INVERSE_BITS = 24,
-};
-extern const uint32_t tit_weighted_inverses[TIT_INVERSES];
 
 /* What the file may choose. */
 typedef struct tit_weights {

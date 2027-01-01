@@ -70,9 +70,9 @@ static uint64_t find_ink_plainly(const uint32_t *cells, uint32_t count) {
     return ink;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 TIT_AVX2 static uint64_t find_ink_avx2(const uint32_t *cells, uint32_t count) {
     uint64_t ink = 0;
@@ -90,8 +90,8 @@ TIT_AVX2 static uint64_t find_ink_avx2(const uint32_t *cells, uint32_t count) {
 #endif
 
 static uint64_t find_ink(const uint32_t *cells, uint32_t count) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         return find_ink_avx2(cells, count);
     }
 #endif

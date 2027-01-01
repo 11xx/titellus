@@ -62,7 +62,7 @@ static bool code(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uin
 }
 
 bool tit_photo_code(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim) {
-    return code(photo, pool, pixels, group_dim, !tit_cpu_has_avx2());
+    return code(photo, pool, pixels, group_dim, !tit_cpu_has_vectors());
 }
 
 bool tit_photo_code_plainly(tit_photo *photo, tit_pool *pool, const tit_pixels *pixels, uint32_t group_dim) {

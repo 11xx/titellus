@@ -1,6 +1,6 @@
 #include "read_streams.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     PADDING = 16, /* zeros behind each stream */

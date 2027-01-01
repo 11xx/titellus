@@ -5,7 +5,7 @@
 
 #if TIT_X86
 
-#include <immintrin.h>
+#include "vectors.h"
 
 enum {
     LANES = TIT_SYMBOL_LANES,
@@ -95,9 +95,7 @@ TIT_AVX2 static inline put_bits put_one(const tit_symbol_lanes *l, __m256i extra
     const __m256i keeps = _mm256_cmpgt_epi32(freq, _mm256_srli_epi32(before, 32 - TIT_ANS_LOG_SCALE));
     const __m256i given = _mm256_andnot_si256(keeps, _mm256_set1_epi32(GIVEN));
     const __m256i state = _mm256_srlv_epi32(before, given);
-    const __m256i even = _mm256_srli_epi64(_mm256_mul_epu32(state, reciprocal), 32);
-    const __m256i odd = _mm256_mul_epu32(_mm256_srli_epi64(state, 32), _mm256_srli_epi64(reciprocal, 32));
-    const __m256i turns = _mm256_blend_epi32(even, odd, 0xAA);
+    const __m256i turns = tit_upper_products(state, reciprocal);
     const __m256i left =
         _mm256_and_si256(_mm256_sub_epi32(state, _mm256_mullo_epi16(turns, freq)), _mm256_set1_epi32(UINT16_MAX));
     const __m256i rest = _mm256_min_epu32(left, _mm256_sub_epi32(left, freq));

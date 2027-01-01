@@ -77,7 +77,7 @@ static inline __attribute__((always_inline)) void sum_columns(column_sums *restr
 
 #if TIT_X86
 
-#include <immintrin.h>
+#include "vectors.h"
 
 TIT_AVX2 static void sum_columns_avx2(column_sums *sums, const uint32_t *cells, uint32_t stride, uint32_t height,
                                       const tit_powers *powers) {

@@ -6,8 +6,8 @@
 #include "memory.h"
 #include "slots.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -212,7 +212,7 @@ static bool is_same_cell(const tit_grid *g, const uint8_t *a, const uint8_t *b) 
     return (unlike & ~ignored_bits(g->view)) == 0U;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 enum { HALF = 16 }; /* bytes; a row of a cell is read from both ends in pieces of this size, which may overlap */
 
 TIT_AVX2 static __m256i load_ends(const uint8_t *p, size_t at, size_t last) {
@@ -256,7 +256,7 @@ TIT_AVX2 static bool is_same_cell_avx2(const tit_grid *g, const uint8_t *a, cons
 #endif
 
 static uint64_t hash_of(const tit_grid *g, const uint8_t *p, uint32_t base) {
-#if TIT_X86
+#if TIT_VECTORS
     if (g->has_long_vectors) {
         return hash_cell_avx2(g, p, base);
     }
@@ -265,7 +265,7 @@ static uint64_t hash_of(const tit_grid *g, const uint8_t *p, uint32_t base) {
 }
 
 static bool are_same(const tit_grid *g, const uint8_t *a, const uint8_t *b) {
-#if TIT_X86
+#if TIT_VECTORS
     if (g->has_long_vectors) {
         return is_same_cell_avx2(g, a, b);
     }
@@ -535,8 +535,8 @@ bool tit_find_grid(tit_grid *g, tit_pool *pool, const tit_maps *maps, const tit_
         return true;
     }
     const uint32_t lines = g->rhythm.lines;
-#if TIT_X86
-    g->has_long_vectors = tit_cpu_has_avx2() && g->rhythm.cell_width * view->bytes >= HALF;
+#if TIT_VECTORS
+    g->has_long_vectors = tit_cpu_has_vectors() && g->rhythm.cell_width * view->bytes >= HALF;
 #endif
     if (!settle_panes(g) || (uint64_t)g->columns * lines > MOST_CELLS) {
         return true;

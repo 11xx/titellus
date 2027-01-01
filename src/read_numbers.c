@@ -4,7 +4,7 @@
 #include "read_cells.h"
 #include "read_lanes.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     LANES = TIT_LANES,
@@ -21,6 +21,16 @@ enum {
     SIDE_BIT = 31, /* by the left sample, or with the other bit by the gradient */
     ABOVE_BIT = 30,
 };
+
+/*
+ * The groups of a frame that is worth lanes. Two vectors of 128 bits take as long for a few lanes as for all, and then
+ * longer than the general way, which also passes over what is repeated.
+ */
+#if TIT_ARM
+enum { LEAST_GROUPS = 5 };
+#else
+enum { LEAST_GROUPS = 1 };
+#endif
 
 /* Where groups have their colours from. */
 typedef enum palette_kind {
@@ -317,7 +327,7 @@ static titellus_status open_table(tit_guard *guard, const tit_coding *coding, ui
 
 titellus_status tit_number_plan_open(const tit_frame_context *c, const tit_read_frame *frame, tit_number_plan **plan) {
     *plan = NULL;
-    if (!tit_cpu_has_avx2() || !is_shape_known(c, frame)) {
+    if (!tit_cpu_has_vectors() || !is_shape_known(c, frame) || tit_frame_groups(&frame->header) < LEAST_GROUPS) {
         return TITELLUS_OK;
     }
     const tit_coding *coding = frame->coding;
@@ -462,7 +472,7 @@ TIT_LANE_INLINE __m256i judge_top(const table *p, __m256i left) {
 
 /* The leaves of all lanes. Limits are counted in some sums side by side, which have to wait for each other less. */
 TIT_LANE_INLINE __m256i find_leaves(const table *p, const row *w, __m256i above, uint32_t sums, uint32_t limits) {
-    const __m256i pairs = tit_pair(w->left, _mm256_sub_epi32(w->left, w->corner));
+    const __m256i pairs = tit_join_words(w->left, _mm256_sub_epi32(w->left, w->corner));
     __m256i levels = _mm256_setzero_si256();
     for (uint32_t i = 0; i < sums; ++i) {
         __m256i sum = _mm256_setzero_si256();

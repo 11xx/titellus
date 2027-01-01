@@ -3,7 +3,7 @@
 #include "read_leaf_parts.h"
 #include "read_leaf_sets.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
 enum {
     LANES = TIT_LANES,

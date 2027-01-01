@@ -2,9 +2,9 @@
 
 #include "cpu.h"
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 /*
  * How a number changes a state, in one word: the reciprocal of its symbol's frequency, rounded down, and above it where
@@ -105,9 +105,7 @@ TIT_AVX2 static inline __m256i put_one(const tit_lane_codes *codes, __m128i pack
     const __m256i keeps = _mm256_cmpgt_epi32(freq, top);
     const __m256i given = _mm256_andnot_si256(keeps, _mm256_set1_epi32(GIVEN));
     const __m256i state = _mm256_srlv_epi32(before, given);
-    const __m256i even = _mm256_srli_epi64(_mm256_mul_epu32(state, reciprocal), 32);
-    const __m256i odd = _mm256_mul_epu32(_mm256_srli_epi64(state, 32), _mm256_srli_epi64(reciprocal, 32));
-    const __m256i turns = _mm256_blend_epi32(even, odd, 0xAA);
+    const __m256i turns = tit_upper_products(state, reciprocal);
     const __m256i left =
         _mm256_and_si256(_mm256_sub_epi32(state, _mm256_mullo_epi16(turns, freq)), _mm256_set1_epi32(UINT16_MAX));
     const __m256i less = _mm256_sub_epi32(left, freq);

@@ -121,7 +121,7 @@ static void check_same_answers(const titellus_picture *noise) {
         (void)is_same_answer(&page);
         free((void *)(uintptr_t)page.pixels);
     }
-    CHECK(!is_same_answer(noise) || !tit_cpu_has_avx2()); /* without vectors all pieces are single groups */
+    CHECK(!is_same_answer(noise) || !tit_cpu_has_vectors()); /* without vectors all pieces are single groups */
 }
 
 int main(void) {

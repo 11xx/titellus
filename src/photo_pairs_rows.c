@@ -4,8 +4,8 @@
 
 #include "cpu.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 static int32_t error_at(const tit_channel_rows *r, ptrdiff_t x) {
@@ -51,7 +51,7 @@ static void describe_plainly(tit_pair_row *row, const tit_channel_rows rows[TIT_
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 enum { LANES = 16 };
 
 TIT_AVX2 static inline __attribute__((always_inline)) __m256i load(const int16_t *at) {
@@ -124,7 +124,7 @@ TIT_AVX2 static uint32_t describe_fast(tit_pair_row *row, const tit_channel_rows
 void tit_pair_describe(tit_pair_row *row, const tit_channel_rows rows[TIT_PAIR_CHANNELS], uint32_t width, bool plain) {
     uint32_t done = 0;
     row->has_zeros = false;
-#if TIT_X86
+#if TIT_VECTORS
     if (!plain) {
         done = describe_fast(row, rows, width);
     }

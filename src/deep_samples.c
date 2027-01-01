@@ -4,8 +4,8 @@
 
 #include "cpu.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -29,7 +29,7 @@ static ALWAYS_INLINE int32_t sample_at(const tit_deep *d, const uint8_t *pixel, 
     return sample;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* The samples of eight pixels, those of each channel in their order. */
 typedef struct eight_pixels {
     __m256i samples[TIT_DEEP_CHANNELS];
@@ -184,8 +184,8 @@ TIT_AVX2 static void round_fast(const tit_deep *d, const uint8_t *from, uint32_t
 void tit_deep_load(const tit_deep *d, uint32_t x, uint32_t y, uint32_t count, int32_t *const rows[TIT_DEEP_CHANNELS]) {
     const uint8_t *from = d->pixels + y * d->stride + (size_t)x * d->pixel_bytes;
     uint32_t done = 0;
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         done = whole_vectors(d, count);
         load_fast(d, from, done, rows);
     }
@@ -208,8 +208,8 @@ tit_sample_notes tit_deep_start_notes(const tit_deep *d) {
 void tit_deep_round(const tit_deep *d, uint32_t y, uint32_t *to, tit_sample_notes *notes) {
     const uint8_t *from = d->pixels + y * d->stride;
     uint32_t x = 0;
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         x = whole_vectors(d, d->width);
         round_fast(d, from, x, to, notes);
     }

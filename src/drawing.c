@@ -16,8 +16,8 @@
 #include "shared_palette.h"
 #include "sort.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -144,7 +144,7 @@ static void compare_row_plain(const uint32_t *row, const uint32_t *above, uint32
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static inline uint64_t same_pixels(const uint32_t *a, const uint32_t *b) {
     const __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)a);
     const __m256i y = _mm256_loadu_si256((const __m256i *)(const void *)b);
@@ -166,8 +166,8 @@ TIT_AVX2 static void compare_row_avx2(const uint32_t *row, const uint32_t *above
 /* above is the row itself where there is none; then no bit of known counts. */
 static void compare_row(const uint32_t *row, const uint32_t *above, uint32_t width, row_bits *b) {
     *b = (row_bits){0};
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         compare_row_avx2(row, above, width, b);
         return;
     }
@@ -347,7 +347,7 @@ static inline __attribute__((always_inline)) void find_inner_boxes(const tit_pix
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static void find_inner_boxes_avx2(const tit_pixel_row *r, uint16_t *boxes) {
     find_inner_boxes(r, boxes);
 }
@@ -365,8 +365,8 @@ static void find_boxes(const tit_pixel_row *r, uint16_t *boxes) {
         const tit_neighbours n = tit_look_around(r, x);
         boxes[x] = (uint16_t)box_of(n.left, n.up, n.up_left, n.up_right);
     }
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         find_inner_boxes_avx2(r, boxes);
         return;
     }
@@ -622,7 +622,7 @@ static uint64_t find_changes_plain(const uint16_t *row, const uint16_t *above, u
     return found;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static uint64_t find_changes_avx2(const uint16_t *row, const uint16_t *above) {
     enum { LANES = 16 };
     const __m256i mix = _mm256_set1_epi32(ECHO_MIX);
@@ -653,9 +653,9 @@ TIT_AVX2 static uint64_t find_changes_avx2(const uint16_t *row, const uint16_t *
 
 /* The same for up to 64 pixels behind so many others of the row, which are looked at again where they fill a vector. */
 static uint64_t find_changes(const uint16_t *row, const uint16_t *above, uint32_t count, uint32_t before) {
-#if TIT_X86
+#if TIT_VECTORS
     const uint32_t again = (count < 64U) ? 64U - count : 0U;
-    if (before > again && tit_cpu_has_avx2()) {
+    if (before > again && tit_cpu_has_vectors()) {
         return find_changes_avx2(row - again, above - again) >> again;
     }
 #else

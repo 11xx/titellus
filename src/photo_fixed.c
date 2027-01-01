@@ -4,8 +4,8 @@
 
 #include "cpu.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 const uint8_t tit_inner_limits[TIT_INNER_LIMITS] = {1, 4, 14};
@@ -35,7 +35,7 @@ static void describe(tit_fixed_row *row, const int16_t *at, const int16_t *up, u
                                 level_of(n - ne, w - ww, tit_outer_limits, TIT_OUTER_LIMITS));
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static inline __m256i load(const int16_t *from) {
     return _mm256_loadu_si256((const __m256i *)(const void *)from);
 }
@@ -76,7 +76,7 @@ TIT_AVX2 static void describe_fast(tit_fixed_row *row, const int16_t *at, const 
 #endif
 
 void tit_fixed_describe(tit_fixed_row *row, int16_t *at, int16_t *up, bool is_first, uint32_t width, bool plain) {
-#if TIT_X86
+#if TIT_VECTORS
     if (!plain && !is_first) {
         up[width] = up[width - 1U];
         up[-1] = up[0];

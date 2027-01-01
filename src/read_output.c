@@ -4,8 +4,8 @@
 
 #include "cpu.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 /* How the coded picture is turned to be shown: first mirrored along its diagonal, then in the shown directions. */
@@ -96,7 +96,7 @@ static void write_samples(const tit_output *o, const int32_t *from, int32_t scal
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 enum { LANES = 8 };
 
 /* Eight samples of a channel as the layout has them. from is null for a missing alpha. */
@@ -114,7 +114,7 @@ TIT_AVX2 static inline __attribute__((always_inline)) __m256i load_shown(const i
 static bool takes_vectors(const tit_output *o) {
     const bool is_byte = o->layout == TITELLUS_GREY && o->most == UINT8_MAX;
     return (is_byte || tit_layout_is_wide(o->layout)) && o->step_x == (ptrdiff_t)tit_layout_bytes(o->layout) &&
-           tit_cpu_has_avx2();
+           tit_cpu_has_vectors();
 }
 
 /* Writes the first pixels of a row in whole vectors, never beyond the row, and returns how many. */
@@ -178,7 +178,7 @@ static void write_any_row(const tit_output *o, const sample_row *row, uint8_t *t
     const int32_t *const channels[4] = {is_bgr ? row->blue : row->red, row->green, is_bgr ? row->red : row->blue,
                                         row->alpha};
     uint32_t done = 0;
-#if TIT_X86
+#if TIT_VECTORS
     if (takes_vectors(o)) {
         done = write_fast(o, channels, to, width);
     }

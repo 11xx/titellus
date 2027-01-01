@@ -3,8 +3,8 @@
 #include "cpu.h"
 #include "memory.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -128,7 +128,7 @@ static void put_plainly(const tit_slope_codes *codes, const uint32_t *const *num
     }
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* The same for whole vectors, from the start up to end. */
 TIT_AVX2 static ALWAYS_INLINE void join_vectors(tit_slope_end *e, const uint32_t *numbers, const trace *t, size_t end,
                                                 bool are_short) {
@@ -193,8 +193,8 @@ TIT_AVX2 static void put_fast(const tit_slope_codes *codes, const uint32_t *cons
 
 void tit_slope_stream_put(const tit_slope_codes *codes, const uint32_t *const *numbers, uint32_t count,
                           tit_slope_end *streams, uint32_t stream_count) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         put_fast(codes, numbers, count, streams, stream_count);
         return;
     }

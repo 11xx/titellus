@@ -4,8 +4,8 @@
 
 #include "cpu.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 #define ALWAYS_INLINE inline __attribute__((always_inline))
@@ -120,7 +120,7 @@ static uint32_t number_of(const tit_slope_plan *p, const tit_slope_rows *r, uint
     return t.extra | t.token << TIT_SLOPE_TOKEN_SHIFT | tags[cell];
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static ALWAYS_INLINE __m256i load(const int32_t *from) {
     return _mm256_loadu_si256((const __m256i *)(const void *)from);
 }
@@ -251,8 +251,8 @@ static void fill_edges(const tit_slope_rows *r) {
 
 void tit_slopes_measure(tit_slope_sizes *sizes, const tit_slope_rows *rows) {
     uint32_t x = 0;
-#if TIT_X86
-    if (rows->up != NULL && tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (rows->up != NULL && tit_cpu_has_vectors()) {
         fill_edges(rows);
         x = measure_fast(sizes, rows);
     }
@@ -267,8 +267,8 @@ void tit_slopes_measure(tit_slope_sizes *sizes, const tit_slope_rows *rows) {
 void tit_slopes_describe(const tit_slope_plan *plan, const tit_slope_rows *rows, const uint32_t tags[TIT_SLOPE_CELLS],
                          uint32_t *numbers) {
     uint32_t x = 0;
-#if TIT_X86
-    if (rows->up != NULL && tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (rows->up != NULL && tit_cpu_has_vectors()) {
         fill_edges(rows);
         x = describe_fast(plan, rows, tags, numbers);
     }

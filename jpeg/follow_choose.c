@@ -4,8 +4,8 @@
 #include "follow.h"
 #include "memory.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -72,7 +72,7 @@ static uint32_t sum_costs(const tile *t, const factor_steps *steps) {
     return total + (uint32_t)(refused * REFUSED);
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 /* The same for narrow steps. */
 TIT_AVX2 static uint32_t sum_costs_avx2(const tile *t, const factor_steps *steps) {
     const __m256i low_costs = _mm256_broadcastsi128_si256(
@@ -149,7 +149,7 @@ static ALWAYS_INLINE void sum_products(const tile *t, const short_ratios *ratios
     *squares = yy;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 TIT_AVX2 static void take_away_avx2(const tile *t, const factor_steps *steps) {
     take_away(t, steps);
 }
@@ -161,8 +161,8 @@ TIT_AVX2 static void sum_products_avx2(const tile *t, const short_ratios *ratios
 
 static uint32_t cost_of(const tile *t, const int32_t *ratios, int32_t factor, factor_steps *steps) {
     make_steps(ratios, factor, steps);
-#if TIT_X86
-    if (steps->is_narrow && tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (steps->is_narrow && tit_cpu_has_vectors()) {
         return sum_costs_avx2(t, steps);
     }
 #endif
@@ -173,8 +173,8 @@ static uint32_t cost_of(const tile *t, const int32_t *ratios, int32_t factor, fa
 static int32_t fit(const tile *t, const short_ratios *ratios) {
     int64_t mixed;
     int64_t squares;
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         sum_products_avx2(t, ratios, &mixed, &squares);
     } else {
         sum_products(t, ratios, &mixed, &squares);
@@ -272,8 +272,8 @@ static void follow_row(void *context, uint32_t worker, uint32_t index) {
             if (factor != 0) {
                 factor_steps steps;
                 make_steps(w->ratios[c], factor, &steps);
-#if TIT_X86
-                if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+                if (tit_cpu_has_vectors()) {
                     take_away_avx2(&t, &steps);
                     continue;
                 }

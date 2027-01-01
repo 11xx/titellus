@@ -2,6 +2,7 @@
 
 #include "cpu.h"
 #include "learned_look.h"
+#include "learned_records.h"
 #include "sort.h"
 
 enum {
@@ -114,7 +115,7 @@ bool tit_learned_open(tit_learned_samples *s, uint32_t count, uint64_t all, uint
         .numbers = tit_new_untouched((size_t)stride * TIT_LEARNED_PREDICTORS * sizeof *s->numbers),
         .values = tit_new_untouched((size_t)stride * (uint32_t)__builtin_popcount(properties) * sizeof *s->values),
         .records = tit_new_untouched((size_t)stride * sizeof *s->records),
-        .plain = plain || !tit_cpu_has_avx2(),
+        .plain = plain || !tit_cpu_has_vectors(),
     };
     return s->numbers != NULL && s->values != NULL && s->records != NULL;
 }
@@ -250,7 +251,15 @@ bool tit_learned_cut(tit_learned_samples *s) {
         }
     }
     tit_drop(list);
-    for (uint32_t i = 0; i < s->count; i += FILLED_AT_ONCE) {
+#if TIT_ARM
+    const bool is_filled = !s->plain;
+    if (is_filled) {
+        tit_learned_fill_records(s, asked);
+    }
+#else
+    const bool is_filled = false;
+#endif
+    for (uint32_t i = 0; !is_filled && i < s->count; i += FILLED_AT_ONCE) {
         fill_records(s, asked, i, (s->count - i < FILLED_AT_ONCE) ? s->count - i : FILLED_AT_ONCE);
     }
     tit_drop(s->values);

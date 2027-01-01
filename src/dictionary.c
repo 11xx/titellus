@@ -21,9 +21,9 @@ const tit_column *tit_glyph_columns(const tit_words *words, const tit_glyph *g) 
     return words->columns + words->words[g->word].columns + g->x;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 /* Up to seven cells behind each row are loaded too. */
 TIT_AVX2 static bool same_box_avx2(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b,
@@ -53,8 +53,8 @@ TIT_AVX2 static bool same_box_avx2(const uint32_t *a, uint32_t stride_a, const u
 /* Whether two boxes of cells of words are alike. */
 bool tit_same_box(const uint32_t *a, uint32_t stride_a, const uint32_t *b, uint32_t stride_b, uint32_t width,
                   uint32_t height) {
-#if TIT_X86
-    if (width > 0U && tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (width > 0U && tit_cpu_has_vectors()) {
         return same_box_avx2(a, stride_a, b, stride_b, width, height);
     }
 #endif

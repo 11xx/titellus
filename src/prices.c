@@ -16,9 +16,9 @@ static tit_row_price price_row_plainly(const uint32_t *row, const uint32_t *abov
     return price;
 }
 
-#if TIT_X86
+#if TIT_VECTORS
 
-#include <immintrin.h>
+#include "vectors.h"
 
 /* Cells as numbers of 16 bits: red and blue side by side, and green twice. */
 typedef struct wide_cells {
@@ -31,7 +31,7 @@ TIT_AVX2 static inline wide_cells widen(__m256i cells) {
     const __m256i green = _mm256_srai_epi32(_mm256_slli_epi32(cells, 14), 23);
     return (wide_cells){
         .red_blue = _mm256_srai_epi16(tops, 7),
-        .green = _mm256_blend_epi16(green, _mm256_slli_epi32(green, 16), 0xAA),
+        .green = tit_join_words(green, green),
     };
 }
 
@@ -99,8 +99,8 @@ TIT_AVX2 static tit_row_price price_row_avx2(const uint32_t *row, const uint32_t
 
 tit_row_price tit_price_row(const uint32_t *row, const uint32_t *above, uint32_t width, uint32_t left,
                             uint32_t up_left) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         return price_row_avx2(row, above, width, left, up_left);
     }
 #endif

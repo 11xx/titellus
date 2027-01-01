@@ -5,8 +5,8 @@
 #include "read_leaf_sets.h"
 #include "read_number.h"
 
-#if TIT_X86
-#include <immintrin.h>
+#if TIT_VECTORS
+#include "vectors.h"
 #endif
 
 enum {
@@ -345,7 +345,7 @@ static uint32_t read_parts_plain(tit_set_reader *r, uint32_t y, int32_t *row) {
 #undef WEIGH
 #undef LEARN
 
-#if TIT_X86
+#if TIT_VECTORS
 typedef struct weighted_lanes {
     __m128i guesses;
     int32_t mean;
@@ -446,8 +446,8 @@ TIT_AVX2 static uint32_t read_parts_avx2(tit_set_reader *r, uint32_t y, int32_t 
 #endif
 
 static row_reader find_reader(const tit_set_reader *r) {
-#if TIT_X86
-    if (tit_cpu_has_avx2()) {
+#if TIT_VECTORS
+    if (tit_cpu_has_vectors()) {
         return (r->parts != NULL) ? read_parts_avx2 : (r->sets->words == 1U) ? read_one_avx2 : read_four_avx2;
     }
 #endif
@@ -501,7 +501,7 @@ static titellus_status open_tables(tit_guard *guard, const tit_read_tree *tree, 
     if (status != TITELLUS_OK || questions == NULL) {
         return status;
     }
-    const uint32_t most_leaves = (TIT_X86 && tit_cpu_has_avx2()) ? 64U * TIT_SET_VECTOR : 64U;
+    const uint32_t most_leaves = (TIT_VECTORS && tit_cpu_has_vectors()) ? 64U * TIT_SET_VECTOR : 64U;
     if (questions->leaves[0] <= most_leaves) {
         status = tit_leaf_sets_open(guard, questions, log_alphabet, &r->sets);
     }
