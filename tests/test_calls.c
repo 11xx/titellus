@@ -52,7 +52,8 @@ static bool ask(void *context) {
     return false;
 }
 
-int main(void) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     static uint8_t noise[HEIGHT][WIDTH][4]; /* each worker of the writer has memory of its own for a photograph */
     uint32_t random = 1U;
     for (uint32_t i = 0; i < WIDTH * HEIGHT; ++i) {
@@ -71,7 +72,7 @@ int main(void) {
     uint8_t *file = NULL;
     CHECK(titellus_write(&in.picture, NULL, &file, &in.size) == TITELLUS_OK);
     in.file = file;
-    for (uint32_t i = 0; i < PAGES || atomic_load(&in.helped) == 0U; ++i) {
+    for (uint32_t i = 0; i < PAGES || atomic_load(&in.helped) == 0U; i += step) {
         const titellus_options options = {.threads = 4U, .cancelled = ask, .cancel_context = &in};
         const titellus_picture page = draw_page(i, MOST_SIDE);
         const size_t stride = (size_t)page.width * 4U;

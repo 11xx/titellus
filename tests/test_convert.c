@@ -415,16 +415,16 @@ static void release(const titellus_picture *picture) {
     free((void *)(uintptr_t)picture->pixels);
 }
 
-static void test_shapes(void) {
+static void test_shapes(uint32_t step) {
     static const uint32_t shapes[][2] = {{1, 1},   {1, 700},   {2, 3},      {5, 9},
                                          {700, 1}, {333, 211}, {12000, 30}, {500, 1100}};
-    for (uint32_t i = 0; i < sizeof shapes / sizeof *shapes; ++i) {
-        for (int kind = 0; kind < PATTERNS; ++kind) {
-            const titellus_layout layout = (titellus_layout)((i + (uint32_t)kind) % (TITELLUS_BGR + 1U));
-            const titellus_picture picture = draw(kind, shapes[i][0], shapes[i][1], layout);
-            (void)check_picture(&picture);
-            release(&picture);
-        }
+    for (uint32_t i = 0; i < sizeof shapes / sizeof *shapes * PATTERNS; i += step) {
+        const uint32_t *shape = shapes[i / PATTERNS];
+        const uint32_t kind = i % PATTERNS;
+        const titellus_layout layout = (titellus_layout)((i / PATTERNS + kind) % (TITELLUS_BGR + 1U));
+        const titellus_picture picture = draw((int)kind, shape[0], shape[1], layout);
+        (void)check_picture(&picture);
+        release(&picture);
     }
 }
 
@@ -590,10 +590,10 @@ static void check_convert(const titellus_picture *picture) {
     titellus_free(file);
 }
 
-static void test_convert(void) {
+static void test_convert(uint32_t step) {
     CHECK(strcmp(titellus_convert_types[0], "image/jxl") == 0 && strcmp(titellus_convert_types[1], "image/png") == 0);
     CHECK(titellus_convert_types[2] == NULL);
-    for (uint32_t seed = 0; seed < PAGES; ++seed) {
+    for (uint32_t seed = 0; seed < PAGES; seed += step) {
         const titellus_picture page = draw_page(seed, MOST_SIDE);
         (void)check_picture(&page);
         check_convert(&page);
@@ -633,9 +633,9 @@ static void test_refused(void) {
     }
 }
 
-static void test_other_colours(void) {
+static void test_other_colours(uint32_t step) {
     uint32_t refused = 0;
-    for (uint64_t seed = 1; seed <= 50U; ++seed) {
+    for (uint64_t seed = 1; seed <= 50U; seed += step) {
         made_file made;
         made_file_open(seed, 0U, &made);
         titellus_info info;
@@ -658,18 +658,19 @@ static void test_other_colours(void) {
         drop(&out);
         made_file_close(&made);
     }
-    CHECK(refused > 0U);
+    CHECK(refused > 0U || step > 1U);
 }
 
-int main(void) {
-    test_shapes();
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
+    test_shapes(step);
     test_sizes();
     test_skewed_bytes();
     test_counter_near_its_end();
     test_checksum();
     test_failures();
-    test_convert();
+    test_convert(step);
     test_refused();
-    test_other_colours();
+    test_other_colours(step);
     return 0;
 }

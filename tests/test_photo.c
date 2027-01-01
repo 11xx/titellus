@@ -541,12 +541,10 @@ static void check_others(tit_pool *pool) {
     }
 }
 
-static void check_all_icons(tit_pool *one, tit_pool *many) {
+static void check_all_icons(tit_pool *one, tit_pool *many, uint32_t step) {
     static const uint32_t sizes[][2] = {{16, 2}, {17, 40}, {128, 128}, {129, 127}, {300, 200}, {1000, 90}, {256, 257}};
-    for (size_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
-        for (uint32_t kind = 0; kind < 8U; ++kind) {
-            check_icons(one, many, sizes[i][0], sizes[i][1], kind);
-        }
+    for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes * 8U; i += step) {
+        check_icons(one, many, sizes[i / 8U][0], sizes[i / 8U][1], i % 8U);
     }
     check_others(one);
 }
@@ -570,7 +568,9 @@ static void check_groups(void) {
     }
 }
 
-int main(void) {
+/* Any step but 1 leaves out the largest pictures too. */
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     check_groups();
     static const uint32_t sizes[][2] = {
         {1U, 1U},   {1U, 40U},  {40U, 1U},    {2U, 2U},     {3U, 17U},  {17U, 3U},    {15U, 9U},    {16U, 8U},
@@ -582,41 +582,41 @@ int main(void) {
     tit_pool *many = tit_pool_open(3U, 3U, NULL);
     CHECK(rgba != NULL && one != NULL && many != NULL);
     uint32_t random = 7U;
-    for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
-        for (uint32_t kind = 0; kind < DRAWINGS; ++kind) {
-            tit_view v = {.width = sizes[i][0], .height = sizes[i][1], .bytes = 4U};
-            tit_pixels p = {.view = &v, .width = v.width, .height = v.height};
-            draw_all(&v, rgba, (drawing)kind, &random);
-            check_rgba(one, many, &p);
-            p.has_alpha = true;
-            check_rgba(one, many, &p);
-        }
+    for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes * DRAWINGS; i += step) {
+        tit_view v = {.width = sizes[i / DRAWINGS][0], .height = sizes[i / DRAWINGS][1], .bytes = 4U};
+        tit_pixels p = {.view = &v, .width = v.width, .height = v.height};
+        draw_all(&v, rgba, (drawing)(i % DRAWINGS), &random);
+        check_rgba(one, many, &p);
+        p.has_alpha = true;
+        check_rgba(one, many, &p);
     }
     static const drawing large[] = {DRAW_EXTREME_NOISE, DRAW_PATCHWORK};
-    for (uint32_t i = 0; i < sizeof large / sizeof *large; ++i) {
+    for (uint32_t i = 0; i < sizeof large / sizeof *large && step == 1U; ++i) {
         tit_view v = {.width = LARGE_WIDTH, .height = LARGE_HEIGHT, .bytes = 4U};
         const tit_pixels p = {
             .view = &v, .width = v.width, .height = v.height, .has_alpha = i == 0U, .pace = TIT_PHOTO_UNHURRIED};
         draw_all(&v, rgba, large[i], &random);
         check_rgba(one, many, &p);
     }
-    for (uint32_t kind = 0; kind < DRAWINGS; ++kind) { /* just too large for the weighted guess */
+    for (uint32_t kind = 0; kind < DRAWINGS; kind += step) { /* just too large for the weighted guess */
         tit_view v = {.width = 743U, .height = 353U, .bytes = 4U};
         const tit_pixels p = {.view = &v, .width = v.width, .height = v.height};
         draw_all(&v, rgba, (drawing)kind, &random);
         check_rgba(one, many, &p);
     }
     check_surprise(one, many, 300U, 128U, 0U);
-    check_surprise(one, many, LARGE_WIDTH, LARGE_HEIGHT, 2U * TIT_MIN_GROUP_DIM);
     check_signed_cells(one, many, 300U, 270U, 31U);
     check_signed_cells(one, many, 300U, 60U, 511U);
-    check_all_icons(one, many);
-    check_long_numbers(one, many);
+    check_all_icons(one, many, step);
+    if (step == 1U) {
+        check_surprise(one, many, LARGE_WIDTH, LARGE_HEIGHT, 2U * TIT_MIN_GROUP_DIM);
+        check_trap(many, TRAP_STRIP, 1U, 262145U, 256U);
+        check_long_numbers(one, many);
+    }
     check_highest_state(one, many);
     check_columns(many, rgba);
     check_trap(many, TRAP_ZIGZAG, 513U, 513U, TIT_MAX_GROUP_DIM);
     check_trap(many, TRAP_BANDS, 2048U, 512U, TIT_MAX_GROUP_DIM);
-    check_trap(many, TRAP_STRIP, 1U, 262145U, 256U);
     check_trap(many, TRAP_LATE_NOISE, 600U, 600U, TIT_MAX_GROUP_DIM);
     check_trap(many, TRAP_FOOT, 1024U, 288U, 256U);
     tit_pool_close(many);

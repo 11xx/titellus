@@ -141,9 +141,10 @@ static uint32_t check_plan(uint64_t pixels, uint32_t lights, uint32_t max_leaves
     return leaves;
 }
 
-int main(void) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     static const uint64_t sizes[] = {1U << 12U, 1U << 16U, 1U << 20U}; /* one for each grid */
-    for (uint32_t i = 0; i < 4U * (sizeof sizes / sizeof *sizes); ++i) {
+    for (uint32_t i = 0; i < 4U * (sizeof sizes / sizeof *sizes); i += step) {
         static const uint32_t lights[4] = {0U, 15U, 2U, 5U};
         const uint64_t pixels = sizes[i / 4U];
         const uint32_t most = check_plan(pixels, lights[i % 4U], TIT_TREE_LEAVES);

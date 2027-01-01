@@ -143,8 +143,9 @@ static void check_picture(uint32_t seed) {
     free(layers[1].numbers);
 }
 
-int main(void) {
-    for (uint32_t seed = 1; seed <= PICTURES; ++seed) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
+    for (uint32_t seed = 1; seed <= PICTURES; seed += step) {
         check_picture(seed);
     }
     return 0;

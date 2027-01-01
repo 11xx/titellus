@@ -190,8 +190,9 @@ static void check_memory(uint32_t threads) {
     tit_pool_close(pool);
 }
 
-int main(void) {
-    for (uint32_t threads = 1; threads <= 8U; ++threads) {
+int main(int argc, char **argv) {
+    const uint32_t step = step_of(argc, argv);
+    for (uint32_t threads = 1; threads <= 8U; threads += step) {
         check_memory(threads);
         check_nested(threads);
     }
@@ -199,7 +200,7 @@ int main(void) {
     for (uint32_t round = 0; round < ROUNDS; ++round) {
         check_runs_behind(1U + round % 8U, 2U + round % 3U);
     }
-    for (uint32_t threads = 1; threads <= 8U; ++threads) {
+    for (uint32_t threads = 1; threads <= 8U; threads += step) {
         tit_pool *pool = tit_pool_open(threads, 2U, NULL);
         CHECK(pool != NULL);
         static tally t;

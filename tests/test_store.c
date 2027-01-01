@@ -78,10 +78,11 @@ static void check_picture(const titellus_picture *p, titellus_options options, u
     titellus_free(want);
 }
 
-int main(void) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     titellus_store *store = NULL;
     CHECK(titellus_store_open(&store) == TITELLUS_OK);
-    for (uint32_t i = 0; i < PAGES; ++i) {
+    for (uint32_t i = 0; i < PAGES; i += step) {
         const titellus_picture page = (i % 6U == 5U)
                                           ? draw_photograph(i, PHOTOGRAPH_SIDE)
                                           : draw_page(i, (i % 3U == 0U) ? (uint32_t)LARGE_SIDE : (uint32_t)SMALL_SIDE);

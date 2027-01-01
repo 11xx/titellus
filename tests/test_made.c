@@ -99,11 +99,14 @@ static void check_file(uint64_t seed, made_file *f) {
     made_file_close(f);
 }
 
+/* Arguments: the first number, and how many files of each kind there are. */
 int main(int count, char **values) {
     const uint64_t first = (count > 1) ? strtoull(values[1], NULL, 10) : 0U;
     const uint64_t files = (count > 2) ? strtoull(values[2], NULL, 10) : (uint64_t)FILES;
     const uint64_t photos = (count > 3) ? strtoull(values[3], NULL, 10) : (uint64_t)PHOTOS;
     const uint64_t learned = (count > 4) ? strtoull(values[4], NULL, 10) : (uint64_t)LEARNED;
+    const uint64_t large = (count > 5) ? strtoull(values[5], NULL, 10) : (uint64_t)LARGE;
+    const uint64_t steepest = (count > 6) ? strtoull(values[6], NULL, 10) : (uint64_t)STEEPEST;
     for (uint64_t seed = first; seed < first + files; ++seed) {
         made_file f;
         made_file_open(seed, 0U, &f);
@@ -119,12 +122,12 @@ int main(int count, char **values) {
         made_learned_open(seed, &f);
         check_file(seed, &f);
     }
-    for (uint64_t seed = first; seed < first + LARGE; ++seed) {
+    for (uint64_t seed = first; seed < first + large; ++seed) {
         made_file f;
         made_large_open(seed, &f);
         check_file(seed, &f);
     }
-    for (uint64_t seed = first; seed < first + STEEPEST; ++seed) {
+    for (uint64_t seed = first; seed < first + steepest; ++seed) {
         made_file f;
         made_steepest_open(seed, &f);
         check_file(seed, &f);

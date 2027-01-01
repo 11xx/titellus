@@ -682,6 +682,7 @@ static void check_packing(void) {
     free(data);
 }
 
+/* Two arguments: the first plan to try, and how many. One: a step; any but 1 leaves out what has over 2^24 parts. */
 int main(int count, char **arguments) {
     if (count > 2) {
         const uint32_t first = (uint32_t)strtoul(arguments[1], NULL, 10);
@@ -691,21 +692,24 @@ int main(int count, char **arguments) {
         }
         return 0;
     }
+    const uint32_t step = step_of(count, arguments);
     check_packing();
     check_ends();
-    check_many_empty_commands();
+    if (step == 1U) {
+        check_many_empty_commands();
+        check_much_padding();
+    }
     check_refusals();
     check_repeated_scan();
     check_repeating_recipe();
     check_many_scans();
     check_many_tables();
     check_recipe_room();
-    check_much_padding();
     check_intervals();
     check_whole_scan();
     check_missing_coefficients();
     check_others();
-    for (uint32_t i = 0; i < PLANS; ++i) {
+    for (uint32_t i = 0; i < PLANS; i += step) {
         check_plan(i, i % 4U == 0U);
     }
     return 0;

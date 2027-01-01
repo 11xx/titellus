@@ -35,8 +35,8 @@ static void check_file(const titellus_picture *page, const uint8_t *file, size_t
 }
 
 /* The file must not depend on how many threads made it. */
-static void check_pages(uint32_t first, uint32_t count, uint32_t most_side) {
-    for (uint32_t seed = first; seed < first + count; ++seed) {
+static void check_pages(uint32_t first, uint32_t count, uint32_t most_side, uint32_t step) {
+    for (uint32_t seed = first; seed < first + count; seed += step) {
         const titellus_picture page = draw_page(seed, most_side);
         uint8_t *files[2];
         size_t sizes[2];
@@ -341,9 +341,9 @@ static bool ask_stopper(void *context) {
 }
 
 /* There is no memory any more once a caller has cancelled, so this also shows what happens when memory runs out. */
-static void check_stops(uint32_t seed) {
+static void check_stops(uint32_t seed, uint32_t step) {
     const titellus_picture page = draw_page(seed, STOPPED_SIDE);
-    for (uint32_t steps = 0;; steps += (seed % 2U == 0U) ? 1U : 1U + steps / 16U) {
+    for (uint32_t steps = 0;; steps += (seed % 2U == 0U) ? step : step + steps / 16U) {
         stopper s = {.left = steps};
         const titellus_options options = {
             .threads = 1U + seed % 4U,
@@ -495,12 +495,14 @@ static void check_arguments(void) {
     CHECK(file == NULL && size == 0U);
 }
 
-int main(void) {
-    for (uint32_t seed = 0; seed < 24U; ++seed) {
+/* Any step but 1 leaves out the picture with the most colours. */
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
+    for (uint32_t seed = 0; seed < 24U; seed += step) {
         check_layouts(seed, seed % 8U == 7U);
     }
     check_arguments();
-    check_pages(1U, PAGES, MOST_SIDE);
+    check_pages(1U, PAGES, MOST_SIDE, step);
     check_limits();
     check_equal_hashes();
     check_highest_state();
@@ -513,10 +515,12 @@ int main(void) {
     check_one_piece(HILLS, 43000U);
     check_tangle();
     check_many_colours(33000U);
-    check_many_colours(66000U);
-    check_pages(1000U, LARGE_PAGES, LARGE_SIDE);
-    for (uint32_t i = 0; i < STOPPED_PAGES; ++i) {
-        check_stops(2000U + i);
+    if (step == 1U) {
+        check_many_colours(66000U);
+    }
+    check_pages(1000U, LARGE_PAGES, LARGE_SIDE, step);
+    for (uint32_t i = 0; i < STOPPED_PAGES; i += step) {
+        check_stops(2000U + i, step);
         check_rows(3000U + i);
     }
     return 0;

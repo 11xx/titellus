@@ -287,13 +287,13 @@ int main(int count, char **arguments) {
         plain += t.is_plain ? 1U : 0U;
         seen += (t.is_plain && is_taken) ? 1U : 0U;
         others += (!t.is_plain && is_taken) ? 1U : 0U;
-        if (count > 1) {
+        if (terminals > TERMINALS) {
             fprintf(stderr, "\r%u: %u of %u plain ones and %u others are grids ", first + i, seen, plain, others);
         }
         check_file(&t);
         free(t.pixels);
     }
-    if (count > 1) {
+    if (terminals > TERMINALS) {
         fprintf(stderr, "\n");
     }
     CHECK(terminals < TERMINALS || (seen * 2U >= plain && others > 0U)); /* a few may be of any kind */

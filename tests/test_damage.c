@@ -184,6 +184,11 @@ static void try_deep_photograph(uint64_t seed, const made_file *others, tally *t
     free((void *)(uintptr_t)photograph.pixels);
 }
 
+/* As many of a kind for each of the files as there are of it for FILES. */
+static uint64_t share_of(uint32_t kind, uint64_t files) {
+    return (kind * files + FILES - 1U) / FILES;
+}
+
 int main(int count, char **values) {
     const uint64_t first = (count > 1) ? strtoull(values[1], NULL, 10) : 0U;
     const uint64_t files = (count > 2) ? strtoull(values[2], NULL, 10) : (uint64_t)FILES;
@@ -195,27 +200,27 @@ int main(int count, char **values) {
     for (uint64_t seed = first; seed < first + files; ++seed) {
         try_seed(seed, false, others, &t);
     }
-    for (uint64_t seed = first; seed < first + LEARNED * ((files + FILES - 1U) / FILES); ++seed) {
+    for (uint64_t seed = first; seed < first + share_of(LEARNED, files); ++seed) {
         try_seed(seed, true, others, &t);
     }
-    for (uint64_t seed = first; seed < first + PHOTOGRAPHS * ((files + FILES - 1U) / FILES); ++seed) {
+    for (uint64_t seed = first; seed < first + share_of(PHOTOGRAPHS, files); ++seed) {
         try_photograph(seed, others, &t);
     }
-    for (uint64_t seed = first; seed < first + DEEP_PAGES * ((files + FILES - 1U) / FILES); ++seed) {
+    for (uint64_t seed = first; seed < first + share_of(DEEP_PAGES, files); ++seed) {
         try_deep_page(seed, others, &t);
     }
-    for (uint64_t seed = first; seed < first + DEEP_PHOTOGRAPHS * ((files + FILES - 1U) / FILES); ++seed) {
+    for (uint64_t seed = first; seed < first + share_of(DEEP_PHOTOGRAPHS, files); ++seed) {
         try_deep_photograph(seed, others, &t);
     }
     for (uint32_t i = 0; i < OTHERS; ++i) {
         made_file_close(&others[i]);
     }
-    for (uint32_t i = 0; i < (uint32_t)STATUSES && count > 1; ++i) {
+    for (uint32_t i = 0; i < (uint32_t)STATUSES && files > FILES; ++i) {
         if (t.ends[i] > 0U) {
             (void)printf("%10llu  %s\n", (unsigned long long)t.ends[i], titellus_status_text((titellus_status)i));
         }
     }
-    if (count > 1) {
+    if (files > FILES) {
         (void)printf("the slowest took %.0f ms, from file %llu\n", t.slowest, (unsigned long long)t.slowest_seed);
     }
     CHECK(t.slowest < (double)MOST_MILLISECONDS);

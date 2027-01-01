@@ -8,7 +8,8 @@
 
 /*
  * A reader is asked to stop at each of its questions in turn, and gets too little memory in many ways. It has to say
- * so, and to read the right pixels when it is asked again. The arguments choose others: a first number and two counts.
+ * so, and to read the right pixels when it is asked again. The arguments choose others: a first number, two counts, and
+ * a step, with which only each step-th question and limit is tried.
  */
 enum {
     PAGES = 6,
@@ -57,8 +58,8 @@ static void check_pixels(const sample *s) {
 }
 
 /* Reads with one more question answered each time. The reader that was stopped then reads once more. */
-static void check_stops(const sample *s) {
-    for (uint32_t steps = 0;; ++steps) {
+static void check_stops(const sample *s, uint32_t step) {
+    for (uint32_t steps = 0;; steps += step) {
         stopper stop = {.left = steps};
         const titellus_options options = {.threads = s->threads, .cancelled = ask, .cancel_context = &stop};
         titellus_reader *reader = NULL;
@@ -93,17 +94,17 @@ static titellus_status read_within(const sample *s, size_t memory) {
 }
 
 /* Finds about how much memory is enough, and tries many limits below that. */
-static void check_memory(const sample *s) {
+static void check_memory(const sample *s, uint32_t step) {
     size_t enough = 1U << 10U;
     while (read_within(s, enough) != TITELLUS_OK) {
         enough *= 2U;
     }
-    for (size_t i = 1; i < MEMORY_STEPS; ++i) {
+    for (size_t i = 1; i < MEMORY_STEPS; i += step) {
         (void)read_within(s, enough / MEMORY_STEPS * i + i);
     }
 }
 
-static void check_file(sample *s) {
+static void check_file(sample *s, uint32_t step) {
     s->stride = (size_t)s->width * ((s->layout == TITELLUS_RGBA) ? 4U : 8U);
     s->want = calloc(s->height, s->stride);
     s->got = calloc(s->height, s->stride);
@@ -112,8 +113,8 @@ static void check_file(sample *s) {
     const titellus_status status = titellus_read(s->file, s->size, &options, s->layout, s->want, s->stride);
     CHECK(status == TITELLUS_OK || status == TITELLUS_UNSUPPORTED);
     if (status == TITELLUS_OK) {
-        check_stops(s);
-        check_memory(s);
+        check_stops(s, step);
+        check_memory(s, step);
     }
     free(s->want);
     free(s->got);
@@ -123,6 +124,8 @@ int main(int count, char **arguments) {
     const uint32_t first = (count > 1) ? (uint32_t)strtoul(arguments[1], NULL, 10) : 1U;
     const uint32_t pages = (count > 2) ? (uint32_t)strtoul(arguments[2], NULL, 10) : PAGES;
     const uint32_t made = (count > 3) ? (uint32_t)strtoul(arguments[3], NULL, 10) : MADE;
+    const uint32_t step = (count > 4) ? (uint32_t)strtoul(arguments[4], NULL, 10) : 1U;
+    CHECK(step > 0U);
     for (uint32_t i = first; i < first + pages; ++i) {
         const titellus_picture page = draw_page(i, MOST_SIDE);
         uint8_t *file = NULL;
@@ -133,7 +136,8 @@ int main(int count, char **arguments) {
                              .width = page.width,
                              .height = page.height,
                              .layout = TITELLUS_RGBA,
-                             .threads = 1U + i % 4U});
+                             .threads = 1U + i % 4U},
+                   step);
         titellus_free(file);
         free((void *)(uintptr_t)page.pixels);
     }
@@ -145,7 +149,7 @@ int main(int count, char **arguments) {
         uint8_t *file = NULL;
         CHECK(titellus_write(&deep, NULL, &file, &s.size) == TITELLUS_OK);
         s.file = file;
-        check_file(&s);
+        check_file(&s, step);
         titellus_free(file);
         free((void *)(uintptr_t)deep.pixels);
         free((void *)(uintptr_t)page.pixels);
@@ -158,7 +162,8 @@ int main(int count, char **arguments) {
                              .width = f.width,
                              .height = f.height,
                              .layout = TITELLUS_RGBA,
-                             .threads = 1U + i % 4U});
+                             .threads = 1U + i % 4U},
+                   step);
         made_file_close(&f);
     }
     return 0;

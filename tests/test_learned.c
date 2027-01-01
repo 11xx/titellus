@@ -97,16 +97,14 @@ static size_t check_subject(subject kind, uint32_t width, uint32_t height, titel
     return sizes[0];
 }
 
-static void check_sizes(void) {
+static void check_sizes(uint32_t step) {
     static const uint32_t sides[][2] = {{1, 1},    {1, 2},     {2, 1},     {3, 5},   {16, 16}, {1024, 1},
                                         {1, 1024}, {1024, 16}, {128, 128}, {200, 3}, {200, 4}};
     static const titellus_layout layouts[] = {TITELLUS_RGB, TITELLUS_RGBA, TITELLUS_BGRA};
-    for (uint32_t kind = 0; kind < SUBJECTS; ++kind) {
-        for (size_t i = 0; i < sizeof sides / sizeof *sides; ++i) {
-            for (size_t k = 0; k < sizeof layouts / sizeof *layouts; ++k) {
-                (void)check_subject((subject)kind, sides[i][0], sides[i][1], layouts[k]);
-            }
-        }
+    enum { SIDES = sizeof sides / sizeof *sides, LAYOUTS = sizeof layouts / sizeof *layouts };
+    for (uint32_t i = 0; i < SUBJECTS * SIDES * LAYOUTS; i += step) {
+        const uint32_t *side = sides[i / LAYOUTS % SIDES];
+        (void)check_subject((subject)(i / LAYOUTS / SIDES), side[0], side[1], layouts[i % LAYOUTS]);
     }
 }
 
@@ -123,8 +121,9 @@ static void check_gain(void) {
     CHECK(check_subject(STAMPS, WIDE, LOW, TITELLUS_RGBA) < STAMPS_BYTES);
 }
 
-int main(void) {
-    check_sizes();
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
+    check_sizes(step);
     check_gain();
     return 0;
 }

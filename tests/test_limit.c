@@ -84,13 +84,14 @@ static bool is_enough(const titellus_picture *page, const uint8_t *file, size_t 
 }
 
 /* The least limit that is enough, about. Every answer on the way has to be the same each time. */
-static size_t least_limit(const titellus_picture *page, const uint8_t *file, size_t size, uint32_t threads) {
+static size_t least_limit(const titellus_picture *page, const uint8_t *file, size_t size, uint32_t threads,
+                          uint32_t step) {
     size_t low = 0;
     size_t high = (size_t)LAST_LIMIT * MEBIBYTE;
     while (high - low > NEAR) {
         const size_t middle = low + (high - low) / 2U;
         const bool is_first = is_enough(page, file, size, threads, middle);
-        for (uint32_t i = 1; i < REPEATS; ++i) {
+        for (uint32_t i = 1; i < REPEATS; i += step) {
             CHECK(is_enough(page, file, size, threads, middle) == is_first);
         }
         low = is_first ? low : middle;
@@ -104,27 +105,28 @@ static size_t least_limit(const titellus_picture *page, const uint8_t *file, siz
  * that is ever enough it always has to be, so where memory is short they are read one by one. Then several threads need
  * no more than one, and on some pages less.
  */
-static bool is_same_answer(const titellus_picture *page) {
+static bool is_same_answer(const titellus_picture *page, uint32_t step) {
     uint8_t *file = NULL;
     size_t size = 0;
     CHECK(titellus_write(page, NULL, &file, &size) == TITELLUS_OK);
-    const size_t of_one = least_limit(page, file, size, 1U);
-    const size_t of_many = least_limit(page, file, size, 8U);
+    const size_t of_one = least_limit(page, file, size, 1U, step);
+    const size_t of_many = least_limit(page, file, size, 8U, step);
     CHECK(of_many <= of_one);
     titellus_free(file);
     return of_many == of_one;
 }
 
-static void check_same_answers(const titellus_picture *noise) {
-    for (uint32_t seed = 1; seed <= PAGES; ++seed) {
+static void check_same_answers(const titellus_picture *noise, uint32_t step) {
+    for (uint32_t seed = 1; seed <= PAGES; seed += step) {
         const titellus_picture page = draw_page(seed, MOST_SIDE);
-        (void)is_same_answer(&page);
+        (void)is_same_answer(&page, step);
         free((void *)(uintptr_t)page.pixels);
     }
-    CHECK(!is_same_answer(noise) || !tit_cpu_has_vectors()); /* without vectors all pieces are single groups */
+    CHECK(!is_same_answer(noise, step) || !tit_cpu_has_vectors()); /* without vectors all pieces are single groups */
 }
 
-int main(void) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     static uint8_t noise[HEIGHT][WIDTH][3];
     uint32_t random = 1U;
     for (uint32_t i = 0; i < HEIGHT * WIDTH * 3U; ++i) {
@@ -136,10 +138,10 @@ int main(void) {
     uint8_t *file = NULL;
     size_t size = 0;
     CHECK(titellus_write(&picture, NULL, &file, &size) == TITELLUS_OK);
-    for (size_t limit = FIRST_LIMIT; limit <= LAST_LIMIT; limit += STEP) {
+    for (size_t limit = FIRST_LIMIT; limit <= LAST_LIMIT; limit += STEP * step) {
         check_limit(file, size, limit, noise[0][0]);
     }
     titellus_free(file);
-    check_same_answers(&picture);
+    check_same_answers(&picture, step);
     return 0;
 }

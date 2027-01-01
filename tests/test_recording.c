@@ -917,17 +917,24 @@ static void check_made(uint32_t seed) {
     }
 }
 
-/* Arguments: the first number, and how many recordings and broken files there are. */
+/*
+ * Arguments: the first number, how many recordings and broken files there are, and a step. Any but 1 leaves out a film
+ * and the longest recording, and makes the next one shorter.
+ */
 int main(int argc, char **argv) {
     const uint32_t first = (argc > 1) ? (uint32_t)strtoul(argv[1], NULL, 10) : 1U;
     const uint32_t movies = (argc > 2) ? (uint32_t)strtoul(argv[2], NULL, 10) : 60U;
     const uint32_t broken = (argc > 3) ? (uint32_t)strtoul(argv[3], NULL, 10) : 150U;
+    const uint32_t step = (argc > 4) ? (uint32_t)strtoul(argv[4], NULL, 10) : 1U;
+    CHECK(step > 0U);
     check_calls();
     check_many_colours();
-    check_film();
     check_other_sums();
-    check_long(1U, 700U, 72U, 80U);
-    check_long(1300U, 2590U, 72U, 80U); /* so many without a full one behind it that some starts are forgotten */
+    check_long(1U, 700U / step, 72U, 80U);
+    if (step == 1U) {
+        check_film();
+        check_long(1300U, 2590U, 72U, 80U); /* so many without a full one behind it that some starts are forgotten */
+    }
     check_long(1300U, 3U, 256U, 256U); /* where the first frame needs the most */
     for (uint32_t i = 0; i < movies; ++i) {
         check_movie(first + i);

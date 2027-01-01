@@ -83,8 +83,9 @@ static titellus_status read_rows(const uint8_t *data, size_t size, const make_pl
     return status;
 }
 
-int main(void) {
-    for (uint32_t seed = 0; seed < PLANES; ++seed) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
+    for (uint32_t seed = 0; seed < PLANES; seed += step) {
         maker m;
         maker_open(&m, seed, 0U);
         const make_plane p = draw_plane(&m);

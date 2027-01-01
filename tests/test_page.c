@@ -110,17 +110,18 @@ int main(int count, char **arguments) {
     const uint32_t first = (count > 1) ? (uint32_t)strtoul(arguments[1], NULL, 10) : 1U;
     const uint32_t pages = (count > 2) ? (uint32_t)strtoul(arguments[2], NULL, 10) : PAGES;
     const uint32_t most_side = (count > 3) ? (uint32_t)strtoul(arguments[3], NULL, 10) : MOST_SIDE;
+    const uint32_t photographs = (count > 4) ? (uint32_t)strtoul(arguments[4], NULL, 10) : PHOTOGRAPHS;
     check_filled();
     for (uint32_t i = 0; i < pages; ++i) {
-        if (count > 1) {
+        if (pages > PAGES) {
             fprintf(stderr, "\r%u", first + i);
         }
         check_page(first + i, draw_page(first + i, most_side));
     }
-    for (uint32_t i = 0; i < PHOTOGRAPHS; ++i) {
+    for (uint32_t i = 0; i < photographs; ++i) {
         check_page(first + i, draw_photograph(first + i, 2U * MOST_SIDE));
     }
-    if (count > 1) {
+    if (pages > PAGES) {
         fprintf(stderr, "\n");
     }
     return 0;

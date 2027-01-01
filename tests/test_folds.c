@@ -246,7 +246,8 @@ static void check_icon(subject kind, bool must_be_one) {
     free(pixels);
 }
 
-int main(void) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     check_strips(DIAGRAM, 700U, 500U, (tit_region){.width = 700U, .height = 500U}, true);
     check_strips(DIAGRAM, 1500U, 333U, (tit_region){.x = 67U, .y = 96U, .width = 1301U, .height = 230U}, true);
     check_strips(DIAGRAM, 300U, 200U, (tit_region){.x = 25U, .y = 30U, .width = 30U, .height = 30U}, false);
@@ -259,7 +260,7 @@ int main(void) {
     check_icon(SPRITES, false);
     check_icon(DIAGRAM, false);
     static const titellus_layout layouts[] = {TITELLUS_RGB, TITELLUS_BGR, TITELLUS_RGBA, TITELLUS_BGRA};
-    for (uint32_t i = 0; i < sizeof layouts / sizeof *layouts; ++i) {
+    for (uint32_t i = 0; i < sizeof layouts / sizeof *layouts; i += step) {
         (void)check_file(DIAGRAM, 1100U, 700U, layouts[i]);
         (void)check_file(DIAGRAM, 97U, 1500U, layouts[i]);
     }
@@ -269,7 +270,7 @@ int main(void) {
     (void)check_file(ICON, 1U, 66000U, TITELLUS_RGBA);
     (void)check_file(ICON, 2200U, 33U, TITELLUS_RGBA);
     (void)check_file(SPRITES, 700U, 700U, TITELLUS_RGBA);
-    for (uint32_t curve = 0; curve < DEEP_CURVES; ++curve) {
+    for (uint32_t curve = 0; curve < DEEP_CURVES; curve += step) {
         check_deep(DIAGRAM, TITELLUS_RGB16, 16U, (deep_curve)curve);
         check_deep(DIAGRAM, TITELLUS_GREY16, 12U, (deep_curve)curve);
         check_deep(ICON, TITELLUS_BGRA16, 10U, (deep_curve)curve);

@@ -255,9 +255,10 @@ static void check_many_letters(void) {
 }
 
 /* With little memory a page becomes several frames, the first of which are there before its last rows. */
-static void check_parts(void) {
-    for (page_kind kind = PAGE_TEXT; kind < PAGE_KINDS; ++kind) {
-        const titellus_picture page = draw(kind, 9000U + (uint32_t)kind);
+static void check_parts(uint32_t rows, uint32_t step) {
+    for (uint32_t i = 0; i < PAGE_KINDS; i += step) {
+        const page_kind kind = (page_kind)((PAGE_MIXED + i) % PAGE_KINDS);
+        const titellus_picture page = draw(kind, rows + (uint32_t)kind);
         bool is_early = false;
         (void)check_page(&page, LITTLE_MEMORY, 10U + (uint32_t)kind, &is_early);
         CHECK(kind != PAGE_MIXED || is_early);
@@ -266,10 +267,10 @@ static void check_parts(void) {
 }
 
 /* What the colours are is said once, before all parts. Grey is held whole, whatever the limit. */
-static void check_kinds_of_pictures(void) {
+static void check_kinds_of_pictures(uint32_t rows) {
     static const titellus_colour display_p3 = {.primaries = 12U, .transfer = 13U};
     const titellus_options options = {.threads = 3U, .memory = LITTLE_MEMORY};
-    titellus_picture page = draw(PAGE_CLEAR, 5000U);
+    titellus_picture page = draw(PAGE_CLEAR, rows);
     page.colour = &display_p3;
     page.is_multiplied = true;
     for (uint32_t is_grey = 0; is_grey < 2U; ++is_grey) {
@@ -293,8 +294,8 @@ static void check_kinds_of_pictures(void) {
     free((void *)(uintptr_t)page.pixels);
 }
 
-static void check_random_pages(void) {
-    for (uint32_t seed = 0; seed < RANDOM_PAGES; ++seed) {
+static void check_random_pages(uint32_t step) {
+    for (uint32_t seed = 0; seed < RANDOM_PAGES; seed += step) {
         const titellus_picture page = draw_page(7000U + seed, 1100U);
         bool is_early = false;
         (void)check_page(&page, 1U + seed % 3U * LITTLE_MEMORY / 4U, seed, &is_early);
@@ -303,7 +304,7 @@ static void check_random_pages(void) {
 }
 
 /* Files of several parts with some wrong bits are read or refused in good order. */
-static void check_damage(void) {
+static void check_damage(uint32_t step) {
     const titellus_picture page = draw(PAGE_CLEAR, 1500U);
     const titellus_options options = {.threads = 1U, .memory = 1U};
     uint8_t *file = NULL;
@@ -313,7 +314,7 @@ static void check_damage(void) {
     uint8_t *pixels = malloc(page.stride * page.height);
     CHECK(damaged != NULL && pixels != NULL);
     uint32_t refused = 0;
-    for (uint32_t seed = 0; seed < DAMAGED_FILES; ++seed) {
+    for (uint32_t seed = 0; seed < DAMAGED_FILES; seed += step) {
         memcpy(damaged, file, size);
         for (uint32_t i = 0; i <= seed % 3U; ++i) {
             damaged[mix(seed * 8U + i) % size] ^= (uint8_t)(1U << mix(seed * 8U + i + 4U) % 8U);
@@ -327,7 +328,7 @@ static void check_damage(void) {
         }
         refused += (status != TITELLUS_OK) ? 1U : 0U;
     }
-    CHECK(refused > DAMAGED_FILES / 10U && refused < DAMAGED_FILES);
+    CHECK(refused > DAMAGED_FILES / step / 10U && refused < DAMAGED_FILES / step);
     free(pixels);
     free(damaged);
     titellus_free(file);
@@ -350,11 +351,11 @@ static bool ask(void *context) {
     return left == 0U;
 }
 
-static void check_stops(void) {
+static void check_stops(uint32_t step) {
     const titellus_picture page = draw(PAGE_CLEAR, 3000U);
     for (uint32_t threads = 1; threads <= 4U; threads += 3U) {
         bool is_done = false;
-        for (uint32_t left = 0; !is_done; left += 1U + left / 4U) {
+        for (uint32_t left = 0; !is_done; left += step + left / 4U) {
             stopper s = {.left = left};
             collected c = {.most = SIZE_MAX};
             const titellus_options options = {
@@ -377,16 +378,16 @@ static void check_stops(void) {
     free((void *)(uintptr_t)page.pixels);
 }
 
-/* Any argument leaves out the page that takes the longest. */
+/* Any step but 1 leaves out the two pages that take the longest, and makes others shorter. */
 int main(int count, char **arguments) {
-    (void)arguments;
-    check_many_letters();
-    check_parts();
-    check_kinds_of_pictures();
-    check_random_pages();
-    check_damage();
-    check_stops();
-    if (count == 1) {
+    const uint32_t step = step_of(count, arguments);
+    check_parts((step == 1U) ? 9000U : 5000U, step);
+    check_kinds_of_pictures((step == 1U) ? 5000U : 2500U);
+    check_random_pages(step);
+    check_damage(step);
+    check_stops(step);
+    if (step == 1U) {
+        check_many_letters();
         check_text();
     }
     return 0;

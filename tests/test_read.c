@@ -279,9 +279,12 @@ static void check_constant_column(void) {
     }
 }
 
-int main(void) {
+/* Any step but 1 leaves out the picture that takes the longest. */
+int main(int count, char **arguments) {
     check_constant_column();
-    check_narrow();
+    if (step_of(count, arguments) == 1U) {
+        check_narrow();
+    }
     check_large_file();
     for (size_t i = 0; i < sizeof files / sizeof *files; ++i) {
         check_file(&files[i]);

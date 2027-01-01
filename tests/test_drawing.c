@@ -122,9 +122,10 @@ static void check_tree_limit(void) {
     CHECK(leaves[0] > FEW);
 }
 
-int main(void) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
     check_tree_limit();
-    for (uint32_t i = 0; i < 2U; ++i) {
+    for (uint32_t i = 0; i < 2U; i += step) {
         const bool has_alpha = i != 0U;
         (void)check_colours(1U, SPREAD, has_alpha, true, false);
         (void)check_colours(300U, SPREAD, has_alpha, true, false);
@@ -136,7 +137,9 @@ int main(void) {
         const size_t once = check_colours(300U, APART, has_alpha, true, false);
         const size_t again = check_colours(300U, AGAIN, has_alpha, true, false);
         CHECK(again < once / 4U); /* which takes copies */
-        (void)check_colours(9000U, APART, has_alpha, true, false);
+        if (step == 1U) {
+            (void)check_colours(9000U, APART, has_alpha, true, false);
+        }
         (void)check_colours(1U, APART, has_alpha, true, false);
     }
     return 0;

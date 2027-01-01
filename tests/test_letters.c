@@ -157,14 +157,16 @@ static void check_page(uint32_t colours, uint32_t frames) {
     free(pixels);
 }
 
-int main(void) {
+/* Any step but 1 leaves out the largest sheet, which takes far longer than all others. */
+int main(int count, char **arguments) {
+    const uint32_t left_out = (step_of(count, arguments) > 1U) ? 1U : 0U;
     check_page(3U, 2U);
     check_page(12U, 1U);
     static const uint32_t sizes[][3] = {
         {16U, 112U, 128U}, {16U, 28U, 128U},   {64U, 448U, 128U},    {129U, 7U, 128U},
         {20U, 133U, 128U}, {256U, 251U, 256U}, {512U, 65000U, 128U},
     };
-    for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
+    for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes - left_out; ++i) {
         tit_pool *pool = tit_pool_open(4U, 4U, NULL); /* which owns what is left when it is closed */
         CHECK(pool != NULL);
         check_sheet(pool, sizes[i][0], sizes[i][1], sizes[i][2], false);

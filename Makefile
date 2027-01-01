@@ -95,11 +95,13 @@ $(OUT)/%.pc: %.pc.in VERSION FORCE
 	@sed -e 's|@PREFIX@|$(PREFIX)|g' -e 's|@LIBDIR@|$(PC_LIBDIR)|g' -e 's|@INCLUDEDIR@|$(PC_INCLUDEDIR)|g' \
 	    -e 's|@VERSION@|$(VERSION)|g' $< > $@
 
-# Runs every test program, side by side with -j; each says what failed and ends with a status that is not zero.
+# Runs every test program, side by side with -j; each says what failed and ends with a status that is not zero. What a
+# variable with the name of a test says is given to it as arguments.
 test: $(TESTS:=.run)
+test-programs: $(TESTS)
 
 %.run: % FORCE
-	@$<
+	@$< $($(notdir $<))
 
 check:
 	$(MAKE) --no-print-directory OUT=$(OUT)/strict WERROR=-Werror test
@@ -107,6 +109,19 @@ check:
 	$(MAKE) --no-print-directory OUT=$(OUT)/plain WERROR=-Werror CFLAGS='-O2 -DTIT_PLAIN' test
 	$(MAKE) --no-print-directory OUT=$(OUT)/weak WERROR=-Werror CFLAGS='-O2 -DTIT_WEAK_HASHES' $(OUT)/weak/tests/test_write.run \
 	    $(OUT)/weak/tests/test_grid.run
+
+# What every landing has to pass: all test programs in one build with both sanitizers, the longest ones with fewer cases
+# than in `check`. check-build compiles them without running any. The start of each test says what its arguments mean.
+FEWER = test_calls=3 test_convert=17 test_damage='0 6' test_deep=9 test_drawing=2 test_folds=4 test_grid='1 10' \
+    test_jpeg=3 test_learned=5 test_letters=2 test_limit=7 test_long=61 test_made='0 12 3 2 1 1' test_no_memory=1 \
+    test_page='1 15 900 2' test_photo=23 test_plan=5 test_pool=3 test_read=2 test_recording='1 4 10 20' test_runs=7 \
+    test_steps=7 test_stop='1 1 4 5' test_store=7 test_turns=11 test_write=13
+LANDING = --no-print-directory OUT=$(OUT)/landing WERROR=-Werror CFLAGS='-O1 -g $(SANITIZERS)'
+check-build:
+	$(MAKE) $(LANDING) test-programs
+check-landing: check-build
+	$(MAKE) $(LANDING) $(FEWER) test
+	@echo "the check of a landing passed"
 
 # Reads broken files with the sanitizers on, 24 from each made file. Other numbers in DAMAGE_FIRST give other files.
 DAMAGE_FIRST ?= 1000
@@ -169,4 +184,5 @@ clean:
 # Kept, although only named by patterns.
 .SECONDARY: $(TEST_PARTS) $(TESTS)
 
-.PHONY: all tool test check check-readers check-tool bench damage search fuzz format install install-tool clean FORCE
+.PHONY: all tool test test-programs check check-build check-landing \
+    check-readers check-tool bench damage search fuzz format install install-tool clean FORCE

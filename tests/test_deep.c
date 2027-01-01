@@ -76,8 +76,8 @@ static size_t check_picture(const titellus_picture *picture, uint32_t bits, uint
     return sizes[0];
 }
 
-static void check_pages(uint32_t first, uint32_t count, uint32_t most_side) {
-    for (uint32_t seed = first; seed < first + count; ++seed) {
+static void check_pages(uint32_t first, uint32_t count, uint32_t most_side, uint32_t step) {
+    for (uint32_t seed = first; seed < first + count; seed += step) {
         const titellus_picture page = draw_page(seed, most_side);
         const titellus_layout layout = layouts[seed % LAYOUTS];
         const uint32_t bits = deep_is_wide(layout) ? 8U + seed / LAYOUTS % 9U : 8U;
@@ -88,10 +88,10 @@ static void check_pages(uint32_t first, uint32_t count, uint32_t most_side) {
     }
 }
 
-static void check_photographs(void) {
+static void check_photographs(uint32_t step) {
     static const uint32_t depths[PHOTOGRAPHS] = {10U, 16U, 8U};
     static const titellus_layout kinds[PHOTOGRAPHS] = {TITELLUS_RGB16, TITELLUS_BGRA16, TITELLUS_GREY};
-    for (uint32_t i = 0; i < PHOTOGRAPHS; ++i) {
+    for (uint32_t i = 0; i < PHOTOGRAPHS; i += step) {
         const titellus_picture page = draw_photograph(i + 1U, LARGE_SIDE);
         const titellus_picture deep = deepen_page(&page, kinds[i], depths[i], (i < 2U) ? DEEP_NOISY : DEEP_EVEN);
         check_picture(&deep, depths[i], 3U + i);
@@ -101,8 +101,8 @@ static void check_photographs(void) {
 }
 
 /* Photographs of a few groups, some of which are narrow or low. */
-static void check_small_photographs(void) {
-    for (uint32_t i = 0; i < SMALL_PHOTOGRAPHS; ++i) {
+static void check_small_photographs(uint32_t step) {
+    for (uint32_t i = 0; i < SMALL_PHOTOGRAPHS; i += step) {
         const titellus_picture page = draw_photograph(i, SMALL_SIDE);
         const titellus_layout layout = layouts[i % LAYOUTS];
         const uint32_t bits = deep_is_wide(layout) ? 16U - i / LAYOUTS * 2U - i % 2U : 8U;
@@ -226,18 +226,19 @@ static void check_parts(uint32_t seed, bool is_photograph) {
     free((void *)(uintptr_t)page.pixels);
 }
 
-int main(void) {
-    check_pages(0U, PAGES, MOST_SIDE);
-    check_pages(PAGES, LARGE_PAGES, LARGE_SIDE);
-    check_photographs();
-    check_small_photographs();
-    for (uint32_t seed = 0; seed < STOPPED_PAGES; ++seed) {
+int main(int count, char **arguments) {
+    const uint32_t step = step_of(count, arguments);
+    check_pages(0U, PAGES, MOST_SIDE, step);
+    check_pages(PAGES, LARGE_PAGES, LARGE_SIDE, step);
+    check_photographs(step);
+    check_small_photographs(step);
+    for (uint32_t seed = 0; seed < STOPPED_PAGES; seed += step) {
         check_stops(seed, false);
     }
-    for (uint32_t seed = 0; seed < STOPPED_PHOTOGRAPHS; ++seed) {
+    for (uint32_t seed = 0; seed < STOPPED_PHOTOGRAPHS; seed += step) {
         check_stops(seed, true);
     }
-    for (uint32_t seed = 0; seed < ROW_PAGES; ++seed) {
+    for (uint32_t seed = 0; seed < ROW_PAGES; seed += step) {
         check_parts(seed, seed >= ROW_PAGES - LAYOUTS);
     }
     return 0;
