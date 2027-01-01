@@ -8,7 +8,9 @@
 #include "symbols_lanes.h"
 
 enum {
-    LOG_ALPHABET = 8,
+    LEAST_LOG_ALPHABET = 5, /* that can be written */
+    LENGTH_LOG_ALPHABET = 8, /* as the standard fixes it for the configuration of lengths */
+    LEAST_FIRST_LENGTH = 8, /* that can be written */
     TURNS = 128, /* symbols of a stream whose states are found before their bits are put */
     CODE_BITS = 10, /* about what a code takes besides its frequencies */
     LANES = 8,
@@ -239,8 +241,43 @@ bool tit_group_contexts(tit_codes *codes, const tit_counts *counts, uint32_t con
     return true;
 }
 
+/*
+ * The tokens as they are written. Those of lengths stand right behind those of the numbers that there are: the fewer
+ * tokens, the smaller the tables of readers.
+ */
+typedef struct alphabet {
+    uint32_t log_size;
+    uint32_t first_length;
+    uint32_t lengths;
+} alphabet;
+
+static alphabet choose_alphabet(const tit_codes *codes, const tit_counts *counts, uint32_t contexts,
+                                const tit_stream_kind *kind) {
+    const uint32_t border = kind->has_copies ? TIT_FIRST_LENGTH : TIT_TOKENS;
+    uint32_t numbers = LEAST_FIRST_LENGTH;
+    uint32_t end = border;
+    for (uint32_t c = 0; c < contexts; ++c) {
+        for (uint32_t t = numbers; t < border; ++t) {
+            numbers = (counts->of[c][t] != 0U) ? t + 1U : numbers;
+        }
+        for (uint32_t t = end; t < TIT_TOKENS; ++t) {
+            end = (counts->of[c][t] != 0U) ? t + 1U : end;
+        }
+    }
+    alphabet a = {.log_size = LEAST_LOG_ALPHABET, .first_length = numbers, .lengths = end - border};
+    for (uint32_t k = 0; k < codes->count; ++k) { /* no split may be larger */
+        const uint32_t split = (kind->configs != NULL) ? kind->configs[k].split : kind->config.split;
+        a.log_size = (split > a.log_size) ? split : a.log_size;
+    }
+    while (1U << a.log_size < numbers + a.lengths) {
+        a.log_size += 1U;
+    }
+    return a;
+}
+
 /* Describes the codes one by one, each in an output of its own. */
 typedef struct code_work {
+    alphabet tokens;
     tit_codes *codes;
     const tit_counts *counts;
     uint32_t contexts;
@@ -251,20 +288,29 @@ typedef struct code_work {
 static void put_code(void *context, uint32_t worker, uint32_t index) {
     code_work *w = context;
     (void)worker;
+    const alphabet *a = &w->tokens;
     uint32_t sum[TIT_ANS_ALPHABET] = {0};
     for (uint32_t c = 0; c < w->contexts; ++c) {
-        for (uint32_t t = 0; w->codes->map[c] == index && t < TIT_TOKENS; ++t) {
-            sum[t] += w->counts->of[c][t];
+        const uint32_t *own = w->counts->of[c];
+        for (uint32_t t = 0; w->codes->map[c] == index && t < a->first_length; ++t) {
+            sum[t] += own[t];
+        }
+        for (uint32_t i = 0; w->codes->map[c] == index && i < a->lengths; ++i) {
+            sum[a->first_length + i] += own[TIT_FIRST_LENGTH + i];
         }
     }
-    if (!tit_put_ans_code(&w->outputs[index], sum, LOG_ALPHABET, &w->codes->codes[index])) {
+    tit_ans_code *code = &w->codes->codes[index];
+    if (!tit_put_ans_code(&w->outputs[index], sum, a->log_size, code)) {
         atomic_store(&w->failed, true);
+    }
+    for (uint32_t i = a->lengths; i-- > 0U;) { /* back to where symbols have them, the last first */
+        code->symbols[TIT_FIRST_LENGTH + i] = code->symbols[a->first_length + i];
     }
 }
 
-static bool put_all_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_counts *counts,
-                          uint32_t contexts) {
-    code_work w = {.codes = codes, .counts = counts, .contexts = contexts};
+static bool put_all_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_counts *counts, uint32_t contexts,
+                          alphabet tokens) {
+    code_work w = {.tokens = tokens, .codes = codes, .counts = counts, .contexts = contexts};
     w.outputs = tit_new_zeroed(codes->count, sizeof *w.outputs);
     if (w.outputs == NULL) {
         return false;
@@ -286,11 +332,12 @@ bool tit_put_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_co
     if (codes->codes == NULL || !tit_bits_reserve(out, 32U)) {
         return false;
     }
+    const alphabet tokens = choose_alphabet(codes, counts, contexts, kind);
     tit_put(out, kind->has_copies ? 1U : 0U, 1U);
     if (kind->has_copies) {
-        tit_put_u32(out, &first_length_field, TIT_FIRST_LENGTH);
+        tit_put_u32(out, &first_length_field, tokens.first_length);
         tit_put(out, 0U, 2U); /* copies of at least three */
-        if (!tit_put_uint_config(out, tit_length_config, LOG_ALPHABET)) {
+        if (!tit_put_uint_config(out, tit_length_config, LENGTH_LOG_ALPHABET)) {
             return false;
         }
     }
@@ -301,15 +348,15 @@ bool tit_put_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_co
         return false;
     }
     tit_put(out, 0U, 1U); /* not prefix codes */
-    tit_put(out, LOG_ALPHABET - 5U, 2U);
+    tit_put(out, tokens.log_size - LEAST_LOG_ALPHABET, 2U);
     const uint32_t distances = kind->has_copies ? kind->map[kind->contexts - 1U] : UINT32_MAX;
     for (uint32_t k = 0; k < codes->count; ++k) {
         const tit_uint_config own = (kind->configs != NULL) ? kind->configs[k] : kind->config;
-        if (!tit_put_uint_config(out, (k == distances) ? tit_distance_config : own, LOG_ALPHABET)) {
+        if (!tit_put_uint_config(out, (k == distances) ? tit_distance_config : own, tokens.log_size)) {
             return false;
         }
     }
-    return put_all_codes(out, pool, codes, counts, contexts);
+    return put_all_codes(out, pool, codes, counts, contexts, tokens);
 }
 
 /*
