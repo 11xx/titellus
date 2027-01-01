@@ -18,6 +18,8 @@ enum {
     UNSEEN_BITS = 14, /* of a token that a code does not have yet */
     TABLE_BITS = 4, /* and each symbol, besides half its frequency's logarithm */
     LEAST_LANES = 5, /* in use, from which on vectors are quicker */
+    AT_A_TIME = 1 << 12, /* symbols of a stream between two looks at the room for it */
+    USUAL = 8, /* so many symbols mostly take less than the longest one of them may */
 };
 
 bool tit_symbols_reserve(tit_symbols *s, size_t more) {
@@ -416,12 +418,8 @@ TIT_AVX2 static void add_steps_avx2(tit_stream_end *streams, uint32_t count, uin
 }
 #endif
 
-/* Writes the same number of symbols of each stream, as many as the shortest one has left. */
-static void add_symbols(tit_stream_end *streams, uint32_t count, const tit_ans_code *const *code_of) {
-    size_t left = streams[0].left;
-    for (uint32_t k = 1; k < count; ++k) {
-        left = (streams[k].left < left) ? streams[k].left : left;
-    }
+/* Writes the same number of symbols of each stream. */
+static void add_symbols(tit_stream_end *streams, uint32_t count, size_t left, const tit_ans_code *const *code_of) {
     while (left > 0U) {
         const uint32_t steps = (left < TURNS) ? (uint32_t)left : (uint32_t)TURNS;
         left -= steps;
@@ -456,6 +454,10 @@ static void open_queue(stream_queue *q, tit_bits *const *out, const tit_codes *c
     }
 }
 
+static size_t least(size_t a, size_t b) {
+    return (a < b) ? a : b;
+}
+
 /* Fills up the streams of a thread, and ends those that are complete. Returns how many it has then. */
 static uint32_t fill_up(stream_queue *q, tit_stream_end *streams, uint32_t count) {
     for (uint32_t k = 0; k < q->at_once;) {
@@ -475,8 +477,8 @@ static uint32_t fill_up(stream_queue *q, tit_stream_end *streams, uint32_t count
         }
         const tit_symbols *s = q->symbols[next];
         streams[count] = (tit_stream_end){.items = s->items, .left = s->count};
-        if (!tit_tail_start(&streams[count].tail, q->out[next], s->count) ||
-            !tit_tail_reserve(&streams[count].tail, s->count + 2U)) {
+        if (!tit_tail_start(&streams[count].tail, q->out[next], 0U) ||
+            !tit_tail_reserve(&streams[count].tail, least(s->count, AT_A_TIME) + TIT_SYMBOL_LANES + s->count / USUAL)) {
             atomic_store(&q->failed, true);
             return 0;
         }
@@ -488,18 +490,32 @@ static uint32_t fill_up(stream_queue *q, tit_stream_end *streams, uint32_t count
     return count;
 }
 
-#if TIT_X86
-/* Writes symbols of all streams until one of them is complete. */
-static void add_in_lanes(const stream_queue *q, tit_stream_end *streams, uint32_t count) {
-    tit_stream_end *lanes[TIT_SYMBOL_LANES] = {NULL};
-    size_t left = streams[0].left;
+/* Writes symbols of the first streams until one of them is complete, or for a while. False without memory. */
+static bool add_to_streams(const stream_queue *q, tit_stream_end *streams, uint32_t count) {
+    const bool in_lanes = q->has_lanes && count >= LEAST_LANES;
+    count = (in_lanes || count < TIT_STREAMS_AT_ONCE) ? count : TIT_STREAMS_AT_ONCE;
+    size_t left = AT_A_TIME;
     for (uint32_t k = 0; k < count; ++k) {
-        lanes[k] = &streams[k];
-        left = (streams[k].left < left) ? streams[k].left : left;
+        left = least(left, streams[k].left);
     }
-    tit_symbol_lanes_put(&q->lanes, lanes, left);
-}
+    for (uint32_t k = 0; k < count; ++k) {
+        if (!tit_tail_reserve(&streams[k].tail, left + 2U)) {
+            return false;
+        }
+    }
+#if TIT_X86
+    if (in_lanes) {
+        tit_stream_end *lanes[TIT_SYMBOL_LANES] = {NULL};
+        for (uint32_t k = 0; k < count; ++k) {
+            lanes[k] = &streams[k];
+        }
+        tit_symbol_lanes_put(&q->lanes, lanes, left);
+        return true;
+    }
 #endif
+    add_symbols(streams, count, left, q->code_of);
+    return true;
+}
 
 static void put_queue(void *context, uint32_t worker, uint32_t index) {
     stream_queue *q = context;
@@ -507,13 +523,10 @@ static void put_queue(void *context, uint32_t worker, uint32_t index) {
     (void)worker;
     (void)index;
     for (uint32_t count = fill_up(q, streams, 0U); count > 0U; count = fill_up(q, streams, count)) {
-#if TIT_X86
-        if (q->has_lanes && count >= LEAST_LANES) {
-            add_in_lanes(q, streams, count);
-            continue;
+        if (!add_to_streams(q, streams, count)) {
+            atomic_store(&q->failed, true);
+            return;
         }
-#endif
-        add_symbols(streams, (count < TIT_STREAMS_AT_ONCE) ? count : TIT_STREAMS_AT_ONCE, q->code_of);
     }
 }
 

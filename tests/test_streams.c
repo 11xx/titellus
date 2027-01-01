@@ -14,6 +14,7 @@
 enum {
     MOST_STREAMS = 40,
     MOST_SYMBOLS = 700,
+    LONG = 15000, /* symbols, for which room is made again and again */
     CONTEXTS = 9,
     ROUNDS = 60,
     SPARE = 16, /* bytes of a stream before its symbols */
@@ -32,7 +33,9 @@ static uint32_t draw_number(uint32_t *random, uint32_t most_bits) {
 
 static void fill(tit_symbols *s, tit_counts *counts, uint32_t *random, uint32_t most_bits) {
     *s = (tit_symbols){.counts = counts};
-    const uint32_t count = (next(random) % 5U == 0U) ? next(random) % 12U : next(random) % MOST_SYMBOLS;
+    static const uint32_t most[8] = {12U,          12U,          MOST_SYMBOLS, MOST_SYMBOLS,
+                                     MOST_SYMBOLS, MOST_SYMBOLS, MOST_SYMBOLS, LONG};
+    const uint32_t count = next(random) % most[next(random) % 8U];
     CHECK(tit_symbols_reserve(s, count));
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t context = next(random) % CONTEXTS;

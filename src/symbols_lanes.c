@@ -10,6 +10,7 @@
 enum {
     LANES = TIT_SYMBOL_LANES,
     FREQ_AT = TIT_ANS_LOG_SCALE, /* in the rest of a symbol, above where its places start */
+    AHEAD = 10 * 64, /* bytes of symbols that are fetched before they are needed */
     GIVEN = 16, /* bits that a state gives up at once */
     MOST_HELD = 56, /* bits that may join those which are left of a byte */
     /* From one code to the next, in places. */
@@ -159,6 +160,9 @@ TIT_AVX2 static inline void put_eight(const tit_symbol_lanes *l, const tit_symbo
     enum { HALF = LANES / 2 }; /* symbols of a stream in a vector */
     __m256i values[LANES];
     __m256i counts[LANES];
+    for (uint32_t i = 0; i < LANES; ++i) { /* far more than the nearest caches hold, and too many lists to foresee */
+        _mm_prefetch((const void *)((uintptr_t)(items[i] + at) - AHEAD), _MM_HINT_T0);
+    }
     for (uint32_t half = 2; half-- > 0U;) {
         __m256i v[LANES];
         for (uint32_t i = 0; i < LANES; ++i) {
