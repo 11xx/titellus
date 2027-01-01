@@ -4,6 +4,7 @@
 #include "read_header.h"
 #include "read_modular.h"
 #include "read_patches.h"
+#include "read_tints.h"
 
 /*
  * A frame of a file that is being read: what its header says, the part that all groups share, and the samples that are
@@ -54,7 +55,7 @@ typedef struct tit_read_frame {
     uint32_t ink_bytes; /* samples of a pixel in it, 3 or 4 */
     int32_t ink_planes[4]; /* the plane of each of them */
     uint8_t *mixes; /* for each group a tit_mix_state */
-    uint64_t *tints; /* or null; the ink that the numbers of a palette stand for, and one more */
+    tit_tints tints; /* or none; the ink that the numbers of a palette stand for */
 } tit_read_frame;
 
 /* What drawing a frame needs from the picture that it belongs to. */

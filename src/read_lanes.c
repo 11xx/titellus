@@ -988,7 +988,7 @@ bool tit_lane_plan_suits(const tit_lane_plan *plan, uint32_t groups) {
 }
 
 uint32_t tit_lane_plan_groups(const tit_lane_plan *plan, uint32_t groups, uint32_t threads) {
-    if (plan->sets != NULL) {
+    if (plan->sets != NULL || plan->numbers != NULL) {
         return TIT_LANES;
     }
     /* Twice the lanes take little longer than one half, of pairs next to nothing, but they leave less for threads. */
@@ -1023,9 +1023,6 @@ titellus_status tit_lanes_read(const tit_frame_context *c, const tit_read_frame 
     b->samples = NULL;
     b->width = 0;
     b->height = 0;
-    if (plan->numbers != NULL) {
-        return tit_numbers_read(c, frame, plan->numbers, b);
-    }
     if (plan->levels != NULL) {
         return tit_levels_read(c, frame, plan, b);
     }
@@ -1089,17 +1086,6 @@ void tit_lanes_close(tit_guard *guard, tit_lane_batch *batch) {
         tit_guard_free(guard, batch->samples - batch->lanes);
         batch->samples = NULL;
     }
-    for (uint32_t i = 0; i < TIT_MOST_LANES / LANES; ++i) {
-        tit_lane_numbers *n = &batch->numbers[i];
-        tit_guard_free(guard, (n->samples != NULL) ? n->samples - LANES : NULL);
-        tit_guard_free(guard, (n->palettes != NULL) ? n->palettes - LANES : NULL);
-        *n = (tit_lane_numbers){0};
-    }
-    for (uint32_t i = 0; i < TIT_MOST_LANES; ++i) {
-        tit_guard_free(guard, batch->colours[i].places);
-        batch->colours[i].places = NULL;
-    }
-    tit_guard_free(guard, batch->tints);
     tit_pairs_close(guard, batch->pairs);
 }
 

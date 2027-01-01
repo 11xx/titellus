@@ -8,32 +8,10 @@
 
 enum {
     PLACES = 4,
-    LANE_ROWS = 256, /* of one lane at a time that are stored before they are packed; each turn looks up its colours */
-    SHARED_ROWS = 32, /* the same for all lanes at once, when these have the same colours */
-    BATCH_ROWS = 8, /* and when they hold samples */
+    BATCH_ROWS = 8, /* of all lanes that are stored before they are packed */
     ROWS_AHEAD = 2, /* that are asked for before they are written */
     CACHE_LINE = 64,
 };
-
-/* The ink of a palette, low bytes first, and a last one for numbers outside of it. False when one needs more bits. */
-static bool fill_tints(tit_read_frame *sheet) {
-    const tit_plane *palette = &sheet->shared.planes[0];
-    for (uint32_t i = 0; i < palette->width; ++i) {
-        uint8_t pixel[2U * PLACES] = {0};
-        for (uint32_t k = 0; k < PLACES; ++k) {
-            const int32_t plane = sheet->ink_planes[k];
-            const int32_t v = (plane == TIT_NO_ALPHA) ? 0 : palette->data[(size_t)plane * palette->stride + i];
-            if (v < INT16_MIN || v > INT16_MAX) {
-                return false;
-            }
-            pixel[k] = (uint8_t)((uint32_t)v & UINT8_MAX);
-            pixel[PLACES + k] = (uint8_t)((uint32_t)v >> 8U & UINT8_MAX);
-        }
-        memcpy(&sheet->tints[i], pixel, sizeof pixel);
-    }
-    sheet->tints[palette->width] = 0U;
-    return true;
-}
 
 uint8_t *tit_sheet_room(const tit_frame_context *context, const tit_frame_header *header, uint32_t bytes) {
     const size_t pixels = (size_t)header->width * header->height;
@@ -60,19 +38,22 @@ titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_
     memset(tit_ink_at(sheet, 0U, f->height), 0, TIT_INK_SPARE);
     memset(sheet->mixes, TIT_MIX_NONE, tit_frame_groups(f));
     memcpy(sheet->ink_planes, planes, sizeof sheet->ink_planes);
-    tit_guard_free(guard, sheet->tints);
-    sheet->tints = NULL;
-    if (tit_frame_is_indexed(context, sheet)) {
-        sheet->tints = tit_guard_alloc(guard, (size_t)sheet->shared.planes[0].width + 1U, sizeof *sheet->tints);
-        if (sheet->tints == NULL) {
-            return tit_guard_status(guard);
-        }
-        if (!fill_tints(sheet)) {
-            tit_guard_free(guard, sheet->tints);
-            sheet->tints = NULL;
-        }
-    }
+    tit_tints_close(guard, &sheet->tints);
     return TITELLUS_OK;
+}
+
+tit_tint_kind tit_sheet_tint_kind(const tit_read_frame *sheet) {
+    tit_tint_kind kind = {.is_ink = true};
+    memcpy(kind.planes, sheet->ink_planes, sizeof kind.planes);
+    return kind;
+}
+
+titellus_status tit_sheet_mix(const tit_frame_context *context, tit_read_frame *sheet) {
+    if (tit_frame_is_indexed(context, sheet) && sheet->tints.low == NULL) {
+        const tit_tint_kind kind = tit_sheet_tint_kind(sheet);
+        sheet->tints = tit_tints_mix(context->guard, &sheet->shared.planes[0], &kind);
+    }
+    return tit_guard_status(context->guard);
 }
 
 /* Where the rows of numbers of a group go. */
@@ -90,10 +71,15 @@ static inline __attribute__((always_inline)) bool put_tints(const tit_read_frame
     uint32_t outside = 0;
     for (size_t x = 0; x < width; ++x) {
         const uint32_t n = (uint32_t)numbers[x];
-        const uint8_t *tint = (const uint8_t *)&sheet->tints[(n < count) ? n : count];
+        const uint32_t safe = (n < count) ? n : count;
         outside |= (n >= count) ? 1U : 0U;
-        memcpy(low + x * bytes, tint, bytes);
-        memcpy(high + x * bytes, tint + PLACES, bytes);
+        memcpy(low + x * bytes, &sheet->tints.low[safe], bytes);
+        if (sheet->tints.high != NULL) {
+            memcpy(high + x * bytes, &sheet->tints.high[safe], bytes);
+        }
+    }
+    if (sheet->tints.high == NULL) {
+        memset(high, 0, (size_t)width * bytes);
     }
     return outside == 0U;
 }
@@ -133,7 +119,7 @@ static bool split_planes(const tit_read_frame *sheet, const tit_plane *planes, t
 
 static titellus_status read_group(const tit_frame_context *context, tit_read_frame *sheet, uint32_t group) {
     const tit_area area = tit_area_of_group(&sheet->header, group);
-    if (sheet->tints != NULL) {
+    if (sheet->tints.low != NULL) {
         tint_writer w = {.sheet = sheet, .area = area, .fits = true};
         const tit_row_sink sink = {.take = take_numbers, .context = &w};
         const titellus_status status = tit_frame_read_indices(context, sheet, group, &sink);
@@ -212,7 +198,6 @@ TIT_AVX2 static void split_row_avx2(const int16_t *from, uint32_t width, uint32_
 typedef struct lane_passage {
     int16_t *samples; /* room for the rows of a turn, those of each lane together */
     size_t stride; /* numbers from one row to the next */
-    uint32_t lanes; /* of a turn */
     uint32_t rows;
 } lane_passage;
 
@@ -242,13 +227,13 @@ static void split_rows(const tit_read_frame *sheet, const tit_lane_target *t, ti
     }
 }
 
-/* Stores the rows of a turn that begins at a lane and a row, and splits them. Lanes that do not fit are marked. */
+/* Stores the rows of a turn that begins at a row, and splits them. Lanes that do not fit are marked. */
 static void pass_rows(const tit_frame_context *context, const tit_read_frame *sheet, tit_lane_batch *b,
-                      const lane_passage *p, uint32_t first, uint32_t top) {
+                      const lane_passage *p, uint32_t top) {
     tit_lane_target targets[TIT_MOST_LANES] = {0};
     tit_area places[TIT_MOST_LANES] = {0};
     tit_lane_batch turn = *b;
-    const bool is_direct = b->tints == NULL && b->pairs == NULL; /* samples stand there row by row */
+    const bool is_direct = b->pairs == NULL; /* samples stand there row by row */
     if (is_direct) {
         turn.samples += top * turn.row;
         turn.height = (turn.height - top < p->rows) ? turn.height - top : p->rows;
@@ -257,7 +242,7 @@ static void pass_rows(const tit_frame_context *context, const tit_read_frame *sh
         tit_area a = tit_area_of_group(&sheet->header, b->groups[i]);
         const uint32_t left = (a.height > top) ? a.height - top : 0U;
         targets[i].mixed = p->samples; /* tells the kind also where nothing is stored */
-        turn.done[i] = b->done[i] && i >= first && i - first < p->lanes && left > 0U;
+        turn.done[i] = b->done[i] && left > 0U;
         if (!turn.done[i]) {
             continue;
         }
@@ -265,7 +250,7 @@ static void pass_rows(const tit_frame_context *context, const tit_read_frame *sh
         a.height = (left < p->rows) ? left : p->rows;
         places[i] = a;
         targets[i] = (tit_lane_target){
-            .mixed = p->samples + (i - first) * p->rows * p->stride,
+            .mixed = p->samples + (size_t)i * p->rows * p->stride,
             .mixed_stride = (ptrdiff_t)p->stride,
             .part = {.top = is_direct ? 0U : top, .width = a.width, .height = a.height},
         };
@@ -284,36 +269,54 @@ static void pass_rows(const tit_frame_context *context, const tit_read_frame *sh
 
 /* Brings what the lanes have read to the sheet, in turns that are small enough for the cache where that is possible. */
 static titellus_status store_batch(const tit_frame_context *context, const tit_read_frame *sheet, tit_lane_batch *b) {
-    lane_passage p = {.lanes = 1U, .rows = LANE_ROWS};
+    lane_passage p = {.rows = BATCH_ROWS};
     uint32_t width = 0;
     uint32_t height = 0;
-    bool share_colours = true;
     for (uint32_t i = 0; i < b->count; ++i) {
         const tit_area a = tit_area_of_group(&sheet->header, b->groups[i]);
         width = (a.width > width) ? a.width : width;
         height = (a.height > height) ? a.height : height;
-        share_colours = share_colours && b->colours[i].own == NULL && b->colours[i].places == NULL;
     }
     if (b->pairs != NULL) { /* these can be stored only once */
-        p.lanes = b->count;
         p.rows = height;
-    } else if (b->tints == NULL || share_colours) {
-        p.lanes = b->count;
-        p.rows = (b->tints == NULL) ? BATCH_ROWS : SHARED_ROWS;
     }
     p.rows = (p.rows < height) ? p.rows : height;
     p.stride = (size_t)width * PLACES;
-    p.samples = tit_guard_alloc(context->guard, (size_t)p.lanes * p.rows, p.stride * sizeof *p.samples);
+    p.samples = tit_guard_alloc(context->guard, (size_t)b->count * p.rows, p.stride * sizeof *p.samples);
     if (p.samples == NULL) {
         return tit_guard_status(context->guard);
     }
-    for (uint32_t first = 0; first < b->count; first += p.lanes) {
-        for (uint32_t top = 0; top < height; top += p.rows) {
-            pass_rows(context, sheet, b, &p, first, top);
-        }
+    for (uint32_t top = 0; top < height; top += p.rows) {
+        pass_rows(context, sheet, b, &p, top);
     }
     tit_guard_free(context->guard, p.samples);
     return TITELLUS_OK;
+}
+
+void tit_sheet_aim(const tit_read_frame *sheet, const uint32_t *groups, uint32_t count, tit_number_target *targets) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const tit_area a = tit_area_of_group(&sheet->header, groups[i]);
+        targets[i] = (tit_number_target){
+            .to = tit_ink_at(sheet, a.left, a.top),
+            .stride = (ptrdiff_t)(2U * tit_ink_stride(sheet)),
+            .high = tit_ink_stride(sheet),
+            .pixel_bytes = sheet->ink_bytes,
+            .part = {.width = a.width, .height = a.height},
+        };
+    }
+}
+
+titellus_status tit_sheet_finish(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
+                                 uint32_t count, const bool *done) {
+    titellus_status status = TITELLUS_OK;
+    for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
+        if (done[i]) {
+            sheet->mixes[groups[i]] = TIT_MIX_DONE;
+        } else {
+            status = read_group(context, sheet, groups[i]);
+        }
+    }
+    return status;
 }
 
 titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
@@ -328,14 +331,7 @@ titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame 
         }
         tit_lanes_close(context->guard, &b);
     }
-    for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
-        if (b.done[i]) {
-            sheet->mixes[groups[i]] = TIT_MIX_DONE;
-        } else {
-            status = read_group(context, sheet, groups[i]);
-        }
-    }
-    return status;
+    return (status == TITELLUS_OK) ? tit_sheet_finish(context, sheet, groups, count, b.done) : status;
 }
 
 bool tit_sheet_has(const tit_read_frame *sheet, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {

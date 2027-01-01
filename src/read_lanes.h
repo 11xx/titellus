@@ -33,29 +33,13 @@ typedef struct tit_lane_plan {
     uint32_t channels;
     uint32_t log_alphabet;
     tit_lane_slot *slots; /* of one code behind the other, and all of them again, marked, for the gradient */
-    struct tit_number_plan *numbers; /* or null; the groups hold palette numbers then, and nothing else here counts */
+    struct tit_number_plan
+        *numbers; /* or null; the groups hold palette numbers then, which are read in turns: see read_turns.h */
     struct tit_pairs_plan *pairs; /* or null; as with levels */
     struct tit_set_plan *sets; /* or null; as with levels, but with ANS codes */
     struct tit_level_plan *levels; /* or null; numbers have prefix codes then, and only channels counts beside it */
     tit_lane_channel of[TIT_LANE_CHANNELS];
 } tit_lane_plan;
-
-/* A palette, of which a row holds a channel of all colours: one that groups share, or a lane of those they brought. */
-typedef struct tit_lane_colours {
-    const int32_t *shared;
-    const int16_t *own;
-    size_t stride;
-    uint32_t count;
-    uint32_t shared_count; /* of the whole shared palette */
-    int32_t *places; /* or null; where the colours of a group are in the shared palette. They belong to the batch. */
-} tit_lane_colours;
-
-/* What eight groups of palette numbers leave behind. */
-typedef struct tit_lane_numbers {
-    int16_t *samples; /* or null */
-    int16_t *palettes; /* that the groups brought, or null */
-    size_t row; /* numbers from one row to the next */
-} tit_lane_numbers;
 
 /* The groups read together, and their samples or numbers: for each channel, row and column one of every lane. */
 typedef struct tit_lane_batch {
@@ -69,10 +53,6 @@ typedef struct tit_lane_batch {
     int16_t *samples;
     size_t row; /* numbers from one row to the next */
     size_t channel; /* and from one channel to the next */
-    tit_lane_numbers numbers[TIT_MOST_LANES / TIT_LANES];
-    tit_lane_colours colours[TIT_MOST_LANES]; /* of groups of palette numbers */
-    uint64_t *tints; /* room for the colours of one, and behind them for a shared palette that groups pick from */
-    uint32_t tint_count; /* of one */
     struct tit_pairs_work *pairs; /* or null; then samples are only made while they are stored */
 } tit_lane_batch;
 

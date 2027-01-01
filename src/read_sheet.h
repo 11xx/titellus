@@ -3,6 +3,7 @@
 
 #include "read_frame.h"
 #include "read_lanes.h"
+#include "read_numbers.h"
 
 /*
  * Earlier frames that patches are taken from, for the short way: their samples stand in the order of the caller's
@@ -40,6 +41,15 @@ titellus_status tit_sheet_reserve(const tit_frame_context *context, const int32_
  */
 titellus_status tit_sheet_read(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
                                uint32_t count);
+
+/* For groups of palette numbers that are read in turns: where they go, what colours become, and what is done last. */
+void tit_sheet_aim(const tit_read_frame *sheet, const uint32_t *groups, uint32_t count, tit_number_target *targets);
+tit_tint_kind tit_sheet_tint_kind(const tit_read_frame *sheet);
+titellus_status tit_sheet_finish(const tit_frame_context *context, tit_read_frame *sheet, const uint32_t *groups,
+                                 uint32_t count, const bool *done);
+
+/* For such groups that are read one by one: makes what numbers stand for. By one thread, and before all others. */
+titellus_status tit_sheet_mix(const tit_frame_context *context, tit_read_frame *sheet);
 
 /* Whether all groups that an area touches could be made ready. */
 bool tit_sheet_has(const tit_read_frame *sheet, uint32_t left, uint32_t top, uint32_t width, uint32_t height);

@@ -175,7 +175,7 @@ void tit_frame_reset(tit_guard *guard, tit_read_frame *frame, uint32_t planes) {
     tit_guard_free(guard, frame->has);
     tit_guard_free(guard, frame->ink);
     tit_guard_free(guard, frame->mixes);
-    tit_guard_free(guard, frame->tints);
+    tit_tints_close(guard, &frame->tints);
     tit_lane_plan_close(guard, frame->lanes);
     tit_slope_lanes_close(guard, frame->slopes);
     tit_modular_close(guard, &frame->shared);

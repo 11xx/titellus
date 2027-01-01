@@ -395,6 +395,33 @@ static void touch_parts(const tit_direct *d, const tit_area *parts, uint32_t cou
     }
 }
 
+void tit_direct_aim(const tit_direct *direct, const uint32_t *groups, const tit_area *parts, uint32_t count,
+                    tit_number_target *targets) {
+    for (uint32_t i = 0; i < count; ++i) {
+        const tit_area whole = tit_area_of_group(&direct->frame->header, groups[i]);
+        targets[i] = (tit_number_target){
+            .to = output_at(direct, parts[i]),
+            .stride = direct->output->step_y,
+            .pixel_bytes = (uint32_t)direct->output->step_x,
+            .part = parts[i],
+        };
+        targets[i].part.left -= whole.left;
+        targets[i].part.top -= whole.top;
+    }
+    touch_parts(direct, parts, count);
+}
+
+titellus_status tit_direct_finish(const tit_direct *direct, const uint32_t *groups, const tit_area *parts,
+                                  uint32_t count, const bool *done) {
+    titellus_status status = TITELLUS_OK;
+    for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
+        if (!done[i]) {
+            status = draw_generally(direct, groups[i], parts[i]);
+        }
+    }
+    return status;
+}
+
 static titellus_status draw_by_slopes(const tit_direct *d, const uint32_t *groups, const tit_area *parts,
                                       uint32_t count) {
     tit_modular samples[TIT_SLOPE_GROUPS];
@@ -441,10 +468,5 @@ titellus_status tit_direct_draw_photo(const tit_direct *direct, const uint32_t *
         tit_lanes_store(&b, tit_plane_count(&direct->context->kinds), targets);
     }
     tit_lanes_close(direct->context->guard, &b);
-    for (uint32_t i = 0; i < count && status == TITELLUS_OK; ++i) {
-        if (!b.done[i]) {
-            status = draw_generally(direct, groups[i], parts[i]);
-        }
-    }
-    return status;
+    return (status == TITELLUS_OK) ? tit_direct_finish(direct, groups, parts, count, b.done) : status;
 }
