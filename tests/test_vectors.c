@@ -149,6 +149,10 @@ TIT_AVX2 static void check_products(const lanes *p, const lanes *q) {
     const __m256 number = _mm256_cvtepi32_ps(x);
     CHECK_LANES(_mm256_castps_si256(number), f32, (float)a.i32[i]);
     lanes by = b;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        by.i16[i] = (b.i16[i] == INT16_MIN) ? INT16_MAX : b.i16[i];
+    }
+    CHECK_LANES(_mm256_mulhrs_epi16(x, load(&by)), i16, (a.i16[i] * by.i16[i] + (1 << 14)) >> 15U);
     for (uint32_t i = 0; i < 8U; ++i) {
         by.u32[i] = 1U + b.u32[i] % TIT_INVERSES;
     }
@@ -188,6 +192,9 @@ TIT_AVX2 static void check_shifts(const lanes *p, const lanes *q) {
     }
     CHECK_LANES(_mm256_sllv_epi32(x, load(&by)), u32, 0);
     CHECK_LANES(_mm256_srlv_epi32(x, load(&by)), u32, 0);
+    wide = (lanes){.u64 = {64U, 65U, 64U + by.u32[1] % 63U, 127U}};
+    CHECK_LANES(_mm256_sllv_epi64(x, load(&wide)), u64, 0);
+    CHECK_LANES(_mm256_srlv_epi64(x, load(&wide)), u64, 0);
 }
 
 /* Places that count within each half, for lanes of so many bytes. */
@@ -275,6 +282,13 @@ TIT_AVX2 static void check_halves(const lanes *p, const lanes *q) {
     CHECK(_mm_cvtsi128_si64(other) == a.i64[2] && _mm256_cvtsi256_si32(x) == a.i32[0]);
 }
 
+/* The number of 32 bits that begins at any byte. */
+static uint32_t look_up(const void *table, size_t place) {
+    uint32_t v;
+    memcpy(&v, (const uint8_t *)table + place, sizeof v);
+    return v;
+}
+
 /* What leaves a vector, and what is looked up by its numbers. */
 TIT_AVX2 static void check_masks(const lanes *p, const lanes *q) {
     const lanes a = *p;
@@ -321,6 +335,13 @@ TIT_AVX2 static void check_masks(const lanes *p, const lanes *q) {
                 (table.u64[places.u32[2U * i]] & UINT32_MAX) | table.u64[places.u32[2U * i + 1U]] << 32U);
     CHECK_LANES(_mm256_i32gather_epi64((const long long *)(const void *)&table, _mm256_castsi256_si128(at), 8), u64,
                 table.u64[places.u32[i]]);
+    const int *from = (const int *)(const void *)&table;
+    CHECK_LANES(_mm256_i32gather_epi32(from, at, 1), u32, look_up(&table, places.u32[i]));
+    CHECK_LANES(_mm256_i32gather_epi32(from, at, 2), u32, look_up(&table, 2U * (size_t)places.u32[i]));
+    const __m128i half = _mm256_castsi256_si128(at);
+    CHECK_LANES(_mm256_broadcastsi128_si256(_mm_i32gather_epi32(from, half, 2)), u32,
+                look_up(&table, 2U * (size_t)places.u32[i % 4U]));
+    CHECK_LANES(_mm256_broadcastsi128_si256(_mm_i32gather_epi32(from, half, 4)), u32, table.u32[places.u32[i % 4U]]);
 }
 
 /* Rows of pixels of both sizes, as they come from a caller: at any address, and with nothing behind the last one. */

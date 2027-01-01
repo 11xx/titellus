@@ -114,6 +114,7 @@ TIT_OF_TWO(sad_epu8, sad_epu8, vpaddlq_u32(vpaddlq_u16(vpaddlq_u8(vabdq_u8(a, b)
 
 TIT_OF_TWO(mullo_epi16, mullo_epi16, (uint16x8_t)a *(uint16x8_t)b)
 TIT_OF_TWO(mullo_epi32, mullo_epi32, (uint32x4_t)a *(uint32x4_t)b)
+/* The same but for the product of two least numbers, which AVX2 lets wrap around. */
 TIT_OF_TWO(mulhrs_epi16, mulhrs_epi16, vqrdmulhq_s16((int16x8_t)a, (int16x8_t)b))
 TIT_OF_TWO(maddubs_epi16, maddubs_epi16,
            vqaddq_s16((int16x8_t)(a & (__m128i)vdupq_n_u16(255)) * ((int16x8_t)((uint16x8_t)b << 8) >> 8),
@@ -137,7 +138,7 @@ TIT_OF_TWO(unpackhi_epi32, unpackhi_epi32, vzip2q_u32((uint32x4_t)a, (uint32x4_t
 TIT_OF_TWO(unpacklo_epi64, unpacklo_epi64, vzip1q_u64((uint64x2_t)a, (uint64x2_t)b))
 TIT_OF_TWO(unpackhi_epi64, unpackhi_epi64, vzip2q_u64((uint64x2_t)a, (uint64x2_t)b))
 
-/* By as many bits as the compiler knows, and by a count for each number, below 128. */
+/* By as many bits as the compiler knows, and by a count for each number, where one from 128 on gives anything. */
 TIT_SHIFT(slli_epi16, (uint16x8_t)a << n)
 TIT_SHIFT(srli_epi16, (uint16x8_t)a >> n)
 TIT_SHIFT(srai_epi16, (int16x8_t)a >> n)

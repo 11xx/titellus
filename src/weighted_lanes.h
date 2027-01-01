@@ -20,7 +20,10 @@ TIT_AVX2 static inline __attribute__((always_inline)) __m256i tit_invert_lanes(_
 #endif
 }
 
-/* The place of the highest bit of numbers below 1 << 24 that are not 0, less the one of the smallest that comes. */
+/*
+ * The place of the highest bit of numbers that are not 0, less the one of the smallest that comes. They are below
+ * 1 << 24 or have no second highest bit, so that no float is rounded up to the next power of two.
+ */
 TIT_AVX2 static inline __attribute__((always_inline)) __m256i tit_logarithms_above(__m256i v, int32_t least) {
 #if TIT_ARM
     const uint32x4_t most = vdupq_n_u32((uint32_t)(31 - least));
