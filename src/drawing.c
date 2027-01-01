@@ -688,7 +688,7 @@ static void number_group(void *context, uint32_t worker, uint32_t index) {
     if (ok) {
         uint32_t *spent = numbers + count;
         number_pixels(c, g, numbers, may_copy ? spent : NULL);
-        ok = !may_copy || tit_find_copies(&copies, numbers, spent, count);
+        ok = !may_copy || tit_find_copies(&copies, numbers, spent, count, false);
     }
     if (ok) {
         const uint32_t width = (g->colours > g->width) ? g->colours : g->width; /* of the widest channel */

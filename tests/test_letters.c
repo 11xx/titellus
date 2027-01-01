@@ -41,7 +41,7 @@ static uint32_t choose_place(const uint16_t *up, uint32_t left, uint32_t x, uint
     return (__builtin_popcount(kind) % 2 == 0) ? (left == 0U ? north : left) : 0U;
 }
 
-static void check_sheet(tit_pool *pool, uint32_t width, uint32_t height, bool is_refused) {
+static void check_sheet(tit_pool *pool, uint32_t width, uint32_t height, uint32_t dim, bool is_refused) {
     const size_t pixels = (size_t)width * height;
     uint16_t *places = malloc(pixels * sizeof *places);
     uint8_t *read = malloc(pixels * 4U);
@@ -76,7 +76,7 @@ static void check_sheet(tit_pool *pool, uint32_t width, uint32_t height, bool is
         }
     }
     const tit_letters letters = {
-        .frame = {.kind = TIT_FRAME_PICTURE, .width = width, .height = height, .group_dim = TIT_MIN_GROUP_DIM},
+        .frame = {.kind = TIT_FRAME_PICTURE, .width = width, .height = height, .group_dim = dim},
         .places = places,
         .palette = palette,
         .colours = COLOURS,
@@ -160,12 +160,15 @@ static void check_page(uint32_t colours, uint32_t frames) {
 int main(void) {
     check_page(3U, 2U);
     check_page(12U, 1U);
-    static const uint32_t sizes[][2] = {{16U, 112U}, {16U, 28U}, {64U, 448U}, {129U, 7U}, {20U, 133U}, {512U, 65000U}};
+    static const uint32_t sizes[][3] = {
+        {16U, 112U, 128U}, {16U, 28U, 128U},   {64U, 448U, 128U},    {129U, 7U, 128U},
+        {20U, 133U, 128U}, {256U, 251U, 256U}, {512U, 65000U, 128U},
+    };
     for (uint32_t i = 0; i < sizeof sizes / sizeof *sizes; ++i) {
         tit_pool *pool = tit_pool_open(4U, 4U, NULL); /* which owns what is left when it is closed */
         CHECK(pool != NULL);
-        check_sheet(pool, sizes[i][0], sizes[i][1], false);
-        check_sheet(pool, 10U, 135U, true);
+        check_sheet(pool, sizes[i][0], sizes[i][1], sizes[i][2], false);
+        check_sheet(pool, 10U, 135U, TIT_MIN_GROUP_DIM, true);
         tit_pool_close(pool);
     }
     return 0;
