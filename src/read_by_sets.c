@@ -14,7 +14,8 @@ enum {
     SAMPLE = TIT_SET_SAMPLE,
     LARGEST_ERROR = 1 << 20, /* of the weighted predictor, so that its sums fit into 32 bits */
     EDGE = 2, /* columns at both ends of a row where the weighted predictor lacks neighbours */
-    LEAST_SAMPLES = 1024, /* of a plane that is worth making tables for */
+    LEAST_SAMPLES = 1024, /* of a plane that is worth making tables for, */
+    LEAST_NODE_SAMPLES = 4, /* and as many for each node of the tree */
     GUESSES = 16,
     PLAIN_ABOVE = 4, /* values of the row above */
     MOST_ABOVE = PLAIN_ABOVE + 2 * TIT_SET_BEFORE + 2, /* with row and column */
@@ -530,9 +531,10 @@ static bool open_above(tit_guard *guard, tit_set_reader *r) {
 titellus_status tit_set_reader_open(tit_guard *guard, const tit_plane *plane, const tit_plane *const *earlier,
                                     uint32_t earlier_count, const tit_coding *coding, const tit_read_tree *tree,
                                     tit_symbols *symbols, tit_in *in, tit_weighted *weighted, tit_set_reader **reader) {
+    const uint64_t samples = (uint64_t)plane->width * plane->height;
     *reader = NULL;
-    if (plane->width <= 2U * EDGE || coding->quick_slots == NULL ||
-        (uint64_t)plane->width * plane->height < LEAST_SAMPLES) {
+    if (plane->width <= 2U * EDGE || coding->quick_slots == NULL || samples < LEAST_SAMPLES ||
+        samples / LEAST_NODE_SAMPLES < tree->count) {
         return TITELLUS_OK;
     }
     tit_set_reader *r = tit_guard_calloc(guard, 1U, sizeof *r);

@@ -78,6 +78,7 @@ typedef struct file_maker {
     bool is_photo; /* large enough for several groups, all in the way of this library */
     bool is_drawing;
     bool is_learned; /* and has a tree with many leaves */
+    bool is_large; /* which has thousands */
     bool is_steepest; /* and grey, with a tree that asks for the steepest slope there is */
     bool is_simple; /* one frame of bytes, neither turned nor cut to a part */
     bool is_wild; /* a page whose patches may add up to more than a byte holds */
@@ -659,6 +660,7 @@ static void put_frame_data(file_maker *f, frame_plan *p, const canvas *c) {
         const bool numbers = p->is_drawing || make_chance(m, 2U);
         static const make_tree_style photos[3] = {MAKE_TREE_PHOTO, MAKE_TREE_LEVELS, MAKE_TREE_SLOPES};
         const make_tree_style photo = f->is_steepest  ? MAKE_TREE_STEEPEST
+                                      : f->is_large   ? MAKE_TREE_LARGE
                                       : f->is_learned ? MAKE_TREE_LEARNED
                                                       : photos[make_pick(m, 3U)];
         const make_tree_style style = p->is_photo ? photo : numbers ? MAKE_TREE_NUMBERS : MAKE_TREE_ANY;
@@ -786,8 +788,12 @@ static void make_frame(file_maker *f, bool is_last) {
     if (p.is_photo && !f->is_page && make_chance(m, 6U)) {
         shake_planes(f, &c);
     }
+    const bool is_flat = f->is_large && make_chance(m, 2U); /* a short file, for which a reader does less work */
     canvas drawn = canvas_new(f, p.width, p.height);
     for (uint32_t i = 0; i < plane_count(f); ++i) {
+        if (is_flat) {
+            memset(c.planes[i].data, 0, (size_t)p.width * p.height * sizeof(int32_t));
+        }
         memcpy(drawn.planes[i].data, c.planes[i].data, (size_t)p.width * p.height * sizeof(int32_t));
     }
     make_patches(f, &p, &drawn);
@@ -1030,6 +1036,15 @@ static void pick_learned(file_maker *f) {
     }
 }
 
+/* Groups are low, so that there are fewer samples in each than nodes in the tree. */
+static void pick_large(file_maker *f) {
+    pick_photo(f);
+    f->is_learned = f->is_large = true;
+    f->colours = 3U; /* as readers allow so many nodes only to so many samples */
+    f->width = 4000U;
+    f->height = 16U + make_pick(&f->m, 30U);
+}
+
 static void pick_steepest(file_maker *f) {
     pick_photo(f);
     f->is_steepest = true;
@@ -1175,6 +1190,10 @@ void made_photo_open(uint64_t seed, made_file *file) {
 
 void made_learned_open(uint64_t seed, made_file *file) {
     open_file(seed, 0U, pick_learned, file);
+}
+
+void made_large_open(uint64_t seed, made_file *file) {
+    open_file(seed, 0U, pick_large, file);
 }
 
 void made_steepest_open(uint64_t seed, made_file *file) {
