@@ -2,6 +2,10 @@
 
 titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two numbers together are the major version: one of them grows when a program that uses the library may have to be changed. The third grows when something is added, and a fourth may follow for repairs alone. There is no stable ABI yet, so programs have to be built again for each version.
 
+## Unreleased
+
+- `libtitellus-jpeg` refuses a damaged file of 23 MB or more with over 16 million empty commands in its recipe, or in packed notes. It ended the program.
+
 ## 0.1.1
 
 - Writing and reading use the vector code on 64-bit ARM as well. On a Raspberry Pi 4 with one thread, pages and photographs are written in about three fifths of the time that the same version needs without it, and read in about half. Small pictures, as the web has them, take about two thirds of the time. Files are the same as those written on x86.

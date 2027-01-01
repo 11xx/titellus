@@ -613,6 +613,36 @@ static void check_ends(void) {
     }
 }
 
+/*
+ * A meta-block of a thousand bytes with more than 2^24 commands that give none: each takes a word of four letters
+ * without its first four. Blocks of one kind have no length, so nothing may be read to find the next one.
+ */
+static void check_many_empty_commands(void) {
+    enum { COMMANDS = (1 << 24) + 100, COMMAND_BITS = 11, FRONT = 64 };
+    tit_bits b = {0};
+    CHECK(tit_bits_reserve(&b, FRONT + (size_t)COMMANDS * COMMAND_BITS / 8U));
+    tit_put(&b, 0U, 1U); /* the window */
+    tit_put(&b, 1U, 4U); /* the last one, not empty, with a length of 16 bits */
+    tit_put(&b, 999U, 16U);
+    tit_put(&b, 0U, 3U); /* one kind of literals, commands and distances */
+    tit_put(&b, 3U, 6U); /* distances with three bits behind them */
+    tit_put(&b, 0U, 4U); /* one code for literals and one for distances, each of a single symbol: */
+    tit_put(&b, 1U | (uint64_t)'x' << 4U, 12U);
+    tit_put(&b, 1U | 130U << 4U, 14U); /* commands insert nothing and copy four letters, */
+    tit_put(&b, 1U | 176U << 4U, 13U); /* from a distance of this kind */
+    for (uint32_t i = 0; i < COMMANDS; ++i) {
+        tit_put(&b, 260U, COMMAND_BITS);
+    }
+    tit_guard guard;
+    tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+    tit_guard_start(&guard, UINT64_MAX);
+    bytes got = {0};
+    CHECK(tij_brotli_read(&guard, b.data, b.len, 1000U, &got.data, &got.size) == TITELLUS_CUT_OFF);
+    CHECK(got.size == 0U);
+    tit_guard_free(&guard, got.data);
+    tit_drop(b.data);
+}
+
 /* Bytes that repeat in many ways are packed and unpacked. */
 static void check_packing(void) {
     enum { MOST = 70000, KINDS = 6 };
@@ -663,6 +693,7 @@ int main(int count, char **arguments) {
     }
     check_packing();
     check_ends();
+    check_many_empty_commands();
     check_refusals();
     check_repeated_scan();
     check_repeating_recipe();

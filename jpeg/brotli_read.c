@@ -20,7 +20,7 @@ enum {
     DISTANCE_CONTEXTS = 4,
     RECENT = 4, /* distances that can be used again */
     SHORT_DISTANCES = 16, /* symbols for them */
-    ENDLESS = 1 << 24, /* the length of a block when there is one kind */
+    ENDLESS = 1 << 24, /* a length for the only block of a category with one kind; commands may outnumber it */
     FIRST_ROOM = 1 << 12,
 };
 
@@ -341,15 +341,24 @@ static titellus_status read_blocks(reader *r, block_state *b) {
     return TITELLUS_OK;
 }
 
+/* Goes to the next block of a category. One kind has no codes for that: its only block goes on. */
+static void next_block(reader *r, block_state *b) {
+    if (b->kinds == 1U) {
+        b->left = ENDLESS;
+        return;
+    }
+    const uint32_t symbol = read_symbol(&b->codes.codes[0], &r->in);
+    const uint32_t next = b->kind + 1U;
+    const uint32_t kind = (symbol == 0U) ? b->former : (symbol > 1U) ? symbol - 2U : (next == b->kinds) ? 0U : next;
+    b->former = b->kind;
+    b->kind = kind;
+    b->left = read_range(&r->in, &block_lengths[read_symbol(&b->codes.codes[1], &r->in)]);
+}
+
 /* Counts an item of a block, and goes to the next block before it when there is none left. */
 static inline void count_item(reader *r, block_state *b) {
     if (__builtin_expect(b->left == 0U, 0)) {
-        const uint32_t symbol = read_symbol(&b->codes.codes[0], &r->in);
-        const uint32_t next = b->kind + 1U;
-        const uint32_t kind = (symbol == 0U) ? b->former : (symbol > 1U) ? symbol - 2U : (next == b->kinds) ? 0U : next;
-        b->former = b->kind;
-        b->kind = kind;
-        b->left = read_range(&r->in, &block_lengths[read_symbol(&b->codes.codes[1], &r->in)]);
+        next_block(r, b);
     }
     b->left -= 1U;
 }
