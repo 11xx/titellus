@@ -5,6 +5,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 ## Unreleased
 
 - `make install` and `make install-tool` go into `~/.local` when `PREFIX` is not set. It was `/usr/local`.
+- Nothing behind the last pixel of a row is read any more. Of an opaque picture with three bytes a pixel, the first byte of the gap between two rows could be, which ends a program whose memory stops there.
 - `libtitellus-jpeg` refuses files whose recipe writes the same part of a picture more than once. A few KiB could ask for gigabytes of JPEG.
 - `libtitellus-jpeg` limits the work that a file can ask for by its size and by that of its picture. A few KiB could keep it busy for minutes.
 
