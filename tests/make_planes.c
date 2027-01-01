@@ -493,7 +493,11 @@ static void pick_learned_tree(maker *m, make_tree *t) {
         }
         property = (property == TIT_STREAM && !asks_streams) ? TIT_CHANNEL : property;
         property = (property == TIT_WEIGHTED_ERROR && predictors < TIT_PREDICTORS) ? TIT_UP_SLOPE : property;
-        const int32_t value = pick_threshold(m, property);
+        int32_t value = pick_threshold(m, property);
+        if (make_chance(m, 30U)) { /* a question that all samples answer alike, about what may not be asked else */
+            property = make_chance(m, 2U) ? TIT_LEFT_SIZE : TIT_LEFT;
+            value = (property == TIT_LEFT) ? 5000 : -5;
+        }
         if (t->count + 2U <= most && is_open_question(t, i, property, value)) {
             t->nodes[i] = (tit_read_node){.property = property, .value = value, .next = t->count};
             t->parents[t->count] = t->parents[t->count + 1U] = i;

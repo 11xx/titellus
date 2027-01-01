@@ -159,7 +159,11 @@ static titellus_status make_sets(tit_guard *guard, const maker *m, uint32_t log_
         const int32_t second = pair_axes[i][1];
         const uint32_t steps = steps_of(m, first);
         fill_pairs(m, first, second, s->sets + place);
-        s->asked |= (steps * steps_of(m, second) > 1U) ? 1U << i : 0U;
+        if (steps * steps_of(m, second) > 1U) {
+            s->asked |= 1U << i;
+        } else { /* questions with the same answer for all that there is still rule out leaves, and readers skip this */
+            meet_rows(m, s->sets + place, s->sets);
+        }
         if (i < TIT_PAIR_BEFORE + s->earlier) {
             tit_fill_levels(&m->of->values[first], place, m->words, s->levels[first]);
             tit_fill_levels(&m->of->values[second], 0U, steps * m->words, s->levels[second]);
