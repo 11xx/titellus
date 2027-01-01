@@ -230,19 +230,25 @@ static bool learn(groups_job *job, tit_pool *pool) {
 }
 
 /* Finds leaves and numbers of a group, and counts them. */
+/* Opens what a thread needs to number groups. What an earlier try found no memory for may still be missing. */
+static bool open_walks(const groups_job *job, learned_worker *w) {
+    if (w->counts == NULL) {
+        w->counts = tit_new_zeroed(job->tree->leaves, sizeof *w->counts);
+    }
+    bool ok = w->counts != NULL;
+    for (uint32_t c = 0; ok && c < job->channels; ++c) {
+        if (w->walks[c] == NULL) {
+            w->walks[c] = tit_learned_open_walk(&job->tree->tree, job->tree->roots[c], WIDEST, job->plain);
+        }
+        ok = w->walks[c] != NULL;
+    }
+    return ok;
+}
+
 static void number_group(void *context, uint32_t worker, uint32_t index) {
     groups_job *job = context;
     learned_worker *w = open_worker(job, worker);
-    bool ok = w != NULL;
-    if (ok && w->counts == NULL) {
-        w->counts = tit_new_zeroed(job->tree->leaves, sizeof *w->counts);
-        ok = w->counts != NULL;
-        for (uint32_t c = 0; ok && c < job->channels; ++c) {
-            w->walks[c] = tit_learned_open_walk(&job->tree->tree, job->tree->roots[c], WIDEST, job->plain);
-            ok = w->walks[c] != NULL;
-        }
-    }
-    if (!ok) {
+    if (w == NULL || !open_walks(job, w)) {
         atomic_store(&job->failed, true);
         return;
     }
