@@ -104,6 +104,7 @@ typedef struct row_kind {
     bool is_simple; /* only the first six predictors, and perhaps the weighted one */
     bool copies;
     bool is_weighted;
+    bool asks_little; /* of the sample to the left only how far it is from its upper one, and where the gradient is */
 } row_kind;
 
 static inline row_view open_view(const tit_set_reader *r, uint32_t y, int32_t *row) {

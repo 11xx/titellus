@@ -53,7 +53,7 @@ TARGET TIT_NUMBER_INLINE void ROWS(judge_above)(tit_set_reader *r, uint32_t y, c
 
 /* Finds the leaf for the sample at x, by its place among the answers. */
 TARGET TIT_NUMBER_INLINE uint32_t ROWS(find_leaf)(const row_view *v, const row_cursor *c, uint32_t sets,
-                                                  bool is_weighted) {
+                                                  row_kind kind) {
     const ptrdiff_t slope = c->left - c->up_left;
     const size_t places[6] = {
         place_of(v->levels, TIT_SET_LEFT, c->left),
@@ -61,15 +61,18 @@ TARGET TIT_NUMBER_INLINE uint32_t ROWS(find_leaf)(const row_view *v, const row_c
         place_of(v->levels, TIT_SET_GRADIENT, slope + v->up[c->x]),
         place_of(v->levels, TIT_SET_LEFT_SLOPE, slope),
         place_of(v->levels, TIT_SET_LEFT_LESS_GUESS, c->left - c->guess),
-        is_weighted ? place_of(v->levels, TIT_SET_WEIGHTED_ERROR, find_error(v->weighted, c->x)) : 0U,
+        kind.is_weighted ? place_of(v->levels, TIT_SET_WEIGHTED_ERROR, find_error(v->weighted, c->x)) : 0U,
     };
     if (sets == 0U) {
-        return find_in_parts(v, c->x, places, is_weighted ? 6U : 5U);
+        return find_in_parts(v, c->x, places, kind.is_weighted ? 6U : 5U);
+    }
+    const PART above = ROWS(load)(v->above + c->x * PART_WORDS);
+    const PART second = ROWS(load)(v->sets + places[2] + places[3]);
+    if (kind.asks_little) {
+        return ROWS(find)(ROWS(meet)(above, second));
     }
     const PART first = ROWS(load)(v->sets + places[0] + places[1]);
-    const PART second = ROWS(load)(v->sets + places[2] + places[3]);
     const PART third = ROWS(load)(v->sets + places[4] + places[5]);
-    const PART above = ROWS(load)(v->above + c->x * PART_WORDS);
     return ROWS(find)(ROWS(meet)(ROWS(meet)(above, first), ROWS(meet)(second, third)));
 }
 
@@ -79,7 +82,7 @@ TARGET TIT_NUMBER_INLINE bool ROWS(read_step)(const row_view *v, row_cursor *c, 
     const ptrdiff_t over = v->up[c->x];
     const ptrdiff_t slope = left - c->up_left;
     const ptrdiff_t gradient = slope + over;
-    const tit_leaf_answer leaf = v->answers[ROWS(find_leaf)(v, c, sets, kind.is_weighted)];
+    const tit_leaf_answer leaf = v->answers[ROWS(find_leaf)(v, c, sets, kind)];
     const ptrdiff_t low = (left < over) ? left : over;
     const ptrdiff_t high = (left < over) ? over : left;
     const ptrdiff_t capped = (gradient > high) ? high : gradient;
@@ -197,6 +200,9 @@ TARGET TIT_NUMBER_INLINE uint32_t ROWS(read_any)(tit_set_reader *r, uint32_t y, 
     if (r->weighted != NULL) {
         return is_short ? ROWS(read_row)(r, y, row, sets, (row_kind){.is_weighted = true, .is_simple = true})
                         : ROWS(read_row)(r, y, row, sets, (row_kind){.is_weighted = true, .copies = true});
+    }
+    if (is_short && sets > 0U && !tit_sets_ask_left(r->sets)) {
+        return ROWS(read_row)(r, y, row, sets, (row_kind){.is_simple = true, .asks_little = true});
     }
     return is_short ? ROWS(read_row)(r, y, row, sets, (row_kind){.is_simple = true})
                     : ROWS(read_row)(r, y, row, sets, (row_kind){.copies = true});

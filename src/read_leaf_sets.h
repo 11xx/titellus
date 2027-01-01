@@ -42,6 +42,12 @@ typedef struct tit_leaf_sets {
 /* sets stays null when the tree has too many leaves for them, or the tables would become too large. */
 titellus_status tit_leaf_sets_open(tit_guard *guard, const tit_questions *questions, uint32_t log_alphabet,
                                    tit_leaf_sets **sets);
+
+/* Whether the sample to the left is asked for beside how far it is from its upper one, and where the gradient is. */
+static inline bool tit_sets_ask_left(const tit_leaf_sets *s) {
+    return (s->asked & (1U << TIT_PAIR_LEFT | 1U << TIT_PAIR_MISS)) != 0U;
+}
+
 void tit_leaf_sets_close(tit_guard *guard, tit_leaf_sets *sets);
 
 #endif

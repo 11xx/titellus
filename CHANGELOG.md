@@ -10,6 +10,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 - An opaque picture of up to 1,048,576 pixels that was taken for a page is also tried as one drawing and as one photograph, and the smallest is kept. Plots, maps and pictures of products gain most, up to half.
 - Photographs of more than 262,144 pixels are about 9% smaller, and pages with photographs up to 12%: what lies around a pixel now says in which of many codes it is written. They take about 1.7 times the work to write and to read. Films in recordings are written as before.
 - A photograph with a narrow margin is written in one piece. Its file is about 3% smaller and takes a seventh less work to write.
+- Files of other writers that hold trees learned from the picture open faster. On processors with AVX2, a frame of several groups that share one tree without the weighted predictor takes about a sixth of the time, and files by libjxl at effort 7 take an eighth to a half less. Maps and photographs by jixel take about two thirds of the time.
 - `libtitellus-jpeg` refuses files whose recipe writes the same part of a picture more than once. A few KiB could ask for gigabytes of JPEG.
 - `libtitellus-jpeg` limits the work that a file can ask for by its size and by that of its picture. A few KiB could keep it busy for minutes.
 
