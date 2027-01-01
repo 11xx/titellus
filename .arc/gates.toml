@@ -1,8 +1,14 @@
 # The Makefile says what the check of a landing leaves to the whole one. It builds cold when no preparation
 # (.arc/worktrees.toml) matches the tree.
+[budget]
+total = "30s"
+mode = "advisory"
+
 [gates.check]
 command = 'make -j8 OUT="${ARC_WORKTREE_BUILD:-build}" check-landing'
 events = ["integration"]
+budget = "30s"
+timeout = "5m"
 paths = ["src/**", "convert/**", "jpeg/**", "include/**", "tests/**", "Makefile"]
 
 [gates.full]
