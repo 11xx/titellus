@@ -579,6 +579,7 @@ typedef struct sheet_work {
     tit_file frames[TIT_SHEETS];
     tit_bits *patches;
     bool has_alpha;
+    bool is_refused; /* there are more patches than readers take */
     bool may_recut; /* the photographs, which then wait for the words */
     _Atomic uint32_t to_join; /* steps that are missing before joining, and before others */
     _Atomic uint32_t to_letters;
@@ -657,6 +658,12 @@ static tit_matches joined_matches(const sheet_work *w) {
     return m;
 }
 
+bool tit_fits_patches(const tit_view *view, uint32_t patches, uint32_t places) {
+    enum { PIXELS_OF_A_CUT = 16 /* at least */, PLACES_OF_A_CUT = 4 /* at most, as an average */, MOST = 1 << 24 };
+    const uint64_t cuts = (uint64_t)view->width * view->height / PIXELS_OF_A_CUT;
+    return patches <= cuts && places <= cuts * PLACES_OF_A_CUT && places <= MOST;
+}
+
 static bool put_patches(sheet_work *w) {
     const tit_matches m = (w->parts.pieces != NULL) ? w->parts : joined_matches(w);
     tit_patch *list = tit_new((m.cut_count + 1U) * sizeof *list);
@@ -665,6 +672,8 @@ static bool put_patches(sheet_work *w) {
     const bool ok = list != NULL && spots != NULL && list_patches(&m, w->sheets, list, &count, spots) &&
                     tit_put_patches(w->patches, w->pool, list, count, spots,
                                     w->has_alpha ? TIT_PATCH_KEEP_ALPHA : TIT_PATCH_NO_ALPHA);
+    /* Joining and cutting change their numbers. Slices of long pages do only the first, and count before. */
+    w->is_refused = ok && w->matcher != NULL && !tit_fits_patches(w->words->view, count, m.place_count);
     tit_drop(list);
     tit_drop(spots);
     return ok;
@@ -922,6 +931,7 @@ bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit
         tit_pool_run(pool, first.count, do_step, &first);
         ok = !atomic_load(&w.failed);
     }
+    file->is_refused = file->is_refused || w.is_refused;
     for (uint32_t kind = 0; kind < TIT_SHEETS; ++kind) {
         const tit_file *frame = &w.frames[kind];
         file->is_wide = file->is_wide || frame->is_wide;

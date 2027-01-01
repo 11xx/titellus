@@ -56,6 +56,12 @@ bool tit_sort_regions(tit_regions *regions, tit_pool *pool, const tit_view *view
  */
 bool tit_is_icon(tit_pool *pool, const tit_view *view, bool *is_icon);
 
+/*
+ * Finds out whether most stretches of uneven pixels come again, as in tiles and patterns, which a page copies. Strips
+ * too narrow to tell may, too. False when memory runs out.
+ */
+bool tit_repeats_itself(tit_pool *pool, const tit_view *view, bool *repeats);
+
 /* Finds out from a few rows whether a photograph fills the picture beyond doubt. False when memory runs out. */
 bool tit_is_all_photo(const tit_view *view, bool *is_photo);
 

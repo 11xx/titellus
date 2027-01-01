@@ -24,9 +24,6 @@
 enum {
     BAND_ROWS = 128,
     MAX_DIM = 1 << 30,
-    PIXELS_OF_A_CUT = 16, /* at least; so say readers */
-    PLACES_OF_A_CUT = 4, /* at most, as an average over the pixels */
-    MAX_PLACES = 1 << 24,
     MOST_BYTES = 64, /* for each pixel, that any one array may take; so sizes fit where addresses have 32 bits */
     SMALL_PIXELS = 1 << 16, /* below which one thread is as fast as many */
     DEFAULT_THREADS = 8,
@@ -36,6 +33,7 @@ enum {
     ICON_BYTES = 29, /* for 32 pixels that are not ground: letters take fewer */
     PAGE_BYTES = 2048, /* that a page may take besides */
     TWO_WAY_PIXELS = 1 << 20, /* up to which an opaque page may be written in one piece too */
+    PIXELS_OF_A_RAMP = 4, /* for each byte, at least, of a photograph that is nothing but smooth */
     PIXELS_OF_A_BYTE = 48, /* from which on a page is written so well that nothing takes less */
 };
 
@@ -57,6 +55,7 @@ typedef struct writer {
     tit_page page;
     tit_matches matches;
     tit_bits front; /* the header of the file */
+    bool is_doubtful; /* whether an estimate says little, so that one piece is tried whatever a page takes */
     tit_region all; /* the whole picture, sorted where it is estimated, */
     tit_estimate whole; /* and what it takes in one piece, if it is opaque and not large */
     _Atomic bool failed;
@@ -100,13 +99,6 @@ static void do_job(void *context, uint32_t worker, uint32_t index) {
     if (!ok) {
         atomic_store(&w->failed, true);
     }
-}
-
-/* Whether readers take as many patches, which they allow by the pixels of the frame. */
-static bool has_few_patches(const writer *w) {
-    const uint64_t cuts = (uint64_t)w->view.width * w->view.height / PIXELS_OF_A_CUT;
-    return w->matches.cut_count <= cuts && w->matches.place_count <= cuts * PLACES_OF_A_CUT &&
-           w->matches.place_count <= MAX_PLACES;
 }
 
 /* The whole picture in one frame. Without a region that is sorted already, or with alpha, this sorts it. */
@@ -158,7 +150,8 @@ static bool is_like_icon(const writer *w, uint64_t size) {
 static bool may_be_whole(const writer *w, bool has_alpha, uint64_t sheets, uint64_t size) {
     const uint64_t area = (uint64_t)w->view.width * w->view.height;
     if (!has_alpha) {
-        return area <= TWO_WAY_PIXELS && size > area / PIXELS_OF_A_BYTE && w->whole.bytes < WHOLE_SHARE * (float)size;
+        const bool is_likely = w->is_doubtful || w->whole.bytes < WHOLE_SHARE * (float)size;
+        return area <= TWO_WAY_PIXELS && size > area / PIXELS_OF_A_BYTE && is_likely;
     }
     const bool is_table = w->page.is_ruled && sheets < size / 2U; /* its rules cost more than alpha */
     return !is_table && is_like_icon(w, size);
@@ -200,8 +193,9 @@ static bool put_picture(writer *w, tit_file *file, bool has_alpha) {
         ok = !atomic_load(&w->failed);
     }
     p.sheets.is_wide = p.sheets.is_wide || p.layer.is_wide;
-    if (ok && (w->page.words.is_tangled || !p.layer.fits || p.sheets.is_refused || !has_few_patches(w))) {
-        return put_whole(w, file, NULL, has_alpha, TIT_WHOLE_BY_COST);
+    if (ok && (w->page.words.is_tangled || !p.layer.fits || p.sheets.is_refused ||
+               !tit_fits_patches(&w->view, w->matches.cut_count, w->matches.place_count))) {
+        return w->is_doubtful ? put_estimated(w, file) : put_whole(w, file, NULL, has_alpha, TIT_WHOLE_BY_COST);
     }
     ok = ok && (!has_alpha || tit_add_indexed(&p.sheets, &p.alpha, NULL));
     tit_count_frame(&p.sheets, w->view.width, w->view.height);
@@ -240,9 +234,24 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = FLT_MAX};
     tit_pool_widen(w->pool);
     w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
-    /* One that is not large is written in half the time, for a tenth more bytes at most. */
-    const bool is_small = (uint64_t)w->view.width * w->view.height <= TWO_WAY_PIXELS;
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, is_small ? TIT_WHOLE_HURRIED : TIT_WHOLE_BY_COST);
+    const uint64_t area = (uint64_t)w->view.width * w->view.height;
+    if (area > TWO_WAY_PIXELS) {
+        return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_BY_COST);
+    }
+    /* One that is not large is written in half the time, and most photographs take up to a tenth more bytes then. */
+    tit_file slower = {0};
+    if (!tit_add_whole(file, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_HURRIED)) {
+        return false;
+    }
+    /* Smooth ramps would take several times as many, so the usual way is tried, too. */
+    if (tit_file_size(file) >= area / PIXELS_OF_A_RAMP) {
+        return true;
+    }
+    if (!tit_add_whole(&slower, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_BY_COST)) {
+        return false;
+    }
+    *file = (tit_file_size(&slower) < tit_file_size(file)) ? slower : *file;
+    return true;
 }
 
 static bool put_small(writer *w, bool has_alpha, tit_file *file, bool *repeats) {
@@ -303,8 +312,14 @@ static bool put_large(writer *w, bool has_alpha, tit_file *file) {
             return false;
         }
         if (w->whole.uneven >= ((w->all.map_cost < SURELY_PHOTO) ? MOSTLY_UNEVEN : UNEVEN_PHOTO)) {
-            return put_estimated(w, file);
+            if (!tit_repeats_itself(w->pool, v, &w->is_doubtful)) {
+                return false;
+            }
+            if (!w->is_doubtful) {
+                return put_estimated(w, file);
+            }
         }
+        w->is_doubtful = w->is_doubtful || v->height == 1U; /* a sample takes two rows */
     }
     w->page.pool = w->pool;
     w->page.view = w->view;
@@ -312,8 +327,11 @@ static bool put_large(writer *w, bool has_alpha, tit_file *file) {
     if (!tit_read_page(&w->page, !translucent)) {
         return false;
     }
-    return tit_page_is_filled(&w->page) ? put_whole(w, file, w->page.regions.items, translucent, TIT_WHOLE_BY_COST)
-                                        : put_picture(w, file, translucent);
+    if (!tit_page_is_filled(&w->page)) {
+        return put_picture(w, file, translucent);
+    }
+    return w->is_doubtful ? put_estimated(w, file)
+                          : put_whole(w, file, w->page.regions.items, translucent, TIT_WHOLE_BY_COST);
 }
 
 static bool put_all(writer *w, bool has_alpha, tit_file *file) {

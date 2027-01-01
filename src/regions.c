@@ -548,21 +548,44 @@ static void look_at_band(void *context, uint32_t worker, uint32_t index) {
     tit_drop(rows);
 }
 
-/* Whether few of the places that bands have found have come before. */
-static bool is_without_echoes(const look_band *bands, uint32_t count, uint32_t *seen) {
-    uint32_t looks = 0;
-    uint32_t echoes = 0;
+/* The places of a picture that were looked at, and those of them that have come before. */
+typedef struct echo_count {
+    uint32_t looks;
+    uint32_t echoes;
+} echo_count;
+
+static echo_count add_echoes(const look_band *bands, uint32_t count, uint32_t *seen) {
+    echo_count c = {0};
     for (uint32_t i = 0; i < count; ++i) {
         for (size_t k = 0; k < bands[i].count; ++k) {
             const uint64_t hash = bands[i].hashes[k];
             uint32_t *slot = &seen[hash >> (64U - ECHO_SLOT_BITS)];
             const uint32_t mark = (uint32_t)hash | 1U;
-            echoes += (*slot == mark) ? 1U : 0U;
-            looks += 1U;
+            c.echoes += (*slot == mark) ? 1U : 0U;
+            c.looks += 1U;
             *slot = mark;
         }
     }
-    return echoes * ECHO_LEAST < looks;
+    return c;
+}
+
+/* False when memory runs out. */
+static bool count_echoes(tit_pool *pool, const tit_view *view, echo_count *found) {
+    const uint32_t count = (view->height + LOOK_ROWS - 1U) / LOOK_ROWS;
+    looker l = {.view = view, .bands = tit_new_zeroed(count, sizeof *l.bands)};
+    uint32_t *seen = tit_new_zeroed((size_t)1U << ECHO_SLOT_BITS, sizeof *seen);
+    bool ok = seen != NULL && l.bands != NULL;
+    if (ok) {
+        tit_pool_run(pool, count, look_at_band, &l);
+        ok = !atomic_load(&l.failed);
+    }
+    *found = ok ? add_echoes(l.bands, count, seen) : (echo_count){0};
+    for (uint32_t i = 0; l.bands != NULL && i < count; ++i) {
+        tit_drop(l.bands[i].hashes);
+    }
+    tit_drop(l.bands);
+    tit_drop(seen);
+    return ok;
 }
 
 /* Whether so much of a picture is clear as it is around an icon, but not around a window and its shadow. */
@@ -585,20 +608,27 @@ bool tit_is_icon(tit_pool *pool, const tit_view *view, bool *is_icon) {
     if (!*is_icon) {
         return true;
     }
-    const uint32_t count = (view->height + LOOK_ROWS - 1U) / LOOK_ROWS;
-    looker l = {.view = view, .bands = tit_new_zeroed(count, sizeof *l.bands)};
-    uint32_t *seen = tit_new_zeroed((size_t)1U << ECHO_SLOT_BITS, sizeof *seen);
-    bool ok = seen != NULL && l.bands != NULL;
-    if (ok) {
-        tit_pool_run(pool, count, look_at_band, &l);
-        ok = !atomic_load(&l.failed);
+    echo_count c;
+    const bool ok = count_echoes(pool, view, &c);
+    *is_icon = ok && c.echoes * ECHO_LEAST < c.looks;
+    return ok;
+}
+
+bool tit_repeats_itself(tit_pool *pool, const tit_view *view, bool *repeats) {
+    enum {
+        NARROW = 32,
+        MOST = 3 /* two in so many places */,
+        FEW = 1024 /* pixels for each place that is looked at */
+    };
+    *repeats = view->width < NARROW || view->height < NARROW;
+    if (*repeats) {
+        return true;
     }
-    *is_icon = ok && is_without_echoes(l.bands, count, seen);
-    for (uint32_t i = 0; l.bands != NULL && i < count; ++i) {
-        tit_drop(l.bands[i].hashes);
-    }
-    tit_drop(l.bands);
-    tit_drop(seen);
+    echo_count c;
+    const bool ok = count_echoes(pool, view, &c);
+    /* Two or three colours may have no pair of neighbours that is looked at, and patterns have few colours. */
+    const bool is_unknown = c.looks < (uint64_t)view->width * view->height / FEW;
+    *repeats = is_unknown || c.echoes * MOST > c.looks * 2U;
     return ok;
 }
 

@@ -72,14 +72,26 @@ static int32_t clamped_gradient(int32_t left, int32_t up, int32_t up_left) {
     return (up_left >= high) ? low : (up_left <= low) ? high : left + up - up_left;
 }
 
+static void count_off(uint32_t counts[PRICED_TOKENS], int32_t off) {
+    counts[tit_tokenize(price_config, tit_pack_signed(off)).token] += 1U;
+}
+
 float tit_price_plane(const int16_t *samples, uint32_t width, uint32_t height, uint32_t step) {
+    enum { THIN = 2 /* rows or columns, of which the first is too large a part to leave out */ };
     uint32_t counts[PRICED_TOKENS] = {0};
+    if (step == 1U && (width <= THIN || height <= THIN)) {
+        for (uint32_t x = 1; x < width; ++x) {
+            count_off(counts, samples[x] - samples[x - 1U]);
+        }
+        for (uint32_t y = 1; y < height; ++y) {
+            count_off(counts, samples[(size_t)y * width] - samples[(size_t)(y - 1U) * width]);
+        }
+    }
     for (uint32_t y = 1; y < height; y += step) {
         const int16_t *row = samples + (size_t)y * width;
         const int16_t *up = row - width;
         for (uint32_t x = 1; x < width; ++x) {
-            const int32_t off = row[x] - clamped_gradient(row[x - 1U], up[x], up[x - 1U]);
-            counts[tit_tokenize(price_config, tit_pack_signed(off)).token] += 1U;
+            count_off(counts, row[x] - clamped_gradient(row[x - 1U], up[x], up[x - 1U]));
         }
     }
     float bits = tit_counts_cost(counts, PRICED_TOKENS);

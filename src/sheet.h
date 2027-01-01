@@ -22,4 +22,7 @@ enum {
 bool tit_add_sheets(tit_file *file, tit_bits *patches, tit_pool *pool, const tit_words *words, tit_matches *matches,
                     tit_matcher *matcher, bool has_alpha);
 
+/* Whether readers take as many patches, which they allow by the pixels of the frame. */
+bool tit_fits_patches(const tit_view *view, uint32_t patches, uint32_t places);
+
 #endif
