@@ -94,6 +94,12 @@ static bool list_numbers(patch_numbers *n, const tit_patch *patches, uint32_t co
     return true;
 }
 
+/* Numbers that share their token even when there are the most of them, by the least one. */
+typedef struct used_number {
+    uint32_t value;
+    uint32_t count;
+} used_number;
+
 /* A prefix code for each context. */
 typedef struct prefix_list {
     uint32_t counts[CONTEXTS][TOKENS]; /* at first with the most tokens, then as they are written */
@@ -101,6 +107,8 @@ typedef struct prefix_list {
     tit_uint_config configs[CONTEXTS];
     uint32_t sizes[CONTEXTS]; /* tokens up to the last one that is used */
     uint32_t spare[TOKENS]; /* all 0 between uses */
+    used_number used[TOKENS]; /* of the context at hand, without gaps */
+    uint32_t used_count;
 } prefix_list;
 
 static tit_uint_config config_of(uint32_t split) {
@@ -117,15 +125,13 @@ static uint32_t least_with(uint32_t token) {
     return 1U << bits | (kind >> LSB & 1U) << (bits - MSB) | (kind & 1U);
 }
 
-/* Puts the counts of a context together as they are with fewer tokens, and returns the raw bits that this takes. */
-static uint64_t fold_counts(const prefix_list *p, uint32_t context, tit_uint_config config, uint32_t *to) {
+/* Counts the tokens of the context at hand in the spare counts, and returns the raw bits behind them. */
+static uint64_t count_tokens(prefix_list *p, tit_uint_config config) {
     uint64_t raw = 0;
-    for (uint32_t t = 0; t < p->sizes[context]; ++t) {
-        if (p->counts[context][t] != 0U) {
-            const tit_token token = tit_tokenize(config, least_with(t));
-            to[token.token] += p->counts[context][t];
-            raw += (uint64_t)p->counts[context][t] * token.extra_bits;
-        }
+    for (uint32_t i = 0; i < p->used_count; ++i) {
+        const tit_token token = tit_tokenize(config, p->used[i].value);
+        p->spare[token.token] += p->used[i].count;
+        raw += (uint64_t)p->used[i].count * token.extra_bits;
     }
     return raw;
 }
@@ -154,21 +160,28 @@ static float price_counts(uint32_t *counts, uint32_t size) {
 static void choose_config(prefix_list *p, uint32_t context) {
     float least = 0.0F;
     uint32_t best = MOST_SPLIT;
-    const uint32_t size = tit_alphabet_size(p->counts[context], TOKENS);
-    p->sizes[context] = size;
+    uint32_t *counts = p->counts[context];
+    const uint32_t size = tit_alphabet_size(counts, TOKENS); /* with fewer tokens none is higher */
+    p->used_count = 0;
+    for (uint32_t t = 0; t < size; ++t) {
+        if (counts[t] != 0U) {
+            p->used[p->used_count++] = (used_number){.value = least_with(t), .count = counts[t]};
+        }
+    }
     for (uint32_t split = LEAST_SPLIT; split <= MOST_SPLIT; ++split) {
-        const float raw = (float)fold_counts(p, context, config_of(split), p->spare);
-        const float bits = raw + price_counts(p->spare, size);
+        const uint32_t most = (1U << split) + ((32U - split) << (MSB + LSB));
+        const float raw = (float)count_tokens(p, config_of(split));
+        const float bits = raw + price_counts(p->spare, (most < size) ? most : size);
         if (split == LEAST_SPLIT || bits < least) {
             least = bits;
             best = split;
         }
     }
     p->configs[context] = config_of(best);
-    (void)fold_counts(p, context, p->configs[context], p->spare);
-    memcpy(p->counts[context], p->spare, size * sizeof *p->spare);
+    (void)count_tokens(p, p->configs[context]);
+    memcpy(counts, p->spare, size * sizeof *counts);
     memset(p->spare, 0, size * sizeof *p->spare);
-    p->sizes[context] = tit_alphabet_size(p->counts[context], size);
+    p->sizes[context] = tit_alphabet_size(counts, size);
 }
 
 static bool put_prefix_codes(tit_bits *out, prefix_list *p, tit_code_scratch *scratch) {
