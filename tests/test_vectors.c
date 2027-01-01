@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "check.h"
+#include "learned_samples.h"
+#include "memory.h"
 #include "scan.h"
 #include "vectors.h"
 #include "weighted_lanes.h"
@@ -349,7 +351,45 @@ static void check_scan(void) {
     free(pixels);
 }
 
+/* A value near the one before, or any that samples may have. */
+static int16_t draw_value(int16_t before) {
+    const int32_t any = (int32_t)(next() % (2U * TIT_LEARNED_LARGEST)) - TIT_LEARNED_LARGEST;
+    return (next() % 8U == 0U) ? (int16_t)(any >> next() % 14U) : before;
+}
+
+/* The records that trees are learned from, whatever cuts there are and wherever numbers change their class. */
+static void check_records(uint32_t count) {
+    tit_learned_samples s[2];
+    for (uint32_t i = 0; i < 2U; ++i) {
+        CHECK(tit_learned_open(&s[i], count, count, (1U << TIT_LEARNED_PROPERTIES) - 5U, i == 0U));
+    }
+    int16_t value = 0;
+    for (size_t i = 0; i < (size_t)s->stride * TIT_LEARNED_PROPERTIES; ++i) {
+        value = draw_value(value);
+        s[0].values[i] = s[1].values[i] = value;
+    }
+    for (size_t i = 0; i < (size_t)s->stride * TIT_LEARNED_PREDICTORS; ++i) {
+        s[0].numbers[i] = s[1].numbers[i] = (uint16_t)((1U << next() % 17U) + next() % 3U - 1U) >> next() % 2U;
+    }
+    for (uint32_t i = 0; i < 2U; ++i) {
+        CHECK(tit_learned_cut(&s[i]));
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const tit_learned_record *a = &s[0].records[i];
+        const tit_learned_record *b = &s[1].records[i];
+        CHECK(a->number == b->number && memcmp(a->classes, b->classes, sizeof a->classes) == 0);
+        for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
+            CHECK((s->properties >> p & 1U) == 0U || a->steps[p] == b->steps[p]);
+        }
+    }
+    tit_learned_close(&s[0]);
+    tit_learned_close(&s[1]);
+}
+
 int main(void) {
+    for (uint32_t count = 1; count < 70000U; count += 1U + count / 7U) {
+        check_records((count < TIT_LEARNED_MOST) ? count : TIT_LEARNED_MOST);
+    }
     for (uint32_t i = 0; tit_cpu_has_vectors() && i < ROUNDS; ++i) {
         const lanes a = draw();
         const lanes b = (next() % 4U == 0U) ? a : draw();
