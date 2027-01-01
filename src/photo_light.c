@@ -394,8 +394,14 @@ static void make_batches(light_writer *w, uint32_t groups) {
     }
 }
 
-/* Whether all threads would end at about the same time if each wrote one batch after the other. */
+/*
+ * Whether all threads would end at about the same time if each wrote one batch after the other. Where there are few
+ * batches, some of the threads may still be busy with something else.
+ */
 static bool is_balanced(const light_writer *w, uint32_t threads) {
+    if (w->batch_count < 2U * threads) {
+        return false;
+    }
     uint64_t sum = 0;
     uint64_t last = 0;
     for (uint32_t i = 0; i < w->batch_count; ++i) {
