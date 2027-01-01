@@ -1,0 +1,4 @@
+# Compiles the sanitized library and the test programs before the landing gate runs them.
+[prepare]
+command = 'make -C "$ARC_WORKTREE_PATH" -j8 OUT="$ARC_WORKTREE_BUILD" check-build'
+timeout = "5m"
