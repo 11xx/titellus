@@ -76,17 +76,13 @@ void tit_learned_close(tit_learned_samples *s);
 typedef struct tit_learned_walk tit_learned_walk;
 
 /*
- * For a tree whose leaves have the codes 0, 1 and so on from below to above, and at most 256 of them. widest is the
- * width of the widest plane. Null when memory runs out.
+ * For what is under a node of a tree: at most 256 leaves, which are numbered from below to above. widest is the width
+ * of the widest plane. Null when memory runs out.
  */
-tit_learned_walk *tit_learned_open_walk(const tit_tree *tree, uint32_t widest, bool plain);
+tit_learned_walk *tit_learned_open_walk(const tit_tree *tree, uint32_t root, uint32_t widest, bool plain);
 void tit_learned_close_walk(tit_learned_walk *walk);
 
-/*
- * Finds the leaf of each sample of a plane, and the number that is written there. leaves may be null. marks may be null
- * too, or has something to add to the numbers of each leaf.
- */
-void tit_learned_walk_plane(tit_learned_walk *walk, const tit_learned_plane *plane, const uint16_t *marks,
-                            uint8_t *leaves, uint16_t *numbers);
+/* Finds the leaf of each sample of a plane, and the number that is written there. */
+void tit_learned_walk_plane(tit_learned_walk *walk, const tit_learned_plane *plane, uint8_t *leaves, uint16_t *numbers);
 
 #endif

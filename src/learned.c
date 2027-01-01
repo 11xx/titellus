@@ -24,7 +24,7 @@ enum {
     MOST_SAMPLES = 1 << 15, /* to learn from */
 };
 /* The questions that may be asked: those left out save nothing here, and each takes time to try. */
-static const uint32_t asked = 1U << TIT_CHANNEL | 1U << TIT_ROW | 1U << TIT_UP | 1U << TIT_LEFT | 1U << TIT_GRADIENT |
+static const uint32_t asked = 1U << TIT_ROW | 1U << TIT_UP | 1U << TIT_LEFT | 1U << TIT_GRADIENT |
                               1U << TIT_LEFT_SLOPE | 1U << TIT_UP_SLOPE | 1U << TIT_RIGHT_SLOPE |
                               1U << TIT_UPPER_SLOPE | 1U << TIT_OUTER_SLOPE | 1U << (TIT_BEFORE + 1) |
                               1U << (TIT_BEFORE + 2);
@@ -204,8 +204,8 @@ static uint32_t choose_row(const tit_learned_plane *p, uint32_t first, uint32_t 
     return first + random % left;
 }
 
-/* Grows a tree from about as many samples as there is time for. */
-static tit_learned_tree *learn(const planes *p) {
+/* Grows a tree from about as many samples as there is time for, with a branch of its own for each plane. */
+static tit_learned_tree *learn(const planes *p, tit_pool *pool) {
     uint32_t widest = 0;
     uint32_t all = 0;
     for (uint32_t i = 0; i < p->count; ++i) {
@@ -213,24 +213,26 @@ static tit_learned_tree *learn(const planes *p) {
         widest = (p->items[i].width > widest) ? p->items[i].width : widest;
     }
     const uint32_t step = (all + MOST_SAMPLES - 1U) / MOST_SAMPLES;
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < p->count; ++i) {
-        count += (p->items[i].height + step - 1U) / step * p->items[i].width;
-    }
-    tit_learned_samples samples;
+    tit_learned_samples parts[TIT_LEARNED_PARTS];
+    memset(parts, 0, sizeof parts);
     tit_learned_look *look = tit_learned_open_look(widest, asked, (1U << TIT_LEARNED_PREDICTORS) - 1U);
-    bool ok = tit_learned_open(&samples, count, all, asked, false) && look != NULL;
-    for (uint32_t i = 0, at = 0; ok && i < p->count; ++i) {
-        for (uint32_t y = 0; y < p->items[i].height; y += step, at += p->items[i].width) {
-            const tit_learned_plane *plane = &p->items[i];
-            const tit_learned_stretch row = {.plane = plane, .y = choose_row(plane, y, step), .count = plane->width};
-            tit_learned_take(&samples, look, &row, at);
+    bool ok = look != NULL;
+    for (uint32_t i = 0; ok && i < p->count; ++i) {
+        const tit_learned_plane *plane = &p->items[i];
+        const uint32_t own = (i == 0U && p->colours > 0U) ? 1U : step; /* a palette is looked at whole */
+        const uint32_t count = (plane->height + own - 1U) / own * plane->width;
+        ok = tit_learned_open(&parts[i], count, (uint64_t)plane->width * plane->height, asked, false);
+        for (uint32_t y = 0, at = 0; ok && y < plane->height; y += own, at += plane->width) {
+            const tit_learned_stretch row = {.plane = plane, .y = choose_row(plane, y, own), .count = plane->width};
+            tit_learned_take(&parts[i], look, &row, at);
         }
+        ok = ok && tit_learned_cut(&parts[i]);
     }
-    ok = ok && tit_learned_cut(&samples);
-    tit_learned_tree *tree = ok ? tit_learned_grow(&samples) : NULL;
+    tit_learned_tree *tree = ok ? tit_learned_grow(parts, p->count, pool) : NULL;
     tit_learned_close_look(look);
-    tit_learned_close(&samples);
+    for (uint32_t i = 0; i < p->count; ++i) {
+        tit_learned_close(&parts[i]);
+    }
     return tree;
 }
 
@@ -252,20 +254,29 @@ typedef struct numbered {
     uint16_t *numbers;
 } numbered;
 
+/* Each plane is walked with the branch of the tree that is for it. */
 static bool number_planes(numbered *n, const planes *p, const tit_learned_tree *tree) {
-    uint32_t widest = 0;
     for (uint32_t i = 0; i < p->count; ++i) {
         n->count += p->items[i].width * p->items[i].height;
-        widest = (p->items[i].width > widest) ? p->items[i].width : widest;
     }
     n->leaves = tit_new(n->count);
     n->numbers = tit_new(n->count * sizeof *n->numbers);
-    tit_learned_walk *walk = tit_learned_open_walk(&tree->tree, widest, false);
-    const bool ok = n->leaves != NULL && n->numbers != NULL && walk != NULL;
-    for (uint32_t i = 0, at = 0; ok && i < p->count; at += p->items[i].width * p->items[i].height, ++i) {
-        tit_learned_walk_plane(walk, &p->items[i], NULL, n->leaves + at, n->numbers + at);
+    bool ok = n->leaves != NULL && n->numbers != NULL;
+    for (uint32_t i = 0, at = 0; ok && i < p->count; ++i) {
+        const tit_learned_plane *plane = &p->items[i];
+        const uint32_t count = plane->width * plane->height;
+        uint8_t *leaves = n->leaves + at;
+        tit_learned_walk *walk = tit_learned_open_walk(&tree->tree, tree->roots[i], plane->width, false);
+        ok = walk != NULL;
+        if (ok) {
+            tit_learned_walk_plane(walk, plane, leaves, n->numbers + at);
+        }
+        for (uint32_t k = 0; ok && k < count; ++k) {
+            leaves[k] = (uint8_t)(leaves[k] + tree->first[i]);
+        }
+        tit_learned_close_walk(walk);
+        at += count;
     }
-    tit_learned_close_walk(walk);
     return ok;
 }
 
@@ -384,8 +395,8 @@ static bool put_section(tit_bits *out, tit_pool *pool, const planes *p, const ti
 }
 
 /* Learns a tree for a way to see the picture, and keeps it if it takes less than the one before. */
-static bool keep_better(planes *best, tit_learned_tree **best_tree, planes *p, bool is_made) {
-    tit_learned_tree *tree = is_made ? learn(p) : NULL;
+static bool keep_better(planes *best, tit_learned_tree **best_tree, planes *p, bool is_made, tit_pool *pool) {
+    tit_learned_tree *tree = is_made ? learn(p, pool) : NULL;
     const bool ok = tree != NULL;
     if (ok && (*best_tree == NULL || tree->bits < (*best_tree)->bits)) {
         const planes other = *best;
@@ -458,12 +469,12 @@ bool tit_add_learned(tit_file *file, tit_pool *pool, const tit_view *view, const
     if (ok && (colours.count <= CLEARLY_MANY || colours.count <= area / PIXELS_OF_MANY)) {
         planes p = {.channels = tit_frame_channels(frame)};
         const bool is_made = make_places(&p, pixels, view->width, view->height, &colours);
-        ok = keep_better(&best, &tree, &p, is_made);
+        ok = keep_better(&best, &tree, &p, is_made, pool);
     }
     if (ok && !is_few) {
         planes p = {.channels = tit_frame_channels(frame)};
         const bool is_made = make_channels(&p, pixels, view->width, view->height);
-        ok = keep_better(&best, &tree, &p, is_made);
+        ok = keep_better(&best, &tree, &p, is_made, pool);
     }
     tit_bits section = {0};
     ok = ok && put_section(&section, pool, &best, tree);

@@ -413,38 +413,38 @@ static uint32_t note_node(tit_learned_walk *w, const tit_tree *tree, uint32_t no
     return note_node(w, tree, n->data.question.above, middle);
 }
 
-/* Lists the thresholds of all questions, those of each property from the least one up. */
-static void list_cuts(tit_learned_walk *w, const tit_tree *tree) {
-    for (uint32_t i = 0; i < tree->count; ++i) {
-        const tit_node *n = &tree->nodes[i];
-        if (n->property == TIT_LEAF) {
-            continue;
-        }
-        uint32_t k = 0;
-        while (k < w->count && w->properties[k].property != (uint32_t)n->property) {
-            k += 1U;
-        }
-        walk_property *p = &w->properties[k];
-        if (k == w->count) {
-            w->count += 1U;
-            p->property = n->property;
-            memset(p->left, 255, sizeof p->left);
-            w->look.properties |= 1U << n->property;
-        }
-        const int16_t cut = (int16_t)n->data.question.threshold;
-        uint32_t at = 0;
-        while (at < p->cut_count && p->cuts[at] < cut) {
-            at += 1U;
-        }
-        if (at == p->cut_count || p->cuts[at] != cut) {
-            memmove(p->cuts + at + 1U, p->cuts + at, (p->cut_count - at) * sizeof *p->cuts);
-            p->cuts[at] = cut;
-            p->cut_count += 1U;
-        }
+/* Lists the thresholds of all questions under a node, those of each property from the least one up. */
+static void list_cuts(tit_learned_walk *w, const tit_tree *tree, uint32_t node) {
+    const tit_node *n = &tree->nodes[node];
+    if (n->property == TIT_LEAF) {
+        return;
     }
+    uint32_t k = 0;
+    while (k < w->count && w->properties[k].property != (uint32_t)n->property) {
+        k += 1U;
+    }
+    walk_property *p = &w->properties[k];
+    if (k == w->count) {
+        w->count += 1U;
+        p->property = n->property;
+        memset(p->left, 255, sizeof p->left);
+        w->look.properties |= 1U << n->property;
+    }
+    const int16_t cut = (int16_t)n->data.question.threshold;
+    uint32_t at = 0;
+    while (at < p->cut_count && p->cuts[at] < cut) {
+        at += 1U;
+    }
+    if (at == p->cut_count || p->cuts[at] != cut) {
+        memmove(p->cuts + at + 1U, p->cuts + at, (p->cut_count - at) * sizeof *p->cuts);
+        p->cuts[at] = cut;
+        p->cut_count += 1U;
+    }
+    list_cuts(w, tree, n->data.question.below);
+    list_cuts(w, tree, n->data.question.above);
 }
 
-tit_learned_walk *tit_learned_open_walk(const tit_tree *tree, uint32_t widest, bool plain) {
+tit_learned_walk *tit_learned_open_walk(const tit_tree *tree, uint32_t root, uint32_t widest, bool plain) {
     tit_learned_walk *w = tit_new_zeroed(1, sizeof *w);
     if (w == NULL) {
         return NULL;
@@ -456,8 +456,8 @@ tit_learned_walk *tit_learned_open_walk(const tit_tree *tree, uint32_t widest, b
         tit_learned_close_walk(w);
         return NULL;
     }
-    list_cuts(w, tree);
-    (void)note_node(w, tree, 0U, 0U);
+    list_cuts(w, tree, root);
+    (void)note_node(w, tree, root, 0U);
     return w;
 }
 
@@ -479,8 +479,7 @@ static inline __attribute__((always_inline)) uint32_t first_leaf(const leaf_set 
 }
 
 static inline __attribute__((always_inline)) void walk_row(tit_learned_walk *w, const tit_learned_plane *p, uint32_t y,
-                                                           const uint16_t *marks, uint8_t *restrict leaves,
-                                                           uint16_t *restrict numbers) {
+                                                           uint8_t *restrict leaves, uint16_t *restrict numbers) {
     const uint32_t width = p->width;
     look_at_row(&w->look, p, y);
     for (uint32_t k = 0; k < w->count; ++k) {
@@ -495,33 +494,28 @@ static inline __attribute__((always_inline)) void walk_row(tit_learned_walk *w, 
         const uint32_t leaf = first_leaf(&left);
         const walk_leaf *l = &w->leaves[leaf];
         const int32_t off = w->look.here[x] - w->look.guesses[l->predictor][x] - l->offset;
-        if (leaves != NULL) {
-            leaves[x] = (uint8_t)leaf;
-        }
-        numbers[x] = (uint16_t)(tit_pack_signed(off) | marks[leaf]);
+        leaves[x] = (uint8_t)leaf;
+        numbers[x] = (uint16_t)tit_pack_signed(off);
     }
 }
 
-static void walk_row_plainly(tit_learned_walk *w, const tit_learned_plane *p, uint32_t y, const uint16_t *marks,
-                             uint8_t *leaves, uint16_t *numbers) {
-    walk_row(w, p, y, marks, leaves, numbers);
+static void walk_row_plainly(tit_learned_walk *w, const tit_learned_plane *p, uint32_t y, uint8_t *leaves,
+                             uint16_t *numbers) {
+    walk_row(w, p, y, leaves, numbers);
 }
 
 #if TIT_X86
-TIT_AVX2 static void walk_row_fast(tit_learned_walk *w, const tit_learned_plane *p, uint32_t y, const uint16_t *marks,
-                                   uint8_t *leaves, uint16_t *numbers) {
-    walk_row(w, p, y, marks, leaves, numbers);
+TIT_AVX2 static void walk_row_fast(tit_learned_walk *w, const tit_learned_plane *p, uint32_t y, uint8_t *leaves,
+                                   uint16_t *numbers) {
+    walk_row(w, p, y, leaves, numbers);
 }
 #else
 #define walk_row_fast walk_row_plainly
 #endif
 
-void tit_learned_walk_plane(tit_learned_walk *w, const tit_learned_plane *p, const uint16_t *marks, uint8_t *leaves,
-                            uint16_t *numbers) {
-    static const uint16_t no_marks[WORDS * 64];
+void tit_learned_walk_plane(tit_learned_walk *w, const tit_learned_plane *p, uint8_t *leaves, uint16_t *numbers) {
     for (uint32_t y = 0; y < p->height; ++y) {
         const size_t at = (size_t)y * p->width;
-        (w->plain ? walk_row_plainly : walk_row_fast)(w, p, y, (marks != NULL) ? marks : no_marks,
-                                                      (leaves != NULL) ? leaves + at : NULL, numbers + at);
+        (w->plain ? walk_row_plainly : walk_row_fast)(w, p, y, leaves + at, numbers + at);
     }
 }

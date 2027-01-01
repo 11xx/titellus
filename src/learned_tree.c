@@ -1,6 +1,7 @@
 #include "learned_tree.h"
 
 #include <float.h>
+#include <stdatomic.h>
 #include <string.h>
 
 #include "cpu.h"
@@ -20,6 +21,8 @@ enum {
     CLASSES = TIT_LEARNED_CLASSES,
     TOKENS = 48,
     NOTHING = -1,
+    NEVER_ASKED = TIT_LEARNED_LEAVES,
+    BEYOND_ALL = TIT_LEARNED_LARGEST - 1, /* no sample is above it */
 };
 
 static const float QUESTION_BITS = 30.0F; /* what a question has to save */
@@ -56,10 +59,13 @@ typedef struct branch {
     int32_t tables; /* a place for them, or NOTHING */
 } branch;
 
-/* A question, or a leaf that is still a branch. */
+/* Some samples, and the question that divides them, if any. */
 typedef struct grown_node {
-    uint32_t branch; /* of a leaf */
-    uint32_t property; /* or TIT_LEAF */
+    uint32_t first; /* of the records, which stand side by side */
+    uint32_t count;
+    uint32_t best[BEST]; /* predictors */
+    uint32_t turn; /* questions that were asked before this one, or NEVER_ASKED */
+    uint32_t property;
     uint32_t cut;
     uint32_t below; /* nodes */
     uint32_t above;
@@ -67,17 +73,18 @@ typedef struct grown_node {
 
 typedef struct grower {
     tit_learned_samples *samples;
-    tit_learned_tree *out;
     uint32_t properties[TIT_LEARNED_PROPERTIES]; /* that have cuts */
     uint32_t property_count;
     float need; /* bits that a question has to save */
     branch branches[TIT_LEARNED_LEAVES];
     uint32_t count; /* of them */
+    uint32_t most; /* of them */
+    float gains[TIT_LEARNED_LEAVES]; /* of the questions for all samples, in the order that they were asked in */
+    uint32_t taken; /* of these, for the tree in the end */
     grown_node nodes[2 * TIT_LEARNED_LEAVES];
     uint32_t node_count;
     table *tables; /* those of all properties, for the best predictor of a branch, once for each place */
     table spare; /* for another predictor */
-    uint32_t *uses; /* of each number, for the leaf at hand */
     bool is_fast; /* the processor has AVX2 */
 } grower;
 
@@ -318,7 +325,7 @@ static void look_at_both(grower *g, branch *small, branch *large, uint32_t predi
         } else if (!looks_at_small || small->best[0] == predictor) {
             take_tables(g, tables, tables_of(g, small));
         } else {
-            table *other = g->tables + (size_t)TIT_LEARNED_LEAVES * g->property_count;
+            table *other = g->tables + (size_t)g->most * g->property_count;
             fill_tables(g, small, predictor, other);
             take_tables(g, tables, other);
         }
@@ -327,6 +334,12 @@ static void look_at_both(grower *g, branch *small, branch *large, uint32_t predi
     if (looks_at_small) {
         find_question(g, small);
     }
+}
+
+/* Notes what a node needs to know of its branch if it stays a leaf. */
+static void note_branch(grower *g, const branch *b) {
+    g->nodes[b->node] = (grown_node){.first = b->first, .count = b->count, .turn = NEVER_ASKED};
+    memcpy(g->nodes[b->node].best, b->best, sizeof b->best);
 }
 
 /* Puts a question to a branch, which becomes the part below the cut; the part above it is a new one. */
@@ -338,9 +351,12 @@ static void split(grower *g, branch *b) {
     const uint32_t count = b->count;
     const uint32_t low = divide(g->samples->records + b->first, count, q.property, q.cut);
     grown_node *node = &g->nodes[b->node];
-    *node = (grown_node){.property = q.property, .cut = q.cut, .below = g->node_count, .above = g->node_count + 1U};
-    g->nodes[g->node_count] = (grown_node){.property = TIT_LEAF, .branch = (uint32_t)(b - g->branches)};
-    g->nodes[g->node_count + 1U] = (grown_node){.property = TIT_LEAF, .branch = g->count};
+    node->turn = g->count - 1U;
+    node->property = q.property;
+    node->cut = q.cut;
+    node->below = g->node_count;
+    node->above = g->node_count + 1U;
+    g->gains[node->turn] = b->gain * g->samples->share;
     *above = *b;
     above->tables = (int32_t)g->count;
     g->count += 1U;
@@ -367,6 +383,8 @@ static void split(grower *g, branch *b) {
     }
     choose_predictors(small);
     choose_predictors(large);
+    note_branch(g, small);
+    note_branch(g, large);
     look_at_both(g, small, large, predictor);
 }
 
@@ -374,15 +392,15 @@ static void grow(grower *g) {
     branch *all = &g->branches[0];
     *all = (branch){.count = g->samples->count};
     g->count = 1;
-    g->nodes[0] = (grown_node){.property = TIT_LEAF};
     g->node_count = 1;
     count_classes(g, all);
     choose_predictors(all);
+    note_branch(g, all);
     if (g->property_count > 0U && may_be_divided(g, all)) {
         fill_tables(g, all, all->best[0], tables_of(g, all));
         find_question(g, all);
     }
-    while (g->count < TIT_LEARNED_LEAVES) {
+    while (g->count < g->most) {
         branch *best = all;
         for (uint32_t i = 1; i < g->count; ++i) {
             best = (g->branches[i].gain > best->gain) ? &g->branches[i] : best;
@@ -395,20 +413,20 @@ static void grow(grower *g) {
 }
 
 /* The number that comes most often in a leaf with a predictor. */
-static uint32_t most_common(const grower *g, const uint16_t *numbers, const tit_learned_record *records,
+static uint32_t most_common(uint32_t *uses_of, const uint16_t *numbers, const tit_learned_record *records,
                             uint32_t count) {
     uint32_t best = 0;
     uint32_t most = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const uint32_t number = numbers[records[i].number];
-        const uint32_t uses = ++g->uses[number];
+        const uint32_t uses = ++uses_of[number];
         if (uses > most || (uses == most && number < best)) {
             most = uses;
             best = number;
         }
     }
     for (uint32_t i = 0; i < count; ++i) {
-        g->uses[numbers[records[i].number]] = 0;
+        uses_of[numbers[records[i].number]] = 0;
     }
     return best;
 }
@@ -439,20 +457,30 @@ static float offset_bits(const uint16_t *numbers, const tit_learned_record *reco
     return bits;
 }
 
-/* Ends a branch. The number that comes most often is taken off all, so that leaves of different numbers are alike. */
-static uint32_t add_leaf(grower *g, const branch *b) {
+/* What is put together from the parts. */
+typedef struct joiner {
+    grower *parts[TIT_LEARNED_PARTS];
+    uint32_t count;
+    tit_learned_tree *out;
+    uint32_t *uses; /* of each number, for the leaf at hand */
+    _Atomic bool failed;
+    tit_learned_samples *samples;
+} joiner;
+
+/* Adds a leaf. The number that comes most often is taken off all, so that leaves of different numbers are alike. */
+static uint32_t add_leaf(const joiner *j, const grower *g, const grown_node *n) {
     const tit_learned_samples *s = g->samples;
-    const tit_learned_record *records = s->records + b->first;
+    const tit_learned_record *records = s->records + n->first;
     float least = FLT_MAX;
     uint32_t predictor = 0;
     int32_t offset = 0;
     for (uint32_t k = 0; k <= BEST; ++k) {
-        const uint32_t p = (k < BEST) ? b->best[k] : (uint32_t)TIT_PREDICT_ZERO; /* which offsets help most */
+        const uint32_t p = (k < BEST) ? n->best[k] : (uint32_t)TIT_PREDICT_ZERO; /* which offsets help most */
         const uint16_t *numbers = s->numbers + (size_t)p * s->stride;
-        const int32_t offsets[2] = {0, unfold(most_common(g, numbers, records, b->count))};
+        const int32_t offsets[2] = {0, unfold(most_common(j->uses, numbers, records, n->count))};
         for (uint32_t i = 0; i < ((offsets[1] != 0) ? 2U : 1U); ++i) {
             const float own = (i == 0U) ? 0.0F : 4.0F + 2.0F * tit_log2(tit_pack_signed(offsets[1]));
-            const float bits = own + offset_bits(numbers, records, b->count, offsets[i]);
+            const float bits = own + offset_bits(numbers, records, n->count, offsets[i]);
             if (bits < least) {
                 least = bits;
                 predictor = p;
@@ -461,63 +489,142 @@ static uint32_t add_leaf(grower *g, const branch *b) {
         }
     }
     const uint16_t *numbers = s->numbers + (size_t)predictor * s->stride;
-    for (uint32_t i = 0; i < b->count; ++i) {
+    uint32_t *counts = j->out->counts[j->out->leaves];
+    for (uint32_t i = 0; i < n->count; ++i) {
         const uint32_t number = tit_pack_signed(unfold(numbers[records[i].number]) - offset);
         const uint32_t counted = (number < TIT_LEARNED_COUNTED) ? number : TIT_LEARNED_COUNTED - 1U;
-        g->out->counts[g->out->leaves][tit_tokenize(tit_learned_config, counted).token] += 1U;
+        counts[tit_tokenize(tit_learned_config, counted).token] += 1U;
     }
-    g->out->bits += least * s->share;
-    return tit_add_leaf(&g->out->tree, (tit_predictor)predictor, offset, (uint8_t)g->out->leaves++);
+    j->out->bits += least * s->share;
+    return tit_add_leaf(&j->out->tree, (tit_predictor)predictor, offset, (uint8_t)j->out->leaves++);
 }
 
 /* Adds what is under a node, that below a question first, and returns where it begins. */
-static uint32_t add_node(grower *g, uint32_t index) {
+static uint32_t add_node(const joiner *j, const grower *g, uint32_t index) {
     const grown_node *n = &g->nodes[index];
-    if (n->property == TIT_LEAF) {
-        return add_leaf(g, &g->branches[n->branch]);
+    if (n->turn >= g->taken) {
+        return add_leaf(j, g, n);
     }
-    tit_tree *tree = &g->out->tree;
+    tit_tree *tree = &j->out->tree;
     const uint32_t node = tit_add_question(tree, (tit_property)n->property, g->samples->cuts[n->property][n->cut]);
-    const uint32_t below = add_node(g, n->below);
-    const uint32_t above = add_node(g, n->above);
+    const uint32_t below = add_node(j, g, n->below);
+    const uint32_t above = add_node(j, g, n->above);
     tree->nodes[node].data.question.below = (uint16_t)below;
     tree->nodes[node].data.question.above = (uint16_t)above;
     return node;
 }
 
-tit_learned_tree *tit_learned_grow(tit_learned_samples *samples) {
-    grower *g = tit_new_zeroed(1, sizeof *g);
-    tit_learned_tree *out = tit_new_zeroed(1, sizeof *out);
-    bool ok = g != NULL && out != NULL;
-    if (ok) {
-        g->samples = samples;
-        g->out = out;
-        g->is_fast = !samples->plain;
-        g->need = QUESTION_BITS / samples->share;
-        g->need = (samples->share > 1.0F && g->need < LEAST_SAVED) ? LEAST_SAVED : g->need;
-        for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
-            if ((samples->properties >> p & 1U) != 0U) {
-                g->properties[g->property_count++] = p;
+/* Decides how many questions of each part are worth their leaves, as if all had been grown as one tree. */
+static void share_leaves(joiner *j) {
+    for (uint32_t leaves = j->count; leaves < TIT_LEARNED_LEAVES; ++leaves) {
+        grower *best = NULL;
+        for (uint32_t i = 0; i < j->count; ++i) {
+            grower *g = j->parts[i];
+            if (g->taken + 1U < g->count && (best == NULL || g->gains[g->taken] > best->gains[best->taken])) {
+                best = g;
             }
         }
-        g->tables = tit_new((size_t)(TIT_LEARNED_LEAVES + 1) * (g->property_count + 1U) * sizeof *g->tables);
-        g->uses = tit_new_zeroed(NUMBERS, sizeof *g->uses);
-        ok = g->tables != NULL && g->uses != NULL;
+        if (best == NULL) {
+            break;
+        }
+        best->taken += 1U;
     }
+}
+
+static bool asks_only_before(const tit_tree *tree, uint32_t node) {
+    const tit_node *n = &tree->nodes[node];
+    return n->property == TIT_LEAF || (n->property >= TIT_BEFORE && asks_only_before(tree, n->data.question.below) &&
+                                       asks_only_before(tree, n->data.question.above));
+}
+
+/*
+ * Adds the branches of all parts, that of the first channel lowest. jxl-oxide 0.12 loses the channel before when a
+ * branch asks about nothing else, so another question comes first there, which none is above.
+ */
+static void join_parts(const joiner *j) {
+    tit_tree *tree = &j->out->tree;
+    for (uint32_t i = 0; i < j->count; ++i) {
+        const bool is_last = i + 1U == j->count;
+        const uint32_t channel = is_last ? 0U : tit_add_question(tree, TIT_CHANNEL, (int32_t)i);
+        const uint32_t guard = tree->count;
+        j->out->first[i] = (uint16_t)j->out->leaves;
+        uint32_t root = add_node(j, j->parts[i], 0U);
+        j->out->roots[i] = (uint16_t)root;
+        if (i > 0U && tree->nodes[root].property != TIT_LEAF && asks_only_before(tree, root)) {
+            const uint32_t moved = tree->count++;
+            uint32_t leaf = moved;
+            tree->nodes[moved] = tree->nodes[root];
+            while (tree->nodes[leaf].property != TIT_LEAF) {
+                leaf = tree->nodes[leaf].data.question.below;
+            }
+            tree->nodes[guard] = (tit_node){
+                .property = TIT_LEFT,
+                .data.question = {.threshold = BEYOND_ALL, .below = (uint16_t)moved, .above = (uint16_t)leaf},
+            };
+            j->out->roots[i] = (uint16_t)moved;
+        }
+        if (!is_last) {
+            tree->nodes[channel].data.question.below = (uint16_t)root;
+            tree->nodes[channel].data.question.above = (uint16_t)tree->count;
+        }
+    }
+}
+
+static void grow_part(void *context, uint32_t worker, uint32_t index) {
+    joiner *j = context;
+    tit_learned_samples *samples = &j->samples[index];
+    grower *g = tit_new_zeroed(1, sizeof *g);
+    (void)worker;
+    j->parts[index] = g;
+    if (g == NULL) {
+        atomic_store(&j->failed, true);
+        return;
+    }
+    g->samples = samples;
+    g->most = TIT_LEARNED_LEAVES + 1U - j->count; /* each of the others has one at least */
+    g->is_fast = !samples->plain;
+    g->need = QUESTION_BITS / samples->share;
+    g->need = (samples->share > 1.0F && g->need < LEAST_SAVED) ? LEAST_SAVED : g->need;
+    for (uint32_t p = 0; p < TIT_LEARNED_PROPERTIES; ++p) {
+        if ((samples->properties >> p & 1U) != 0U) {
+            g->properties[g->property_count++] = p;
+        }
+    }
+    g->tables = tit_new((size_t)(g->most + 1U) * (g->property_count + 1U) * sizeof *g->tables);
+    if (g->tables == NULL) {
+        atomic_store(&j->failed, true);
+        return;
+    }
+    grow(g);
+    tit_drop(g->tables);
+    g->tables = NULL;
+}
+
+tit_learned_tree *tit_learned_grow(tit_learned_samples *parts, uint32_t count, tit_pool *pool) {
+    joiner j = {.count = count, .samples = parts};
+    j.out = tit_new_zeroed(1, sizeof *j.out);
+    j.uses = tit_new_zeroed(NUMBERS, sizeof *j.uses);
+    bool ok = j.out != NULL && j.uses != NULL;
+    if (ok && pool != NULL) {
+        tit_pool_run(pool, count, grow_part, &j);
+    }
+    for (uint32_t i = 0; ok && pool == NULL && i < count; ++i) {
+        grow_part(&j, 0U, i);
+    }
+    ok = ok && !atomic_load(&j.failed);
     if (ok) {
-        grow(g);
-        (void)add_node(g, 0U);
+        share_leaves(&j);
+        join_parts(&j);
     }
-    if (g != NULL) {
-        tit_drop(g->tables);
-        tit_drop(g->uses);
+    for (uint32_t i = 0; i < count; ++i) {
+        tit_drop(j.parts[i]);
     }
-    tit_drop(g);
+    tit_drop(j.uses);
     if (!ok) {
-        tit_drop(out);
+        tit_drop(j.out);
         return NULL;
     }
-    return out;
+    return j.out;
 }
 
 void tit_learned_tree_close(tit_learned_tree *tree) {
