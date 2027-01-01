@@ -377,6 +377,103 @@ static void check_many_scans(void) {
     free(jpeg.data);
 }
 
+/* Tables are said again in front of the first scan, as a file may. The recipe has room for 2 to 89 of them. */
+static void check_many_tables(void) {
+    enum { MOST_TABLES = 89, LENGTHS = 16, FRONT = 5 + LENGTHS, MOST_SYMBOLS = 254 };
+    const jpeg_plan plan = {.width = 20, .height = 9, .components = 1, .across = 1, .down = 1, .detail = 2};
+    bytes jpeg = {0};
+    jpeg.data = make_jpeg(&plan, 3U, &jpeg.size);
+    tit_guard guard;
+    tit_guard_init(&guard, LITTLE_MEMORY, NULL);
+    tij_jpeg parts;
+    CHECK(tij_jpeg_parse(&guard, jpeg.data, jpeg.size, &parts) == TITELLUS_OK);
+    char table[FRONT + MOST_SYMBOLS + 1] = "\xFF\xC4\0\x14\x13"; /* one code of AC, in a place that no scan uses */
+    table[5] = 1;
+    for (uint32_t count = parts.huffman_count; count < MOST_TABLES; ++count) {
+        const bytes more = put_into(jpeg, find_marker(jpeg, 0xDAU), table, FRONT + 1U);
+        free(jpeg.data);
+        jpeg = more;
+    }
+    tij_jpeg_close(&guard, &parts);
+    check_way(jpeg);
+    const bytes other = put_into(jpeg, find_marker(jpeg, 0xDAU), table, FRONT + 1U);
+    CHECK(try_write(other) == TITELLUS_JPEG_UNSUPPORTED);
+    free(other.data);
+    free(jpeg.data);
+    jpeg.data = make_jpeg(&plan, 3U, &jpeg.size);
+    table[5] = 0;
+    for (uint32_t symbols = MOST_SYMBOLS; symbols <= MOST_SYMBOLS + 1U; ++symbols) { /* all with the longest codes */
+        const size_t size = 3U + LENGTHS + symbols;
+        table[2] = (char)(size >> 8U);
+        table[3] = (char)(size & 255U);
+        table[FRONT - 1] = (char)symbols;
+        for (uint32_t i = 0; i < symbols; ++i) {
+            table[FRONT + i] = (char)i;
+        }
+        const bytes full = put_into(jpeg, find_marker(jpeg, 0xDAU), table, FRONT + symbols);
+        CHECK(try_write(full) == ((symbols == MOST_SYMBOLS) ? TITELLUS_JPEG_OK : TITELLUS_JPEG_UNSUPPORTED));
+        free(full.data);
+    }
+    free(jpeg.data);
+}
+
+/* The other numbers that the recipe has little room for. */
+static void check_recipe_room(void) {
+    enum { MOST_NOTES = 65555 };
+    tij_huffman tables[2] = {{.counts = {[1] = 1}}, {.counts = {[1] = 1}}};
+    tij_scan scan = {.break_count = MOST_NOTES, .idle_count = MOST_NOTES};
+    tij_jpeg jpeg = {.huffman = tables, .huffman_count = 2U, .scans = &scan, .scan_count = 1U};
+    CHECK(tij_recipe_fits(&jpeg));
+    scan.break_count += 1U;
+    CHECK(!tij_recipe_fits(&jpeg));
+    scan = (tij_scan){.idle_count = MOST_NOTES + 1};
+    CHECK(!tij_recipe_fits(&jpeg));
+    scan.idle_count = 0U;
+    jpeg.huffman_count = 1U;
+    CHECK(!tij_recipe_fits(&jpeg));
+}
+
+/*
+ * A blank progressive picture with a restart behind every block, in which more than 2^24 bits fill up bytes. They take
+ * no room as long as all are set.
+ */
+static void check_much_padding(void) {
+    enum { SIDE = 1536, BLOCKS = SIDE / 8 * (SIDE / 8), SCANS = 66, BLOCK_BYTES = 3, FRONT = 256 };
+    /* clang-format off */
+    static const uint8_t front[] = {
+        0xFF, 0xC2, 0, 11, 8, SIDE >> 8, 0, SIDE >> 8, 0, 1, 1, 0x11, 0,
+        0xFF, 0xC4, 0, 20, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, /* no difference */
+        0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00, /* an empty block */
+        0xFF, 0xDD, 0, 4, 0, 1,
+    };
+    /* clang-format on */
+    bytes jpeg = {.data = calloc(1U, FRONT + (size_t)SCANS * (10U + BLOCKS * BLOCK_BYTES))};
+    CHECK(jpeg.data != NULL);
+    memcpy(jpeg.data, "\xFF\xD8\xFF\xDB\0\x43", 6);
+    memset(jpeg.data + 7, 1, TIJ_COEFFICIENTS);
+    memcpy(jpeg.data + 7 + TIJ_COEFFICIENTS, front, sizeof front);
+    jpeg.size = 7U + TIJ_COEFFICIENTS + sizeof front;
+    for (uint32_t i = 0; i < SCANS; ++i) {
+        const uint8_t place = (uint8_t)((i < 64U) ? i : i - 63U);
+        const uint8_t bits = (uint8_t)((i >= 64U) ? 0x10U : (place == 1U || place == 2U) ? 1U : 0U);
+        const uint8_t scan[10] = {0xFF, 0xDA, 0, 8, 1, 1, 0, place, place, bits};
+        memcpy(jpeg.data + jpeg.size, scan, sizeof scan);
+        jpeg.size += sizeof scan;
+        for (uint32_t k = 0; k < BLOCKS; ++k) {
+            const uint8_t block[BLOCK_BYTES] = {0x7F, 0xFF, (uint8_t)(0xD0U + k % 8U)};
+            memcpy(jpeg.data + jpeg.size, block, sizeof block);
+            jpeg.size += sizeof block;
+        }
+        jpeg.size -= 2U; /* no restart behind the last one */
+    }
+    memcpy(jpeg.data + jpeg.size, "\xFF\xD9", 2);
+    jpeg.size += 2U;
+    check_way(jpeg);
+    jpeg.data[jpeg.size - 3U] = 0x7EU;
+    CHECK(try_write(jpeg) == TITELLUS_JPEG_UNSUPPORTED);
+    free(jpeg.data);
+}
+
 /* A progressive file has to send DC in scans of its own. */
 static void check_whole_scan(void) {
     const jpeg_plan plan = {.width = 33, .height = 19, .components = 3, .across = 1, .down = 1, .detail = 3};
@@ -570,6 +667,9 @@ int main(int count, char **arguments) {
     check_repeated_scan();
     check_repeating_recipe();
     check_many_scans();
+    check_many_tables();
+    check_recipe_room();
+    check_much_padding();
     check_intervals();
     check_whole_scan();
     check_missing_coefficients();

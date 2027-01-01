@@ -378,11 +378,15 @@ static bool keep_padding(scan_job *job) {
         tit_guard_fail(job->guard, TITELLUS_CUT_OFF);
         return false;
     }
+    const uint32_t had = j->padding_count;
     if (j->padding == NULL && bits == (1U << count) - 1U) {
-        j->padding_count += count;
+        j->padding_count = (had + count <= TIJ_MOST_PADDING) ? had + count : TIJ_MOST_PADDING + 1U;
         return true;
     }
-    const uint32_t had = j->padding_count;
+    if (had + count > TIJ_MOST_PADDING) {
+        tit_guard_fail(job->guard, TITELLUS_UNSUPPORTED);
+        return false;
+    }
     if (had + count > j->padding_room || j->padding == NULL) {
         const uint32_t room = had + had / 2U + 64U;
         uint8_t *grown = tit_guard_grow(job->guard, j->padding, room, 1U);
