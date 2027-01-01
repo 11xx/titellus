@@ -130,7 +130,7 @@ static void check_pairs(tit_pool *one, tit_pool *many, const tit_pixels *p, uint
     tit_photo plain;
     tit_photo fast;
     tit_photo shared_out;
-    const bool no_vectors = !tit_cpu_has_avx2();
+    const bool no_vectors = !tit_cpu_has_vectors();
     const tit_pairs_result result = tit_photo_code_pairs(&plain, one, p, group_dim, true, true);
     CHECK(result != TIT_PAIRS_NO_MEMORY);
     CHECK(tit_photo_code_pairs(&fast, one, p, group_dim, no_vectors, true) == result);
@@ -153,7 +153,7 @@ static void check_quick(tit_pool *one, tit_pool *many, const tit_pixels *p, uint
     tit_photo plain;
     tit_photo fast;
     tit_photo shared_out;
-    const bool no_vectors = !tit_cpu_has_avx2();
+    const bool no_vectors = !tit_cpu_has_vectors();
     if (!p->has_alpha) {
         check_pairs(one, many, p, group_dim);
     }
@@ -176,7 +176,7 @@ static uint32_t weighed_channels;
 
 static void check_sheet(tit_pool *one, tit_pool *many, const tit_pixels *p) {
     bool is_light[3][TIT_PHOTO_CHANNELS];
-    const bool no_vectors = !tit_cpu_has_avx2();
+    const bool no_vectors = !tit_cpu_has_vectors();
     CHECK(tit_photo_choose_ways(is_light[0], one, p, TIT_MIN_GROUP_DIM, true));
     CHECK(tit_photo_choose_ways(is_light[1], one, p, TIT_MIN_GROUP_DIM, no_vectors));
     CHECK(tit_photo_choose_ways(is_light[2], many, p, TIT_MIN_GROUP_DIM, no_vectors));
@@ -437,7 +437,7 @@ static void check_trap(tit_pool *pool, trap kind, uint32_t width, uint32_t heigh
     tit_photo chosen;
     tit_photo quick;
     CHECK(tit_photo_code(&chosen, pool, &p, group_dim));
-    CHECK(tit_photo_code_quickly(&quick, pool, &p, group_dim, !tit_cpu_has_avx2()));
+    CHECK(tit_photo_code_quickly(&quick, pool, &p, group_dim, !tit_cpu_has_vectors()));
     CHECK(size_of(&chosen) <= size_of(&quick) + size_of(&quick) / SHARE);
     check_reading(&chosen, &p, group_dim);
     tit_photo_release(&chosen);
@@ -458,7 +458,7 @@ static size_t size_of_columns(tit_pool *pool, uint8_t *rgba, uint32_t columns) {
     const tit_view v = {.pixels = rgba, .stride = WIDTH * 4U, .width = WIDTH, .height = HEIGHT, .bytes = 4U};
     const tit_pixels p = {.view = &v, .width = WIDTH, .height = HEIGHT};
     tit_photo photo;
-    CHECK(tit_photo_code_quickly(&photo, pool, &p, TIT_MIN_GROUP_DIM, !tit_cpu_has_avx2()));
+    CHECK(tit_photo_code_quickly(&photo, pool, &p, TIT_MIN_GROUP_DIM, !tit_cpu_has_vectors()));
     const size_t size = size_of(&photo);
     tit_photo_release(&photo);
     return size;

@@ -223,13 +223,23 @@ TIT_AVX2 static inline __attribute__((always_inline)) __m256i load_table(const u
     return _mm256_broadcastsi128_si256(_mm_loadu_si128((const __m128i *)(const void *)table));
 }
 
+/* Chooses in every byte for which a bit of the levels is set, as _mm256_blendv_epi8 takes it. */
+TIT_AVX2 static inline __attribute__((always_inline)) __m256i choice_by(__m256i levels, int bit) {
+#if TIT_ARM
+    const uint8x16_t one = vdupq_n_u8((uint8_t)(1U << bit));
+    return (__m256i){vtstq_u8(levels.low, one), vtstq_u8(levels.high, one)};
+#else
+    return _mm256_slli_epi16(levels, 7 - bit);
+#endif
+}
+
 /* Looks tokens up in the table of their level. Each bit of the levels chooses between halves of what is left. */
 TIT_AVX2 static inline __attribute__((always_inline)) __m256i
 look_up(const uint8_t tables[TIT_FIXED_LEVELS][TIT_FIXED_NUMBER_TOKENS], __m256i tokens, __m256i levels) {
     static_assert(TIT_FIXED_LEVELS == 6, "the last two tables have no other half");
-    const __m256i bit0 = _mm256_slli_epi16(levels, 7);
-    const __m256i bit1 = _mm256_slli_epi16(levels, 6);
-    const __m256i bit2 = _mm256_slli_epi16(levels, 5);
+    const __m256i bit0 = choice_by(levels, 0);
+    const __m256i bit1 = choice_by(levels, 1);
+    const __m256i bit2 = choice_by(levels, 2);
     __m256i v[TIT_FIXED_LEVELS];
     for (uint32_t k = 0; k < TIT_FIXED_LEVELS; ++k) {
         v[k] = _mm256_shuffle_epi8(load_table(tables[k]), tokens);
