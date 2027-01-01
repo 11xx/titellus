@@ -35,7 +35,7 @@ typedef struct set_channel {
 
 /* What stands in the tables of either kind. */
 typedef struct channel_view {
-    const uint16_t (*levels)[TIT_SET_VALUES];
+    const uint16_t (*levels)[TIT_SET_LIST];
     const uint64_t *sets;
     const leaf_answer *answers;
     const tit_leaf_parts *parts; /* or null */

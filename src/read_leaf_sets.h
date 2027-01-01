@@ -34,7 +34,7 @@ typedef struct tit_leaf_sets {
     tit_set_stretch *columns; /* or null when nothing asks for them */
     tit_leaf_answer answers[64 * TIT_SET_WORDS];
     /* For each value, from -TIT_SET_REACH on, a number of words. Those of a pair together lead to its set. */
-    uint16_t levels[TIT_SET_AXES][TIT_SET_VALUES];
+    uint16_t levels[TIT_SET_AXES][TIT_SET_LIST];
     uint64_t *sets;
     uint64_t room[];
 } tit_leaf_sets;
