@@ -23,7 +23,12 @@ size_t LLVMFuzzerCustomMutator(uint8_t *data, size_t size, size_t most, unsigned
         return LLVMFuzzerMutate(data, size, most);
     }
     made_file f;
-    made_file_open(seed, (seed / NEW_FILE_ONE_IN % 2U == 0U) ? 0U : 300U, &f);
+    const unsigned int kind = seed / NEW_FILE_ONE_IN % 4U;
+    if (kind == 3U) {
+        made_learned_open(seed, &f);
+    } else {
+        made_file_open(seed, (kind == 1U) ? 300U : 0U, &f);
+    }
     const size_t taken = (f.size < most) ? f.size : most;
     memcpy(data, f.data, taken);
     made_file_close(&f);

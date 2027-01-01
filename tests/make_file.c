@@ -1024,6 +1024,10 @@ static void pick_photo(file_maker *f) {
 static void pick_learned(file_maker *f) {
     pick_photo(f);
     f->is_learned = true;
+    if (make_chance(&f->m, 2U)) { /* a few low groups, which make a file that a fuzzer can work with */
+        f->width = 129U + make_pick(&f->m, 300U);
+        f->height = 4U + make_pick(&f->m, 30U);
+    }
 }
 
 static void pick_steepest(file_maker *f) {

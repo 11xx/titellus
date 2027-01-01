@@ -190,13 +190,14 @@ TARGET TIT_NUMBER_INLINE void ROWS(judge_row)(tit_set_reader *r, uint32_t y, con
 }
 
 TARGET TIT_NUMBER_INLINE uint32_t ROWS(read_any)(tit_set_reader *r, uint32_t y, int32_t *row, uint32_t sets) {
-    const bool is_simple = (r->predictors & ~(uint32_t)SIMPLE) == 0U;
+    const bool is_simple = (r->predictors & ~(uint32_t)(SIMPLE | 1 << TIT_PREDICT_WEIGHTED)) == 0U;
     const bool copies = r->symbols->codes->copies;
     ROWS(judge_row)(r, y, row, sets);
+    const bool is_short = is_simple && !copies;
     if (r->weighted != NULL) {
-        return copies ? ROWS(read_row)(r, y, row, sets, (row_kind){.is_weighted = true, .copies = true})
-                      : ROWS(read_row)(r, y, row, sets, (row_kind){.is_weighted = true});
+        return is_short ? ROWS(read_row)(r, y, row, sets, (row_kind){.is_weighted = true, .is_simple = true})
+                        : ROWS(read_row)(r, y, row, sets, (row_kind){.is_weighted = true, .copies = true});
     }
-    return (is_simple && !copies) ? ROWS(read_row)(r, y, row, sets, (row_kind){.is_simple = true})
-                                  : ROWS(read_row)(r, y, row, sets, (row_kind){.copies = true});
+    return is_short ? ROWS(read_row)(r, y, row, sets, (row_kind){.is_simple = true})
+                    : ROWS(read_row)(r, y, row, sets, (row_kind){.copies = true});
 }

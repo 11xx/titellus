@@ -117,9 +117,11 @@ titellus_status tit_set_plan_open(const tit_frame_context *c, const tit_read_fra
     const tit_codes *codes = &coding->codes;
     *plan = NULL;
     uint32_t first = tit_frame_group_stream(&frame->header, 0U);
-    uint32_t last = first + tit_frame_groups(&frame->header) - 1U;
+    const uint32_t groups = tit_frame_groups(&frame->header);
+    uint32_t last = first + groups - 1U;
     narrow_streams(&coding->tree, &first, &last);
-    if (codes->prefix || codes->copies || coding->tree.count < 2U || first == last) {
+    if (codes->prefix || codes->copies || coding->tree.count < 2U || first == last ||
+        last - first + 1U < groups - groups / 4U) { /* many lanes would stay empty */
         return TITELLUS_OK;
     }
     tit_set_plan *p = tit_guard_calloc(c->guard, 1U, sizeof *p);

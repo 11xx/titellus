@@ -17,6 +17,7 @@
 enum {
     FILES = 60,
     VARIANTS = 24, /* of each file */
+    LEARNED = 10, /* files with trees of many leaves */
     PHOTOGRAPHS = 2, /* that this library has written */
     PHOTOGRAPH_SIDE = 700,
     DEEP_PAGES = 21,
@@ -108,12 +109,16 @@ static void try_file(maker *m, uint64_t seed, bytes *b, tally *t) {
     free(exact);
 }
 
-static void try_seed(uint64_t seed, const made_file *others, tally *t) {
+static void try_seed(uint64_t seed, bool is_learned, const made_file *others, tally *t) {
     static maker m;
     maker_open(&m, ~seed, 0U);
-    const uint32_t rough = make_chance(&m, 2U) ? 0U : 20U << make_pick(&m, 10U);
+    const uint32_t rough = (is_learned || make_chance(&m, 2U)) ? 0U : 20U << make_pick(&m, 10U);
     made_file f;
-    made_file_open(seed, rough, &f);
+    if (is_learned) {
+        made_learned_open(seed, &f);
+    } else {
+        made_file_open(seed, rough, &f);
+    }
     for (uint32_t i = 0; i < VARIANTS; ++i) {
         bytes b = copy_of(&f);
         if (rough == 0U || i > 0U) {
@@ -188,7 +193,10 @@ int main(int count, char **values) {
         made_file_open(UINT64_MAX - i, 0U, &others[i]);
     }
     for (uint64_t seed = first; seed < first + files; ++seed) {
-        try_seed(seed, others, &t);
+        try_seed(seed, false, others, &t);
+    }
+    for (uint64_t seed = first; seed < first + LEARNED * ((files + FILES - 1U) / FILES); ++seed) {
+        try_seed(seed, true, others, &t);
     }
     for (uint64_t seed = first; seed < first + PHOTOGRAPHS * ((files + FILES - 1U) / FILES); ++seed) {
         try_photograph(seed, others, &t);
