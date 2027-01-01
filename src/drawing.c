@@ -16,6 +16,10 @@
 #include "shared_palette.h"
 #include "sort.h"
 
+#if TIT_X86
+#include <immintrin.h>
+#endif
+
 enum {
     MAX_COLOURS = 32000, /* in a group; with more, places in a palette take more than changes between neighbours */
     KINDS = 8, /* which of the neighbours are alike, a bit for each question */
@@ -74,7 +78,6 @@ typedef struct coder {
     uint32_t channels;
     uint32_t step; /* one in this many rows is counted */
     uint32_t count;
-    uint32_t at_once; /* groups, that one thread writes */
     uint32_t columns;
     group *groups;
     uint32_t sums; /* so many of all that is counted, which end up in the first */
@@ -161,43 +164,140 @@ static bool make_palette(const coder *c, group *g, const tit_colours *colours, u
     return true;
 }
 
+/* A bit for each pixel of a row of a group. */
+typedef struct row_bits {
+    uint64_t starts[TIT_DRAWING_GROUP / 64]; /* those unlike the one to the left, and the first */
+    uint64_t known[TIT_DRAWING_GROUP / 64]; /* those like the one above */
+} row_bits;
+
+static void compare_row_plain(const uint32_t *row, const uint32_t *above, uint32_t from, uint32_t width, row_bits *b) {
+    for (uint32_t x = from; x < width; ++x) {
+        b->starts[x / 64U] |= (uint64_t)(x == 0U || row[x] != row[x - 1U]) << (x % 64U);
+        b->known[x / 64U] |= (uint64_t)(row[x] == above[x]) << (x % 64U);
+    }
+}
+
+#if TIT_X86
+TIT_AVX2 static inline uint64_t same_pixels(const uint32_t *a, const uint32_t *b) {
+    const __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)a);
+    const __m256i y = _mm256_loadu_si256((const __m256i *)(const void *)b);
+    return (uint32_t)_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(x, y)));
+}
+
+TIT_AVX2 static void compare_row_avx2(const uint32_t *row, const uint32_t *above, uint32_t width, row_bits *b) {
+    enum { LANES = 8 };
+    compare_row_plain(row, above, 0U, (width < LANES) ? width : LANES, b);
+    uint32_t x = LANES;
+    for (; x + LANES <= width; x += LANES) {
+        b->starts[x / 64U] |= (same_pixels(row + x, row + x - 1) ^ 0xFFU) << (x % 64U);
+        b->known[x / 64U] |= same_pixels(row + x, above + x) << (x % 64U);
+    }
+    compare_row_plain(row, above, x, width, b);
+}
+#endif
+
+/* above is the row itself where there is none; then no bit of known counts. */
+static void compare_row(const uint32_t *row, const uint32_t *above, uint32_t width, row_bits *b) {
+    *b = (row_bits){0};
+#if TIT_X86
+    if (tit_cpu_has_avx2()) {
+        compare_row_avx2(row, above, width, b);
+        return;
+    }
+#endif
+    compare_row_plain(row, above, 0U, width, b);
+}
+
+/* The next pixel from x on that is unlike the one to its left, or the end of the row. */
+static inline uint32_t next_start(const row_bits *b, uint32_t x, uint32_t width) {
+    while (x < width) {
+        const uint64_t rest = b->starts[x / 64U] >> (x % 64U);
+        if (rest != 0U) {
+            x += (uint32_t)__builtin_ctzll(rest);
+            break;
+        }
+        x = (x / 64U + 1U) * 64U;
+    }
+    return (x < width) ? x : width;
+}
+
+/* Writes a place count times, and some behind them that do not matter yet, at most one less than FILLED. */
+enum { FILLED = 8 };
+static inline void fill_places(uint16_t *to, uint32_t place, uint32_t count) {
+    const uint64_t four = place * UINT64_C(0x0001000100010001);
+    const uint64_t words[FILLED / 4] = {four, four};
+    for (uint32_t i = 0; i < count; i += FILLED) {
+        memcpy(to + i, words, sizeof words);
+    }
+}
+
+/* A row of a group as pixels; loaded has room for one. */
+static const uint32_t *row_at(const tit_drawing *d, const group *g, uint32_t y, uint32_t *loaded) {
+    if (d->cells != NULL) {
+        return d->cells + (size_t)(g->y + y) * d->frame.width + g->x;
+    }
+    tit_load_pixels(d->view, g->x, g->y + y, g->width, loaded);
+    return loaded;
+}
+
+/* How many rows from this one on are surely alike, this one among them. */
+static uint32_t count_alike(const tit_drawing *d, const group *g, uint32_t y) {
+    const tit_view *v = d->view;
+    const uint8_t *row = (d->cells != NULL) ? (const uint8_t *)(d->cells + (size_t)(g->y + y) * d->frame.width + g->x)
+                                            : v->pixels + (g->y + y) * v->stride + (size_t)g->x * v->bytes;
+    const size_t stride = (d->cells != NULL) ? d->frame.width * sizeof *d->cells : v->stride;
+    const size_t size = g->width * ((d->cells != NULL) ? sizeof *d->cells : (size_t)v->bytes);
+    uint32_t count = 1;
+    while (y + count < g->height && memcmp(row, row + count * stride, size) == 0) {
+        count += 1U;
+    }
+    return count;
+}
+
+/* Numbers the colours of a row that comes so many times, and returns false when memory runs out. */
+static bool number_colours(tit_colours *colours, const uint32_t *row, const uint32_t *above, uint32_t width,
+                           uint32_t times, uint16_t *to) {
+    row_bits bits;
+    compare_row(row, (above != NULL) ? above : row, width, &bits);
+    for (uint32_t x = 0; x < width;) {
+        const uint32_t end = next_start(&bits, x + 1U, width);
+        const uint32_t uses = (end - x) * times;
+        uint32_t number;
+        if (above != NULL && (bits.known[x / 64U] >> (x % 64U) & 1U) != 0U) { /* which is known without a search */
+            number = to[(ptrdiff_t)x - (ptrdiff_t)width];
+            colours->uses[number] += uses;
+        } else {
+            number = tit_colours_add(colours, row[x], uses);
+            if (number == UINT32_MAX) {
+                return false;
+            }
+        }
+        fill_places(to + x, number, end - x);
+        x = end;
+    }
+    return true;
+}
+
 /* Numbers the colours of a group and turns its pixels into places in its palette. */
 static bool find_places(coder *c, group *g) {
-    const tit_drawing *d = c->drawing;
     tit_colours colours;
     uint32_t loaded[2][TIT_DRAWING_GROUP];
+    bool is_alike[TIT_DRAWING_GROUP] = {false}; /* each row, to the one above */
     const uint32_t *above = NULL;
-    const size_t area = (size_t)g->width * g->height;
-    g->places = tit_new(area * sizeof *g->places);
+    g->places = tit_new(((size_t)g->width * g->height + FILLED) * sizeof *g->places);
     uint16_t *place_of = tit_new(MAX_COLOURS * sizeof *place_of);
     bool ok = tit_colours_open(&colours) && g->places != NULL && place_of != NULL;
-    for (uint32_t y = 0; ok && y < g->height; ++y) {
-        const uint32_t *row = loaded[y % 2U];
-        if (d->cells != NULL) {
-            row = d->cells + (size_t)(g->y + y) * d->frame.width + g->x;
-        } else {
-            tit_load_pixels(d->view, g->x, g->y + y, g->width, loaded[y % 2U]);
-        }
+    for (uint32_t y = 0; ok && y < g->height;) {
+        const uint32_t *row = row_at(c->drawing, g, y, loaded[(above == loaded[0]) ? 1 : 0]);
+        const uint32_t times = count_alike(c->drawing, g, y);
         uint16_t *to = g->places + (size_t)y * g->width;
-        for (uint32_t x = 0; x < g->width;) {
-            const uint32_t pixel = row[x];
-            uint32_t end = x + 1U;
-            while (end < g->width && row[end] == pixel) {
-                end += 1U;
-            }
-            uint32_t number = UINT32_MAX;
-            if (above != NULL && above[x] == pixel) { /* which is known without a search */
-                number = to[(ptrdiff_t)x - (ptrdiff_t)g->width];
-                colours.uses[number] += end - x;
-            } else {
-                number = tit_colours_add(&colours, pixel, end - x);
-                ok = ok && number != UINT32_MAX;
-            }
-            for (; x < end; ++x) {
-                to[x] = (uint16_t)number;
-            }
+        ok = number_colours(&colours, row, above, g->width, times, to);
+        for (uint32_t i = 1; i < times; ++i) {
+            memcpy(to + (size_t)i * g->width, to, g->width * sizeof *to);
+            is_alike[y + i] = true;
         }
         above = row;
+        y += times;
         if (colours.count > MAX_COLOURS) {
             atomic_store(&c->fits, false);
             break;
@@ -205,8 +305,15 @@ static bool find_places(coder *c, group *g) {
     }
     if (ok && atomic_load(&c->fits)) {
         ok = make_palette(c, g, &colours, place_of);
-        for (size_t i = 0; ok && i < area; ++i) {
-            g->places[i] = place_of[g->places[i]];
+        for (uint32_t y = 0; ok && y < g->height; ++y) {
+            uint16_t *places = g->places + (size_t)y * g->width;
+            if (is_alike[y]) {
+                memcpy(places, places - g->width, g->width * sizeof *places);
+                continue;
+            }
+            for (uint32_t x = 0; x < g->width; ++x) {
+                places[x] = place_of[places[x]];
+            }
         }
     }
     tit_drop(place_of);
@@ -700,17 +807,13 @@ static void number_group(void *context, uint32_t worker, uint32_t index) {
     tit_drop(numbers);
 }
 
-/* Writes some groups at once. */
-static void put_groups(void *context, uint32_t worker, uint32_t index) {
-    coder *c = context;
-    (void)worker;
-    const uint32_t first = index * c->at_once;
-    const uint32_t count = (c->count - first < c->at_once) ? c->count - first : c->at_once;
-    tit_bits *out[TIT_STREAMS_AT_ONCE] = {NULL};
-    const tit_symbols *symbols[TIT_STREAMS_AT_ONCE] = {NULL};
-    bool ok = true;
-    for (uint32_t i = 0; ok && i < count; ++i) {
-        group *g = &c->groups[first + i];
+/* Writes the pixels of all groups, each behind a header of its own. */
+static bool put_groups(coder *c) {
+    tit_bits **out = tit_new(c->count * sizeof *out);
+    const tit_symbols **symbols = tit_new(c->count * sizeof *symbols);
+    bool ok = out != NULL && symbols != NULL;
+    for (uint32_t i = 0; ok && i < c->count; ++i) {
+        group *g = &c->groups[i];
         out[i] = &g->out;
         symbols[i] = &g->symbols;
         ok = tit_bits_reserve(&g->out, 16U);
@@ -718,13 +821,13 @@ static void put_groups(void *context, uint32_t worker, uint32_t index) {
             tit_put_palette_header(&g->out, g->colours, (c->shared.count > 0U) ? 1U : c->channels);
         }
     }
-    if (!ok || !tit_put_streams(out, &c->codes, symbols, count)) {
-        atomic_store(&c->failed, true);
-        return;
-    }
-    for (uint32_t i = 0; c->count > 1U && i < count; ++i) { /* a lone group goes on where the codes end */
+    ok = ok && tit_put_all_streams(c->pool, out, &c->codes, symbols, c->count);
+    for (uint32_t i = 0; ok && c->count > 1U && i < c->count; ++i) { /* a lone group goes on where the codes end */
         tit_align(out[i]);
     }
+    tit_drop(out);
+    tit_drop(symbols);
+    return ok;
 }
 
 /* The stream before those of the groups, which holds the shared palette or nothing. */
@@ -802,11 +905,7 @@ static bool add_frame(coder *c, tit_file *file) {
     tit_bits shared = {0};
     tit_section *sections = tit_new(c->count * sizeof *sections);
     bool ok = sections != NULL && put_shared(c, &shared);
-    if (ok) {
-        c->at_once = tit_streams_at_once(c->count, tit_pool_threads(c->pool));
-        tit_pool_run(c->pool, (c->count + c->at_once - 1U) / c->at_once, put_groups, c);
-        ok = !atomic_load(&c->failed);
-    }
+    ok = ok && put_groups(c);
     if (ok && c->count == 1U) {
         ok = tit_put_bits(&shared, &c->groups[0].out);
         tit_align(&shared);

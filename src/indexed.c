@@ -45,15 +45,6 @@ typedef struct class_planner {
     plan plans[TIT_PIXEL_KINDS][TIT_PIXEL_KINDS]; /* by the known bits and the free ones */
 } class_planner;
 
-typedef struct section_work {
-    const tit_indexed *x;
-    const tit_codes *codes;
-    tit_bits *sections;
-    uint32_t count;
-    uint32_t at_once;
-    _Atomic bool failed;
-} section_work;
-
 /* What so many bits in the tree of a class cost. */
 static float tree_cost(const class_planner *k, uint32_t bits) {
     return (float)(bits * k->b->uses[k->pixel_class]);
@@ -374,30 +365,27 @@ static bool put_shared(tit_indexed_code *code, tit_pool *pool, const tit_indexed
     return ok;
 }
 
-/* Writes some groups at once, whose streams take turns. */
-static void put_groups(void *context, uint32_t worker, uint32_t index) {
-    section_work *w = context;
-    (void)worker;
-    const uint32_t first = index * w->at_once;
-    const uint32_t count = (w->count - first < w->at_once) ? w->count - first : w->at_once;
-    tit_bits *out[TIT_STREAMS_AT_ONCE] = {NULL};
-    const tit_symbols *symbols[TIT_STREAMS_AT_ONCE] = {NULL};
-    for (uint32_t i = 0; i < count; ++i) {
-        out[i] = &w->sections[first + i];
-        symbols[i] = &w->x->groups[first + i];
-        if (!tit_bits_reserve(out[i], 16U)) {
-            atomic_store(&w->failed, true);
-            return;
+/* Writes the pixels of all groups. */
+static bool put_groups(tit_pool *pool, const tit_indexed *x, const tit_codes *codes, tit_bits *sections,
+                       uint32_t count) {
+    tit_bits **out = tit_new(count * sizeof *out);
+    const tit_symbols **symbols = tit_new(count * sizeof *symbols);
+    bool ok = out != NULL && symbols != NULL;
+    for (uint32_t i = 0; ok && i < count; ++i) {
+        out[i] = &sections[i];
+        symbols[i] = &x->groups[i];
+        ok = tit_bits_reserve(out[i], 16U);
+        if (ok) {
+            tit_put(out[i], 1U | 1U << 1U, 4U); /* the shared tree, default weights, no transform */
         }
-        tit_put(out[i], 1U | 1U << 1U, 4U); /* the shared tree, default weights, no transform */
     }
-    if (!tit_put_streams(out, w->codes, symbols, count)) {
-        atomic_store(&w->failed, true);
-        return;
-    }
-    for (uint32_t i = 0; i < count; ++i) {
+    ok = ok && tit_put_all_streams(pool, out, codes, symbols, count);
+    for (uint32_t i = 0; ok && i < count; ++i) {
         tit_align(out[i]);
     }
+    tit_drop(out);
+    tit_drop(symbols);
+    return ok;
 }
 
 bool tit_code_indexed(tit_indexed_code *code, tit_pool *pool, const tit_indexed *x) {
@@ -411,14 +399,11 @@ bool tit_code_indexed(tit_indexed_code *code, tit_pool *pool, const tit_indexed 
         .fits = x->colours <= TIT_MAX_PALETTE,
         .is_wide = x->colours > TIT_NARROW_PALETTE,
     };
-    section_work work = {.x = x, .codes = &codes, .sections = code->sections, .count = count};
     bool ok =
-        work.sections != NULL && (!code->fits || (tit_push_palette(&palette, x->palette, x->colours, x->channels) &&
-                                                  put_shared(code, pool, x, &codes, &palette)));
+        code->sections != NULL && (!code->fits || (tit_push_palette(&palette, x->palette, x->colours, x->channels) &&
+                                                   put_shared(code, pool, x, &codes, &palette)));
     if (ok && code->fits && count > 1U) {
-        work.at_once = tit_streams_at_once(count, tit_pool_threads(pool));
-        tit_pool_run(pool, (count + work.at_once - 1U) / work.at_once, put_groups, &work);
-        ok = !atomic_load(&work.failed);
+        ok = put_groups(pool, x, &codes, code->sections, count);
     }
     if (!code->fits) {
         tit_drop(code->front.data);

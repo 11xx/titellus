@@ -113,11 +113,12 @@ bool tit_put_codes(tit_bits *out, tit_pool *pool, tit_codes *codes, const tit_co
 /* Appends one stream. */
 bool tit_put_symbols(tit_bits *out, const tit_codes *codes, const tit_symbols *symbols);
 
-/* Appends up to TIT_STREAMS_AT_ONCE streams to outputs of their own, which takes much less time than one by one. */
+/* Appends some streams to outputs of their own, which takes much less time than one by one. */
 bool tit_put_streams(tit_bits *const *out, const tit_codes *codes, const tit_symbols *const *symbols, uint32_t count);
 
-/* How many of so many streams to append at once, so that all threads have some to do. */
-uint32_t tit_streams_at_once(uint32_t count, uint32_t threads);
+/* The same on all threads. */
+bool tit_put_all_streams(tit_pool *pool, tit_bits *const *out, const tit_codes *codes,
+                         const tit_symbols *const *symbols, uint32_t count);
 void tit_free_codes(tit_codes *codes);
 
 #endif
