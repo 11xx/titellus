@@ -838,7 +838,7 @@ static void free_coder(coder *c) {
     tit_drop(c->groups);
     tit_drop(c->counts);
     tit_drop(c->symbol_counts);
-    tit_drop(c->shared.keys);
+    tit_drop_palette(&c->shared);
     tit_drop(c->palette.items);
     tit_free_codes(&c->codes);
     tit_drop(c);
