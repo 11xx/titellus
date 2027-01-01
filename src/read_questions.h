@@ -9,6 +9,8 @@ enum {
     TIT_SET_SAMPLE = 1024, /* no sample may be larger, without its sign, */
     TIT_SET_REACH = 4 * TIT_SET_SAMPLE, /* which keeps all that questions ask for within this */
     TIT_SET_VALUES = 2 * TIT_SET_REACH + 1,
+    /* From one list of them to the next: not near a multiple of 4 KiB, or those around zero would share cache lines. */
+    TIT_SET_LIST = TIT_SET_VALUES + 191,
     TIT_SET_BEFORE = 3, /* earlier channels that questions may reach back to */
     TIT_MOST_LIMITS = 1023, /* of one value */
 };
