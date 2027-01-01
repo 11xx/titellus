@@ -104,21 +104,24 @@ static size_t least_limit(const titellus_picture *page, const uint8_t *file, siz
  * that is ever enough it always has to be, so where memory is short they are read one by one. Then several threads need
  * no more than one, and on some pages less.
  */
-static void check_same_answers(void) {
-    uint32_t smaller = 0;
+static bool is_same_answer(const titellus_picture *page) {
+    uint8_t *file = NULL;
+    size_t size = 0;
+    CHECK(titellus_write(page, NULL, &file, &size) == TITELLUS_OK);
+    const size_t of_one = least_limit(page, file, size, 1U);
+    const size_t of_many = least_limit(page, file, size, 8U);
+    CHECK(of_many <= of_one);
+    titellus_free(file);
+    return of_many == of_one;
+}
+
+static void check_same_answers(const titellus_picture *noise) {
     for (uint32_t seed = 1; seed <= PAGES; ++seed) {
         const titellus_picture page = draw_page(seed, MOST_SIDE);
-        uint8_t *file = NULL;
-        size_t size = 0;
-        CHECK(titellus_write(&page, NULL, &file, &size) == TITELLUS_OK);
-        const size_t of_one = least_limit(&page, file, size, 1U);
-        const size_t of_many = least_limit(&page, file, size, 8U);
-        CHECK(of_many <= of_one);
-        smaller += (of_many < of_one) ? 1U : 0U;
-        titellus_free(file);
+        (void)is_same_answer(&page);
         free((void *)(uintptr_t)page.pixels);
     }
-    CHECK(smaller > 0U || !tit_cpu_has_avx2()); /* without vectors all pieces are single groups */
+    CHECK(!is_same_answer(noise) || !tit_cpu_has_avx2()); /* without vectors all pieces are single groups */
 }
 
 int main(void) {
@@ -137,6 +140,6 @@ int main(void) {
         check_limit(file, size, limit, noise[0][0]);
     }
     titellus_free(file);
-    check_same_answers();
+    check_same_answers(&picture);
     return 0;
 }
