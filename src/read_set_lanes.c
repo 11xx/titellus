@@ -241,18 +241,32 @@ TIT_LANE_INLINE __m256i load_set(const uint64_t *from) {
     return _mm256_loadu_si256((const __m256i *)(const void *)from);
 }
 
-/* The only leaf that is in all of some sets of one vector. */
-TIT_LANE_INLINE uint32_t find_in_vectors(const uint64_t *const *of, uint32_t sets) {
-    __m256i set = load_set(of[0]);
-#pragma GCC unroll 10
-    for (uint32_t k = 1; k < sets; ++k) {
-        set = _mm256_and_si256(set, load_set(of[k]));
-    }
+/* The only leaf in a set of one vector. */
+TIT_LANE_INLINE uint32_t find_in_vector(__m256i set) {
     const __m256i is_empty = _mm256_cmpeq_epi64(set, _mm256_setzero_si256());
     const uint32_t empty = (uint32_t)_mm256_movemask_pd(_mm256_castsi256_pd(is_empty));
     const __m128i half = _mm_or_si128(_mm256_castsi256_si128(set), _mm256_extracti128_si256(set, 1));
     const __m128i one = _mm_or_si128(half, _mm_unpackhi_epi64(half, half));
     return (uint32_t)__builtin_ctz(~empty) * 64U + (uint32_t)__builtin_ctzll((uint64_t)_mm_cvtsi128_si64(one));
+}
+
+/* What the row and the column allow, which is the same for all lanes. */
+typedef struct common_set {
+    uint64_t word;
+    __m256i vector;
+} common_set;
+
+TIT_LANE_INLINE common_set find_common(const row_view *v) {
+    common_set c = {0, _mm256_setzero_si256()};
+    if (v->kind == ONE_WORD) {
+        c.word = v->of.sets[v->row->place];
+        c.word &= (v->columns != NULL) ? v->of.sets[v->columns->place] : UINT64_MAX;
+    } else if (v->kind == ONE_VECTOR) {
+        c.vector = load_set(v->of.sets + v->row->place);
+        c.vector =
+            (v->columns != NULL) ? _mm256_and_si256(c.vector, load_set(v->of.sets + v->columns->place)) : c.vector;
+    }
+    return c;
 }
 
 /* The differences that questions are about, by their axes without the weighted error. */
@@ -288,9 +302,9 @@ TIT_LANE_INLINE const uint64_t *set_of_pair(const row_view *v, const lane_values
 }
 
 /* Finds the leaf of one lane in tables for pairs of values. */
-TIT_LANE_INLINE uint32_t find_in_sets(const row_view *v, const lane_values *values, uint32_t lane) {
-    const uint64_t *of[2 + TIT_SET_PAIRS] = {v->of.sets + v->row->place};
-    uint32_t sets = 1;
+TIT_LANE_INLINE uint32_t find_in_sets(const row_view *v, common_set common, const lane_values *values, uint32_t lane) {
+    const uint64_t *of[TIT_SET_PAIRS];
+    uint32_t sets = 0;
     of[sets++] = set_of_pair(v, values, TIT_SET_GRADIENT, TIT_SET_LEFT_SLOPE, lane);
     of[sets++] = set_of_pair(v, values, UP, UPPER_SLOPE, lane);
     of[sets++] = set_of_pair(v, values, UP_SLOPE, RIGHT_SLOPE, lane);
@@ -302,18 +316,15 @@ TIT_LANE_INLINE uint32_t find_in_sets(const row_view *v, const lane_values *valu
     for (uint32_t k = 0; k < v->earlier; ++k) {
         of[sets++] = set_of_pair(v, values, PLAIN_AXES + 2U * k, PLAIN_AXES + 2U * k + 1U, lane);
     }
-    if (v->columns != NULL) {
-        of[sets++] = v->of.sets + v->columns->place;
+#pragma GCC unroll 8
+    for (uint32_t k = 0; k < sets; ++k) {
+        if (v->kind == ONE_VECTOR) {
+            common.vector = _mm256_and_si256(common.vector, load_set(of[k]));
+        } else {
+            common.word &= of[k][0];
+        }
     }
-    if (v->kind == ONE_VECTOR) {
-        return find_in_vectors(of, sets);
-    }
-    uint64_t set = of[0][0];
-#pragma GCC unroll 10
-    for (uint32_t k = 1; k < sets; ++k) {
-        set &= of[k][0];
-    }
-    return (uint32_t)__builtin_ctzll(set);
+    return (v->kind == ONE_VECTOR) ? find_in_vector(common.vector) : (uint32_t)__builtin_ctzll(common.word);
 }
 
 /* The same in the tables of a tree in parts. */
@@ -376,10 +387,11 @@ TIT_LANE_INLINE void step(reader *r, const row_view *v, near_lanes *n, uint32_t 
         n->up = n->up_left = n->left;
     }
     find_values(v, n, x, values);
+    const common_set common = find_common(v);
     tit_spread(inside, tit_slot_numbers(&r->source, r->at.states));
 #pragma GCC unroll 8
     for (uint32_t i = 0; i < LANES; ++i) {
-        const uint32_t leaf = (v->kind == IN_PARTS) ? find_in_parts(v, values, i) : find_in_sets(v, values, i);
+        const uint32_t leaf = (v->kind == IN_PARTS) ? find_in_parts(v, values, i) : find_in_sets(v, common, values, i);
         from[i] = (const uint8_t *)(r->source.slots + (v->of.answers[leaf].first + inside[i]));
         told_of[i] = v->of.answers[leaf].told;
     }
