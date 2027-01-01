@@ -116,12 +116,13 @@ typedef struct titellus_options {
     void *cancel_context;
     /*
      * Most bytes that reading may take beside file, pixels and threads. 0 stands for 256 MiB, 64 bytes for each pixel
-     * and the size of the file. Below that one thread draws pages, so that a limit is enough every time or never.
+     * and the size of the file, with rows counted as a multiple of 16 pixels wide. Below that one thread draws pages,
+     * so that a limit is enough every time or never.
      *
      * For writing it is what a long page of 8 bits may take, about, whatever its height. 0 stands for 256 MiB, or up to
      * twice that where a page is full of maps and photographs. Each thread needs some hundred rows, and has them also
-     * where that is more. Less memory makes such a page fall into more frames, and so changes the file, which the number
-     * of threads never does. Grey pictures and those of 16 bits are held whole, whatever the limit.
+     * where that is more. Less memory makes such a page fall into more frames, and so changes the file, which the
+     * number of threads never does. Grey pictures and those of 16 bits are held whole, whatever the limit.
      */
     size_t memory;
     bool may_round; /* deeper files can be read into samples of 8 bits, which are rounded */
