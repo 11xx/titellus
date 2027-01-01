@@ -144,7 +144,8 @@ static titellus_status open_picture(titellus_reader *r, const uint8_t *file, siz
                   .extras = h->extras,
                   .alpha = h->alpha,
                   .depth = h->depth,
-                  .extra_depths = h->extra_depths},
+                  .extra_depths = h->extra_depths,
+                  .extra_is_multiplied = h->extra_is_multiplied},
     };
     return TITELLUS_OK;
 }

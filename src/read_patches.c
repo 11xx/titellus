@@ -355,12 +355,22 @@ typedef struct sample_pair {
     int64_t above_alpha;
 } sample_pair;
 
+/* What a plane is to the alpha that weighs it. */
+typedef enum plane_part {
+    PART_PLAIN = 0,
+    PART_MULTIPLIED, /* its samples have been multiplied by that alpha */
+    PART_ALPHA, /* it is that alpha */
+} plane_part;
+
 /* Alphas count in parts of full. The mean of both samples is weighted by how much of each one can be seen. */
-static bool blend_over(sample_pair s, int64_t full, bool clamps, bool is_alpha, int32_t *result) {
+static bool blend_over(sample_pair s, int64_t full, bool clamps, plane_part part, int32_t *result) {
     const int64_t a = clamp(s.above_alpha, full, clamps);
     const int64_t both = full * full - (full - a) * (full - s.below_alpha);
-    if (is_alpha) {
+    if (part == PART_ALPHA) {
         return divide(both, full, result);
+    }
+    if (part == PART_MULTIPLIED) {
+        return divide(s.above * full + s.below * (full - a), full, result);
     }
     if (both <= 0) {
         *result = 0;
@@ -369,8 +379,8 @@ static bool blend_over(sample_pair s, int64_t full, bool clamps, bool is_alpha, 
     return divide(s.above * a * full + s.below * s.below_alpha * (full - a), both, result);
 }
 
-static bool add_over(sample_pair s, int64_t full, bool clamps, bool is_alpha, int32_t *result) {
-    if (is_alpha) {
+static bool add_over(sample_pair s, int64_t full, bool clamps, plane_part part, int32_t *result) {
+    if (part == PART_ALPHA) {
         *result = (int32_t)s.below;
         return true;
     }
@@ -393,15 +403,18 @@ static bool blend_sample(const tit_plane_kinds *k, tit_blend b, uint32_t plane, 
     }
     const sample_pair above = {old[plane], old[alpha], new[plane], new[alpha]};
     const sample_pair under = {new[plane], new[alpha], old[plane], old[alpha]};
+    const plane_part part = (plane == alpha)                  ? PART_ALPHA
+                            : k->extra_is_multiplied[b.alpha] ? PART_MULTIPLIED
+                                                              : PART_PLAIN;
     switch (b.mode) {
     case TIT_BLEND_OVER:
-        return blend_over(above, full, b.clamps, plane == alpha, result);
+        return blend_over(above, full, b.clamps, part, result);
     case TIT_BLEND_UNDER:
-        return blend_over(under, full, b.clamps, plane == alpha, result);
+        return blend_over(under, full, b.clamps, part, result);
     case TIT_BLEND_ADD_OVER:
-        return add_over(above, full, b.clamps, plane == alpha, result);
+        return add_over(above, full, b.clamps, part, result);
     default:
-        return add_over(under, full, b.clamps, plane == alpha, result);
+        return add_over(under, full, b.clamps, part, result);
     }
 }
 

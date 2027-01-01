@@ -93,7 +93,7 @@ static void check_file(uint64_t seed, made_file *f) {
         fail(seed, "information", status);
     }
     CHECK(info.width == f->width && info.height == f->height && info.has_alpha == f->has_alpha && info.can_read &&
-          info.has_other_colours == f->has_profile);
+          info.has_other_colours == f->has_profile && info.is_multiplied == f->is_multiplied);
     check_whole(seed, f, 1U + (uint32_t)(seed % 3U));
     check_rectangles(seed, f);
     made_file_close(f);

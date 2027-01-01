@@ -68,6 +68,7 @@ typedef struct file_maker {
     uint32_t orientation;
     bool has_profile;
     uint32_t types[MOST_EXTRAS];
+    bool is_multiplied; /* what is weighted by an alpha, which a plane of another type is not */
     uint32_t depths[MOST_EXTRAS];
     uint32_t preview_width;
     uint32_t preview_height;
@@ -241,6 +242,9 @@ static int32_t mix(file_maker *f, tit_blend b, uint32_t plane, const int32_t *ne
     const int64_t seen = a * full + below[alpha] * (full - a);
     if (plane == alpha) {
         return divide(f, seen, full);
+    }
+    if (f->is_multiplied && f->types[b.alpha] == 0U) {
+        return divide(f, above[plane] * full + below[plane] * (full - a), full);
     }
     return (seen <= 0) ? 0
                        : divide(f, above[plane] * a * full + (int64_t)below[plane] * below[alpha] * (full - a), seen);
@@ -846,7 +850,7 @@ static void put_extra(file_maker *f, uint32_t i) {
     static const tit_u32 shift_field = {.offset = {0U, 3U, 4U, 1U}, .bits = {0U, 0U, 0U, 3U}};
     maker *m = &f->m;
     tit_bits *w = &f->out;
-    if (f->types[i] == 0U && f->depths[i] == 8U && make_chance(m, 2U)) {
+    if (f->types[i] == 0U && f->depths[i] == 8U && !f->is_multiplied && make_chance(m, 2U)) {
         make_put(m, w, 1U, 1U);
         return;
     }
@@ -856,7 +860,7 @@ static void put_extra(file_maker *f, uint32_t i) {
     make_put_u32(m, w, &shift_field, 0U);
     put_name(m, w);
     if (f->types[i] == 0U) {
-        make_put(m, w, 0U, 1U);
+        make_put(m, w, f->is_multiplied ? 1U : 0U, 1U);
     }
 }
 
@@ -1061,6 +1065,7 @@ static void show_picture(file_maker *f, made_file *file) {
     file->width = swaps ? f->height : f->width;
     file->height = swaps ? f->width : f->height;
     file->has_alpha = f->alpha != TIT_NO_ALPHA;
+    file->is_multiplied = file->has_alpha && f->is_multiplied;
     file->is_exact = f->is_exact;
     file->rgba = malloc((size_t)f->width * f->height * 4U);
     CHECK(file->rgba != NULL);
@@ -1150,6 +1155,7 @@ static void open_file(uint64_t seed, uint32_t rough, void (*pick)(file_maker *f)
     maker_open(m, seed, 0U);
     f->is_exact = true;
     pick(f);
+    f->is_multiplied = (m->state >> 33U) % 4U == 0U; /* no new random number, which would make other files */
     m->rough = rough;
     put_picture_header(f);
     if (f->preview_width > 0U) {

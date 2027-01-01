@@ -26,6 +26,7 @@ typedef struct tit_picture_header {
     uint32_t extras; /* planes behind them */
     int32_t alpha; /* the first of these that is an alpha, or TIT_NO_ALPHA */
     uint8_t extra_depths[TIT_MAX_EXTRAS];
+    bool extra_is_multiplied[TIT_MAX_EXTRAS]; /* an alpha, by which others have been multiplied */
     bool has_animation; /* which titellus_read refuses, whatever supported says */
     uint32_t ticks; /* of an animation, in so many seconds */
     uint32_t seconds;

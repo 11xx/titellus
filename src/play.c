@@ -112,7 +112,8 @@ static titellus_status read_front(titellus_player *p, const uint8_t *file, size_
                   .extras = h->extras,
                   .alpha = h->alpha,
                   .depth = h->depth,
-                  .extra_depths = h->extra_depths},
+                  .extra_depths = h->extra_depths,
+                  .extra_is_multiplied = h->extra_is_multiplied},
     };
     return TITELLUS_OK;
 }

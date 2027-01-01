@@ -47,6 +47,7 @@ typedef struct tit_plane_kinds {
     int32_t alpha; /* the first one behind the colours that is an alpha, or TIT_NO_ALPHA */
     uint32_t depth; /* of the colours, in bits */
     const uint8_t *extra_depths;
+    const bool *extra_is_multiplied; /* an alpha, and what it weighs has been multiplied by it */
 } tit_plane_kinds;
 
 /*

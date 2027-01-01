@@ -4,6 +4,7 @@ titellus follows the [PVP](https://pvp.haskell.org/). In `0.1.0` the first two n
 
 ## Unreleased
 
+- Files of several layers whose colours are multiplied by alpha show the right colours. Where one layer lies on another by that alpha, they were mixed as if nothing had been multiplied, or the file was refused. Files of this library are not concerned.
 - `libtitellus-jpeg` refuses a damaged file of 23 MB or more with over 16 million empty commands in its recipe, or in packed notes. It ended the program.
 
 ## 0.1.1

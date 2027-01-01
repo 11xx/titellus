@@ -16,6 +16,7 @@ typedef struct made_file {
     uint32_t height;
     bool has_alpha;
     bool has_profile; /* of random bytes, which readers that look into it refuse */
+    bool is_multiplied; /* the colours by alpha */
     bool is_exact; /* otherwise some samples have a fraction, and a reader may refuse the file */
     uint8_t *rgba; /* null for a rough file */
 } made_file;

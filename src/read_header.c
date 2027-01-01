@@ -156,6 +156,7 @@ static void read_extra(tit_in *in, uint32_t index, tit_picture_header *h) {
     h->supported &= depth > 0U && depth <= TIT_MOST_DEPTH;
     if (index < TIT_MAX_EXTRAS) {
         h->extra_depths[index] = (uint8_t)depth;
+        h->extra_is_multiplied[index] = multiplied;
     }
     switch (type) {
     case EXTRA_ALPHA:
