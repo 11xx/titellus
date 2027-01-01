@@ -279,7 +279,7 @@ static void undo_cuts(const cutter *c, const slope_box levels, float cut_bits, s
         float least = 0.0F;
         uint32_t cheapest = 0;
         for (uint32_t level = 1, start = 0; level <= c->grid->slopes; ++level) {
-            if (level < c->grid->slopes && (cut->apart >> (level - 1U) & 1U) == 0U) {
+            if (level < c->grid->slopes && (cut->apart & 1U << (level - 1U)) == 0U) {
                 add_pair(&here, &levels[level]);
                 continue;
             }
