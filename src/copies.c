@@ -75,7 +75,7 @@ static inline uint32_t skip_cheap(const uint32_t *spent, uint32_t at, uint32_t e
     return at;
 }
 
-#if TIT_VECTORS
+#if TIT_X86
 
 #include "vectors.h"
 
@@ -157,7 +157,7 @@ static inline __attribute__((always_inline)) bool find_copies(const copy_search 
     return true;
 }
 
-#if TIT_VECTORS
+#if TIT_X86
 TIT_AVX2 static bool find_copies_avx2(const copy_search *s, tit_copies *copies) {
     find_hashes_avx2(s->numbers, s->end, s->hashes, s->bits);
     return find_copies(s, copies, skip_cheap_avx2);
@@ -187,8 +187,8 @@ bool tit_find_copies(tit_copies *copies, const uint32_t *numbers, const uint32_t
         tit_drop(s.hashes);
         return false;
     }
-#if TIT_VECTORS
-    const bool ok = tit_cpu_has_vectors() ? find_copies_avx2(&s, copies) : find_copies_plainly(&s, copies);
+#if TIT_X86
+    const bool ok = tit_cpu_has_avx2() ? find_copies_avx2(&s, copies) : find_copies_plainly(&s, copies);
 #else
     const bool ok = find_copies_plainly(&s, copies);
 #endif
