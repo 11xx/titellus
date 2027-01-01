@@ -22,6 +22,16 @@ enum {
     ABOVE_BIT = 30,
 };
 
+/*
+ * The groups of a frame that is worth lanes. Two vectors of 128 bits take as long for a few lanes as for all, and then
+ * longer than the general way, which also passes over what is repeated.
+ */
+#if TIT_ARM
+enum { LEAST_GROUPS = 5 };
+#else
+enum { LEAST_GROUPS = 1 };
+#endif
+
 /* Where groups have their colours from. */
 typedef enum palette_kind {
     PALETTE_SHARED = 0, /* one for all */
@@ -317,7 +327,7 @@ static titellus_status open_table(tit_guard *guard, const tit_coding *coding, ui
 
 titellus_status tit_number_plan_open(const tit_frame_context *c, const tit_read_frame *frame, tit_number_plan **plan) {
     *plan = NULL;
-    if (!tit_cpu_has_vectors() || !is_shape_known(c, frame)) {
+    if (!tit_cpu_has_vectors() || !is_shape_known(c, frame) || tit_frame_groups(&frame->header) < LEAST_GROUPS) {
         return TITELLUS_OK;
     }
     const tit_coding *coding = frame->coding;
