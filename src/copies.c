@@ -213,6 +213,9 @@ static const uint8_t near_codes[NEAR_ROWS][2 * NEAR_COLUMNS + 1] = {
 };
 
 uint32_t tit_distance_code(uint32_t distance, uint32_t width) {
+    if (width == 0U) {
+        return distance - 1U;
+    }
     const uint32_t row = (distance + NEAR_COLUMNS) / width;
     const uint32_t column = distance + NEAR_COLUMNS - row * width;
     if (row < NEAR_ROWS && column <= 2U * NEAR_COLUMNS && near_codes[row][column] < NEAR) {
