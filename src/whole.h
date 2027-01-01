@@ -19,7 +19,7 @@ typedef enum tit_whole_way {
     TIT_WHOLE_BY_COST, /* as a drawing or a photograph, whatever suits what the region costs as a map, */
     TIT_WHOLE_BOTH, /* as both whatever it costs, of which the smaller one is kept, */
     TIT_WHOLE_ICON, /* or folded, if it costs so much that it is shaded, and by its cost if not, */
-    TIT_WHOLE_FRAME, /* or by its cost and in a hurry, for a recording */
+    TIT_WHOLE_HURRIED, /* or by its cost and in a hurry */
 } tit_whole_way;
 
 /*

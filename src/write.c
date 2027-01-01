@@ -35,14 +35,20 @@ enum {
     ICON_PIXELS = 1 << 16, /* up to which a picture that is partly clear is taken for an icon */
     ICON_BYTES = 29, /* for 32 pixels that are not ground: letters take fewer */
     PAGE_BYTES = 2048, /* that a page may take besides */
-    TWO_WAY_PIXELS = 1 << 20, /* up to which there is time to write an opaque page in one piece too */
+    TWO_WAY_PIXELS = 1 << 20, /* up to which an opaque page may be written in one piece too */
     PIXELS_OF_A_BYTE = 48, /* from which on a page is written so well that nothing takes less */
 };
 
-/* How many pixels of a picture have to be unlike their neighbours for it to take no less as a page. */
+/*
+ * How many pixels of a picture have to be unlike their neighbours for it to take no less as a page, whatever they are
+ * and where they are clearly a photograph.
+ */
 static const float MOSTLY_UNEVEN = 0.35F;
+static const float UNEVEN_PHOTO = 0.25F;
+/* The cost of a region from which on drawings hardly ever take less than photographs. */
+static const float SURELY_PHOTO = 1.65F;
 /* What one piece has to take by its estimate, as a share of a page, to be tried. */
-static const float WHOLE_SHARE = 0.9F;
+static const float WHOLE_SHARE = 0.82F;
 
 /* Everything about a picture that the parts of the writer hand to each other. */
 typedef struct writer {
@@ -162,14 +168,13 @@ static bool may_be_whole(const writer *w, bool has_alpha, uint64_t sheets, uint6
 static bool put_estimated(writer *w, tit_file *file) {
     const float surely_map = 0.5F;
     const float surely_drawing = 1.05F; /* the cost of a region up to which photographs never take less, */
-    const float surely_photo = 1.65F; /* and from which on drawings hardly ever do, */
-    const float least_repeats = 8.0F; /* nor do they when colours are seldom used more often, */
-    const float surely_repeated = 256.0F; /* while photographs do not when they are used so often */
+    const float least_repeats = 8.0F; /* of a colour, without which drawings take no less, */
+    const float surely_repeated = 48.0F; /* while photographs do not when they are used so often */
     tit_region all = w->all;
     if (all.map_cost >= surely_drawing && w->whole.repeats < least_repeats) {
         all.map_cost = FLT_MAX;
     }
-    const bool is_open = all.map_cost >= surely_drawing && all.map_cost < surely_photo;
+    const bool is_open = all.map_cost >= surely_drawing && all.map_cost < SURELY_PHOTO;
     if (is_open && w->whole.repeats >= surely_repeated) {
         all.map_cost = surely_map;
         return put_whole(w, file, &all, false, TIT_WHOLE_BY_COST);
@@ -235,7 +240,9 @@ static bool put_photo(writer *w, bool has_alpha, tit_file *file) {
     const tit_region all = {.width = w->view.width, .height = w->view.height, .map_cost = FLT_MAX};
     tit_pool_widen(w->pool);
     w->view.ignored = has_alpha ? 0U : UINT32_C(0xFF000000);
-    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, TIT_WHOLE_BY_COST);
+    /* One that is not large is written in half the time, for a tenth more bytes at most. */
+    const bool is_small = (uint64_t)w->view.width * w->view.height <= TWO_WAY_PIXELS;
+    return tit_add_whole(file, w->pool, &w->view, &all, has_alpha, is_small ? TIT_WHOLE_HURRIED : TIT_WHOLE_BY_COST);
 }
 
 static bool put_small(writer *w, bool has_alpha, tit_file *file, bool *repeats) {
@@ -295,7 +302,7 @@ static bool put_large(writer *w, bool has_alpha, tit_file *file) {
         if (!tit_estimate_region(&w->all, v, &w->whole)) {
             return false;
         }
-        if (w->whole.uneven >= MOSTLY_UNEVEN) {
+        if (w->whole.uneven >= ((w->all.map_cost < SURELY_PHOTO) ? MOSTLY_UNEVEN : UNEVEN_PHOTO)) {
             return put_estimated(w, file);
         }
     }

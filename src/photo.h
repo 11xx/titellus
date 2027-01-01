@@ -14,7 +14,7 @@
 typedef enum tit_photo_pace {
     TIT_PHOTO_USUAL,
     TIT_PHOTO_UNHURRIED, /* for the way that takes longest and makes least of them, however many there are */
-    TIT_PHOTO_HURRIED, /* as when the next frame of a film waits */
+    TIT_PHOTO_HURRIED, /* as when the next frame of a film waits, or for a photograph that is small */
 } tit_photo_pace;
 
 /* Pixels in one of two forms. Exactly one of the two pointers is not null. */
