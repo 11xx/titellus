@@ -23,7 +23,7 @@ void tit_heap_close(tit_heap *heap);
 
 /*
  * Asks the system for large pages behind the whole ones of these, before they are first touched. Many systems give them
- * only to memory that asks. It is no error where there are none.
+ * only to memory that asks. It is no error where there are none, and while little memory is free it does not ask.
  */
 void tit_ask_large_pages(void *memory, size_t size);
 
