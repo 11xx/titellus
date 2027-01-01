@@ -60,6 +60,7 @@ typedef struct coder {
     tit_tree tree;
     tit_drawing_leaves leaves;
     tit_counts *symbol_counts;
+    uint32_t symbol_sums; /* how many of them */
     tit_codes codes;
     tit_symbols palette; /* of the first stream, which are the numbers of the shared palette */
     tit_bits front; /* all in front of the groups */
@@ -686,15 +687,23 @@ static bool has_echoes(const group *g) {
     return echoes * LEAST >= looks;
 }
 
-static void number_group(void *context, uint32_t worker, uint32_t index) {
+/* Numbers the shared palette as the first piece, and the groups as the others. */
+static void number_piece(void *context, uint32_t worker, uint32_t index) {
     coder *c = context;
-    const uint32_t sum = tit_pool_sum_of(c->sums, c->count, worker, index);
-    group *g = &c->groups[index];
+    tit_counts *counts = &c->symbol_counts[tit_pool_sum_of(c->symbol_sums, c->count + 1U, worker, index)];
+    if (index == 0U) {
+        c->palette.counts = counts;
+        if (!push_keys(c, &c->palette, c->shared.keys, c->shared.count)) {
+            atomic_store(&c->failed, true);
+        }
+        return;
+    }
+    group *g = &c->groups[index - 1U];
     const uint32_t count = g->width * g->height;
     const bool may_copy = is_dense(c) ? has_repeats(g) : has_echoes(g);
     uint32_t *numbers = tit_new((may_copy ? 2U * (size_t)count + 1U : (size_t)count) * sizeof *numbers);
     tit_copies copies = {0};
-    g->symbols.counts = &c->symbol_counts[sum];
+    g->symbols.counts = counts;
     bool ok = numbers != NULL && push_colours(c, g) && tit_symbols_reserve(&g->symbols, (size_t)count + 2U);
     if (ok) {
         uint32_t *spent = numbers + count;
@@ -757,9 +766,7 @@ static bool put_front(coder *c) {
     tit_code_scratch *scratch = tit_new(sizeof *scratch);
     uint8_t *map = tit_new(TIT_TREE_LEAVES + 1U);
     uint32_t leaves = 0;
-    c->palette.counts = c->symbol_counts;
     bool ok = scratch != NULL && map != NULL && tit_bits_reserve(out, 64U) &&
-              push_keys(c, &c->palette, c->shared.keys, c->shared.count) &&
               tit_group_contexts(&c->codes, c->symbol_counts, contexts, true);
     if (ok) {
         tit_put(out, 1U | 1U << 1U, 2U); /* default scales, a tree for all */
@@ -924,13 +931,14 @@ bool tit_add_drawing(tit_file *file, tit_pool *pool, const tit_drawing *drawing,
     }
     if (ok && *fits) {
         file->is_wide = file->is_wide || c->shared.count > TIT_NARROW_PALETTE;
-        c->symbol_counts = tit_new_zeroed(c->sums, sizeof *c->symbol_counts);
+        c->symbol_sums = tit_pool_sums(pool, c->count + 1U);
+        c->symbol_counts = tit_new_zeroed(c->symbol_sums, sizeof *c->symbol_counts);
         ok = c->symbol_counts != NULL;
     }
     if (ok && *fits) {
-        tit_pool_run(pool, c->count, number_group, c);
+        tit_pool_run(pool, c->count + 1U, number_piece, c);
         ok = !atomic_load(&c->failed);
-        for (uint32_t i = 1; ok && i < c->sums; ++i) {
+        for (uint32_t i = 1; ok && i < c->symbol_sums; ++i) {
             tit_add_counts(c->symbol_counts, &c->symbol_counts[i], FIRST_LEAF + c->leaves.count + 1U);
         }
         ok = ok && add_frame(c, file);
