@@ -3,7 +3,7 @@
 #include "cpu.h"
 #include "memory.h"
 
-#if TIT_VECTORS
+#if TIT_X86
 
 #include "vectors.h"
 

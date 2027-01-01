@@ -163,7 +163,6 @@ TIT_OF_TWO(srlv_epi64, srlv_epi64, vshlq_u64((uint64x2_t)a, vnegq_s64((int64x2_t
 #define _mm_setr_epi32(...) ((__m128i)(int32x4_t){__VA_ARGS__})
 #define _mm256_setr_epi8(...) tit_bytes_of((const int8_t[32]){__VA_ARGS__})
 #define _mm256_setr_epi32(...) tit_bytes_of((const int32_t[8]){__VA_ARGS__})
-#define _mm_prefetch(P, HINT) __builtin_prefetch(P)
 #define _MM_SHUFFLE(D, C, B, A) ((D) << 6 | (C) << 4 | (B) << 2 | (A))
 
 static inline __m256i tit_bytes_of(const void *p) {

@@ -514,7 +514,7 @@ static bool add_to_streams(const stream_queue *q, tit_stream_end *streams, uint3
             return false;
         }
     }
-#if TIT_VECTORS
+#if TIT_X86
     if (in_lanes) {
         tit_stream_end *lanes[TIT_SYMBOL_LANES] = {NULL};
         for (uint32_t k = 0; k < count; ++k) {
@@ -554,8 +554,8 @@ bool tit_put_all_streams(tit_pool *pool, tit_bits *const *out, const tit_codes *
     const uint32_t share = (count + threads - 1U) / threads;
     stream_queue q;
     open_queue(&q, out, codes, symbols, count, (share < TIT_STREAMS_AT_ONCE) ? share : TIT_STREAMS_AT_ONCE);
-#if TIT_VECTORS
-    if (tit_cpu_has_vectors() && share >= LEAST_LANES) {
+#if TIT_X86
+    if (tit_cpu_has_avx2() && share >= LEAST_LANES) {
         q.has_lanes = tit_symbol_lanes_open(&q.lanes, codes);
         q.at_once = (share < TIT_SYMBOL_LANES) ? share : TIT_SYMBOL_LANES;
         if (!q.has_lanes) {
@@ -564,7 +564,7 @@ bool tit_put_all_streams(tit_pool *pool, tit_bits *const *out, const tit_codes *
     }
 #endif
     tit_pool_run(pool, (count < threads) ? count : threads, put_queue, &q);
-#if TIT_VECTORS
+#if TIT_X86
     if (q.has_lanes) {
         tit_symbol_lanes_close(&q.lanes);
     }
