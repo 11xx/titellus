@@ -194,6 +194,10 @@ static void fill_table(const maker *m, uint32_t table, uint64_t *sets) {
         sets[i] = bits_between(0U, bits);
     }
     ask_all(m, table, sets);
+    /* Questions about the column that all columns answer alike leave no stretches, and rule out leaves for all rows. */
+    for (uint32_t i = 0; q->columns.count == 0U && i <= q->rows.count; ++i) {
+        sets[m->bases[TIT_SET_AXES] + i] &= sets[m->bases[TIT_SET_AXES + 1]];
+    }
     /* Channels that are not there count as zero, for all rows. */
     for (uint32_t axis = TIT_SET_BEFORE_VALUES + 2U * q->earlier; axis < TIT_SET_AXES; ++axis) {
         const uint64_t zero = sets[m->bases[axis] + tit_level_of_zero(&q->values[axis])];
